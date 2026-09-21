@@ -1,0 +1,31 @@
+[package]
+name = "lib_utils"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- Async
+tokio = { workspace = true }
+
+# -- Tracing
+tracing = { workspace = true }
+
+# -- Other
+paste = { workspace = true }
+derive_more = { workspace = true }
+rand = { workspace = true }
+indexmap = { workspace = true }
+bytes = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+form_urlencoded = { workspace = true }
+tempfile = { workspace = true }

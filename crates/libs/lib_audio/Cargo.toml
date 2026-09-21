@@ -1,0 +1,70 @@
+[package]
+name = "lib_audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- External
+vibraudio = { workspace = true }
+
+# -- Internal App Libs
+lib_protocol = {
+    workspace = true,
+    features = ["envelope", "quinn", "commands", "events", "state", "handler"]}
+lib_quic = {
+    workspace = true,
+}
+lib_nats = {
+    workspace = true,
+}
+lib_auth = {
+    workspace = true,
+}
+lib_utils = {
+    workspace = true,
+}
+
+# -- Async
+tokio = { workspace = true }
+futures = { workspace = true }
+
+# -- Tracing
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# -- JSON
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_qs = { workspace = true }
+serde_with = { workspace = true }
+
+# -- Audio
+opus-rs = "0.1.22"
+audioadapter-buffers = "3.0.0"
+nnnoiseless = "0.5.2"
+rubato = "3.0.0"
+
+# -- Other
+derive_more = { workspace = true }
+serde_repr = { workspace = true }
+serde_bytes = { workspace = true }
+paste = { workspace = true }
+
+#Other
+scopeguard = { workspace = true }
+enum_dispatch = { workspace = true }
+crossfire = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winapi = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }

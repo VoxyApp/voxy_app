@@ -1,0 +1,37 @@
+use lib_protocol::{identifiers::TenantId, Flags, Region, TrustLevel};
+use serde::{Deserialize, Serialize};
+use std::mem;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct Attributes {
+    pub tenant_id: TenantId,     // 4 байта
+    pub region: Region,          // 1 байт
+    pub trust_level: TrustLevel, // 1 байт
+    pub flags: Flags,            // 2 байта
+    pub _reserved: u16,          // 2 байта
+}
+
+impl Attributes {
+    pub const SIZE: usize = mem::size_of::<Self>();
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_superuser(&self) -> bool {
+        self.trust_level == TrustLevel::SuperUser
+    }
+
+    pub fn is_tenant_admin(&self) -> bool {
+        self.trust_level >= TrustLevel::TenantAdmin
+    }
+
+    pub const fn has_flag(&self, flag: Flags) -> bool {
+        self.flags.has(flag)
+    }
+
+    pub fn can_access_tenant_data(&self, target: TenantId) -> bool {
+        self.is_superuser() || self.tenant_id == target
+    }
+}

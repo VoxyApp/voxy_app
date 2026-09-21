@@ -1,0 +1,44 @@
+[package]
+name = "lib_quic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- My libs
+lib_protocol = { workspace = true, features = ["quinn", "types", "envelope", "codec", "events", "commands", "handler"] }
+
+# -- QUIC + crypt
+quinn = { workspace = true }
+
+# -- TLS
+rcgen = { workspace = true }
+rustls-pemfile = { workspace = true }
+rmpv = { workspace = true }
+
+# -- Tracing
+tracing = { workspace = true }
+
+# -- Serialization
+serde = { workspace = true }
+rmp-serde = { workspace = true }
+
+# -- Other
+derive_more = { workspace = true }
+bytes = { workspace = true }
+rand = { workspace = true }
+paste = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+tracing-subscriber = { workspace = true }
+chrono = { workspace = true }

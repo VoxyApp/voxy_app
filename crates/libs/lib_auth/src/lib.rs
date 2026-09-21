@@ -1,0 +1,573 @@
+use grapple_utils::b64u;
+use lib_protocol::{Random, Sha256Hash, bytes::Bytes, rand::Rng};
+use paste::paste;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+
+pub mod client;
+pub mod errors;
+pub mod token;
+
+mod error;
+
+pub mod protocol {
+    pub use lib_protocol::*;
+}
+
+pub mod utils {
+    pub use lib_utils::*;
+}
+
+#[cfg(feature = "redis")]
+use grapple_db::redis;
+
+pub use error::{Error, Result};
+
+macro_rules! define_binary_type {
+    ($name:ident, $size:expr) => {
+        paste! {
+            #[repr(transparent)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct $name(pub [u8; $size]);
+
+            #[cfg(feature = "redis")]
+            impl redis::ToRedisArgs for $name {
+                fn write_redis_args<W>(&self, out: &mut W)
+                where
+                    W: ?Sized + redis::RedisWrite,
+                {
+                    out.write_arg(&self.0)
+                }
+            }
+
+            #[cfg(feature = "redis")]
+            impl redis::FromRedisValue for $name {
+                fn from_redis_value(v: &redis::Value) -> redis::RedisResult<Self> {
+                    match v {
+                        redis::Value::BulkString(bytes) if bytes.len() == $size => {
+                            let mut arr = [0u8; $size];
+                            arr.copy_from_slice(&bytes);
+                            Ok($name(arr))
+                        }
+                        redis::Value::BulkString(bytes) => Err(redis::RedisError::from((
+                            redis::ErrorKind::TypeError,
+                            concat!("Invalid ", stringify!($name), " length"),
+                            format!("expected {} bytes, got {}", $size, bytes.len()),
+                        ))),
+                        _ => Err(redis::RedisError::from((
+                            redis::ErrorKind::TypeError,
+                            concat!("Invalid ", stringify!($name), " format"),
+                            format!("expected binary data (BulkString with {} bytes)", $size),
+                        ))),
+                    }
+                }
+            }
+
+            impl Serialize for $name {
+                fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+                where
+                    S: Serializer,
+                {
+                    if serializer.is_human_readable() {
+                        serializer.serialize_str(&self.to_base64())
+                    } else {
+                        serializer.serialize_bytes(&self.0)
+                    }
+                }
+            }
+
+            impl<'de> Deserialize<'de> for $name {
+                fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+                where
+                    D: Deserializer<'de>,
+                {
+                    struct Visitor;
+
+                    impl<'de> serde::de::Visitor<'de> for Visitor {
+                        type Value = $name;
+
+                        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                            write!(formatter, "{} bytes as base64 or raw bytes", $size)
+                        }
+
+                        fn visit_str<E: serde::de::Error>(
+                            self,
+                            v: &str,
+                        ) -> std::result::Result<$name, E> {
+                            let bytes = b64u::decode(v).map_err(|_| E::custom("invalid base64"))?;
+                            if bytes.len() != $size {
+                                return Err(E::custom(format!(
+                                    "expected {} bytes, got {}",
+                                    $size,
+                                    bytes.len()
+                                )));
+                            }
+                            let mut arr = [0u8; $size];
+                            arr.copy_from_slice(&bytes);
+                            Ok($name(arr))
+                        }
+
+                        fn visit_bytes<E: serde::de::Error>(
+                            self,
+                            v: &[u8],
+                        ) -> std::result::Result<$name, E> {
+                            if v.len() != $size {
+                                return Err(E::custom(format!(
+                                    "expected {} bytes, got {}",
+                                    $size,
+                                    v.len()
+                                )));
+                            }
+                            let mut arr = [0u8; $size];
+                            arr.copy_from_slice(v);
+                            Ok($name(arr))
+                        }
+                    }
+
+                    if deserializer.is_human_readable() {
+                        deserializer.deserialize_str(Visitor)
+                    } else {
+                        deserializer.deserialize_bytes(Visitor)
+                    }
+                }
+            }
+
+            impl $name {
+                pub fn to_base64(&self) -> String {
+                    b64u::encode(&self.0)
+                }
+
+                pub fn from_base64(s: &str) -> Result<Self> {
+                    let bytes = b64u::decode(s)
+                        .map_err(|_| errors::FormatError::[<$name Decode>])?;
+                    if bytes.len() != $size {
+                        return Err(errors::FormatError::[<$name InvalidLength>].into());
+                    }
+                    let mut arr = [0u8; $size];
+                    arr.copy_from_slice(&bytes);
+                    Ok($name(arr))
+                }
+
+                pub fn to_hex(&self) -> String {
+                    lib_protocol::hex::encode(self.0)
+                }
+
+                pub fn from_hex(s: &str) -> Result<Self> {
+                    let bytes = lib_protocol::hex::decode(s)
+                        .map_err(|_| errors::FormatError::[<$name Decode>])?;
+                    if bytes.len() != $size {
+                        return Err(errors::FormatError::[<$name InvalidLength>].into());
+                    }
+                    let mut arr = [0u8; $size];
+                    arr.copy_from_slice(&bytes);
+                    Ok($name(arr))
+                }
+
+                pub fn as_bytes(&self) -> &[u8] {
+                    &self.0
+                }
+
+                pub fn constant_time_eq(&self, other: &Self) -> bool {
+                    use subtle::ConstantTimeEq;
+                    self.0.ct_eq(&other.0).into()
+                }
+            }
+
+            impl lib_protocol::Random for $name {
+                fn rand() -> Self {
+                    let mut bytes = [0u8; $size];
+                    lib_protocol::rand::rng().fill_bytes(&mut bytes);
+                    $name(bytes)
+                }
+            }
+        }
+    };
+}
+
+define_binary_type!(State, 16);
+define_binary_type!(Code, 16);
+define_binary_type!(Nonce, 16);
+define_binary_type!(CodeVerifier, 32);
+define_binary_type!(CodeChallenge, 32);
+define_binary_type!(ClientSecret, 32);
+
+// region:    --- Code Challenge Method
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
+pub enum CodeChallengeMethod {
+    S256,
+}
+
+#[allow(unused)]
+impl CodeChallengeMethod {
+    pub fn as_str(&self) -> &str {
+        match self {
+            CodeChallengeMethod::S256 => "S256",
+        }
+    }
+
+    /// Returns (code_verifier, code_challenge)
+    pub fn generate(&self) -> (CodeVerifier, CodeChallenge) {
+        match self {
+            CodeChallengeMethod::S256 => {
+                let verifier = CodeVerifier::rand();
+                let challenge = CodeChallenge::from_verifier(&verifier);
+                (verifier, challenge)
+            }
+        }
+    }
+
+    pub fn verify(&self, verifier: &CodeVerifier, challenge: &CodeChallenge) -> bool {
+        match self {
+            CodeChallengeMethod::S256 => {
+                let expected = CodeChallenge::from_verifier(verifier);
+                expected.constant_time_eq(challenge)
+            }
+        }
+    }
+}
+
+impl From<Sha256Hash> for CodeChallenge {
+    fn from(hash: Sha256Hash) -> Self {
+        CodeChallenge(hash.as_bytes_array())
+    }
+}
+
+impl From<CodeChallenge> for Sha256Hash {
+    fn from(challenge: CodeChallenge) -> Self {
+        Sha256Hash::from_bytes(&challenge.0)
+    }
+}
+
+// endregion: --- Code Challenge Method
+
+// region:    --- Response Type
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+pub enum ResponseType {
+    #[default]
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "code id_token")]
+    CodeAndIdToken,
+}
+
+impl ResponseType {
+    pub const fn as_str(&self) -> &str {
+        match self {
+            ResponseType::Code => "code",
+            ResponseType::CodeAndIdToken => "code id_token",
+        }
+    }
+
+    pub const fn needs_pkce(&self) -> bool {
+        matches!(self, ResponseType::Code | ResponseType::CodeAndIdToken)
+    }
+
+    pub const fn needs_nonce(&self) -> bool {
+        matches!(self, ResponseType::CodeAndIdToken)
+    }
+}
+
+// endregion: --- Response Type
+
+// region:    --- Prompt
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+pub enum Prompt {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "submit")]
+    Submit,
+    #[serde(rename = "login")]
+    Login,
+}
+
+impl Prompt {
+    pub const fn as_str(&self) -> &str {
+        match self {
+            Prompt::None => "none",
+            Prompt::Submit => "submit",
+            Prompt::Login => "login",
+        }
+    }
+}
+
+// endregion: --- Prompt
+
+// region:    --- GrantType
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub enum GrantType {
+    #[default]
+    #[serde(rename = "authorization_code")]
+    AuthorizationCode,
+    #[serde(rename = "client_credentials")]
+    ClientCredentials,
+    #[serde(rename = "refresh_token")]
+    RefreshToken,
+}
+
+// endregion: --- GrantType
+
+// region:    --- TokenType
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub enum TokenType {
+    #[default]
+    #[serde(rename = "Bearer")]
+    Bearer,
+}
+
+// endregion: --- TokenType
+
+/// RedirectUri как Bytes с удобными методами
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedirectUri(pub Bytes);
+
+impl RedirectUri {
+    pub fn from_str(redirect_uri: &str) -> Self {
+        Self(Bytes::copy_from_slice(redirect_uri.as_bytes()))
+    }
+
+    pub fn as_str(&self) -> Result<&str> {
+        std::str::from_utf8(&self.0).map_err(|_| errors::FormatError::InvalidRedirectUri.into())
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Bytes {
+        self.0
+    }
+}
+
+// Сериализация в String для URL
+impl Serialize for RedirectUri {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let s = self
+            .as_str()
+            .map_err(|_| serde::ser::Error::custom("Invalid UTF-8 in redirect_uri"))?;
+        serializer.serialize_str(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for RedirectUri {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct RedirectUriVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RedirectUriVisitor {
+            type Value = RedirectUri;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a string or bytes containing a redirect URI")
+            }
+
+            // Самый эффективный вариант - берем байты напрямую!
+            fn visit_bytes<E>(self, v: &[u8]) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(RedirectUri(Bytes::copy_from_slice(v)))
+            }
+
+            fn visit_borrowed_bytes<E>(self, v: &'de [u8]) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(RedirectUri(Bytes::copy_from_slice(v)))
+            }
+
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(RedirectUri(Bytes::copy_from_slice(v.as_bytes())))
+            }
+
+            fn visit_borrowed_str<E>(self, v: &'de str) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(RedirectUri(Bytes::copy_from_slice(v.as_bytes())))
+            }
+
+            // На случай если придет строка
+            fn visit_string<E>(self, v: String) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(RedirectUri(Bytes::from(v)))
+            }
+        }
+
+        deserializer.deserialize_any(RedirectUriVisitor)
+    }
+}
+
+// ==================== HELPER METHODS ====================
+
+impl CodeVerifier {
+    pub fn to_challenge(&self) -> CodeChallenge {
+        let hash = Sha256Hash::from_secret(&self.0);
+        CodeChallenge::from_sha256(hash)
+    }
+}
+
+impl CodeChallenge {
+    pub fn to_sha256(&self) -> Sha256Hash {
+        Sha256Hash::from_bytes(&self.0)
+    }
+
+    pub fn from_sha256(hash: Sha256Hash) -> Self {
+        CodeChallenge(hash.as_bytes_array())
+    }
+
+    pub fn from_verifier(verifier: &CodeVerifier) -> Self {
+        let hash = Sha256Hash::from_secret(&verifier.0);
+        Self::from_sha256(hash)
+    }
+
+    pub fn verify(&self, verifier: &CodeVerifier) -> bool {
+        let expected = Sha256Hash::from_secret(&verifier.0);
+        expected.ct_eq_bytes(&self.0)
+    }
+}
+
+// ==================== ТЕСТЫ ====================
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lib_protocol::codec::rmp_serde::{from_slice, to_vec};
+
+    #[test]
+    fn test_state_serialization_json() {
+        let original = State::rand();
+
+        // JSON как base64
+        let json = serde_json::to_string(&original).unwrap();
+        println!("State JSON: {}", json);
+
+        // Должно быть в кавычках
+        assert!(json.starts_with('"') && json.ends_with('"'));
+
+        let deserialized: State = serde_json::from_str(&json).unwrap();
+        assert_eq!(original.0, deserialized.0);
+    }
+
+    #[test]
+    fn test_state_serialization_messagepack() {
+        let original = State::rand();
+
+        let bytes = to_vec(&original).unwrap();
+        println!("State MessagePack bytes: {:02x?}", bytes);
+
+        // Должно быть bin8 (0xc4) с 16 байтами
+        assert_eq!(bytes[0], 0xc4, "Expected bin8");
+        assert_eq!(bytes[1], 16, "Expected 16 bytes");
+
+        let deserialized: State = from_slice(&bytes).unwrap();
+        assert_eq!(original.0, deserialized.0);
+    }
+
+    #[test]
+    fn test_code_serialization_json() {
+        let original = Code::rand();
+
+        // Code как base64
+        let json = serde_json::to_string(&original).unwrap();
+        println!("Code JSON: {}", json);
+
+        // Должно быть в кавычках
+        assert!(json.starts_with('"') && json.ends_with('"'));
+
+        let deserialized: Code = serde_json::from_str(&json).unwrap();
+        assert_eq!(original.0, deserialized.0);
+    }
+
+    #[test]
+    fn test_nonce_serialization_json() {
+        let original = Nonce::rand();
+
+        // Nonce как base64
+        let json = serde_json::to_string(&original).unwrap();
+        println!("Nonce JSON: {}", json);
+
+        assert!(json.starts_with('"') && json.ends_with('"'));
+
+        let deserialized: Nonce = serde_json::from_str(&json).unwrap();
+        assert_eq!(original.0, deserialized.0);
+    }
+
+    #[test]
+    fn test_verifier_serialization_json() {
+        let original = CodeVerifier::rand();
+
+        let json = serde_json::to_string(&original).unwrap();
+        println!("CodeVerifier JSON: {}", json);
+
+        assert!(json.starts_with('"') && json.ends_with('"'));
+
+        let decoded = b64u::decode(json.trim_matches('"')).unwrap();
+        assert_eq!(decoded.len(), 32);
+
+        let deserialized: CodeVerifier = serde_json::from_str(&json).unwrap();
+        assert_eq!(original.0, deserialized.0);
+    }
+
+    #[test]
+    fn test_serde_roundtrip_all_types() {
+        let state = State::rand();
+        let code = Code::rand();
+        let nonce = Nonce::rand();
+        let verifier = CodeVerifier::rand();
+        let challenge = CodeChallenge::rand();
+        let secret = ClientSecret::rand();
+
+        // JSON roundtrip
+        let state_json = serde_json::to_string(&state).unwrap();
+        let code_json = serde_json::to_string(&code).unwrap();
+        let nonce_json = serde_json::to_string(&nonce).unwrap();
+        let verifier_json = serde_json::to_string(&verifier).unwrap();
+        let challenge_json = serde_json::to_string(&challenge).unwrap();
+        let secret_json = serde_json::to_string(&secret).unwrap();
+
+        // Проверяем что все строки в кавычках
+        assert!(state_json.starts_with('"') && state_json.ends_with('"'));
+        assert!(code_json.starts_with('"') && code_json.ends_with('"'));
+        assert!(nonce_json.starts_with('"') && nonce_json.ends_with('"'));
+        assert!(verifier_json.starts_with('"') && verifier_json.ends_with('"'));
+        assert!(challenge_json.starts_with('"') && challenge_json.ends_with('"'));
+        assert!(secret_json.starts_with('"') && secret_json.ends_with('"'));
+
+        assert_eq!(state, serde_json::from_str(&state_json).unwrap());
+        assert_eq!(code, serde_json::from_str(&code_json).unwrap());
+        assert_eq!(nonce, serde_json::from_str(&nonce_json).unwrap());
+        assert_eq!(verifier, serde_json::from_str(&verifier_json).unwrap());
+        assert_eq!(challenge, serde_json::from_str(&challenge_json).unwrap());
+        assert_eq!(secret, serde_json::from_str(&secret_json).unwrap());
+
+        // MessagePack roundtrip
+        let state_mp = to_vec(&state).unwrap();
+        let code_mp = to_vec(&code).unwrap();
+        let nonce_mp = to_vec(&nonce).unwrap();
+        let verifier_mp = to_vec(&verifier).unwrap();
+        let challenge_mp = to_vec(&challenge).unwrap();
+        let secret_mp = to_vec(&secret).unwrap();
+
+        assert_eq!(state, from_slice(&state_mp).unwrap());
+        assert_eq!(code, from_slice(&code_mp).unwrap());
+        assert_eq!(nonce, from_slice(&nonce_mp).unwrap());
+        assert_eq!(verifier, from_slice(&verifier_mp).unwrap());
+        assert_eq!(challenge, from_slice(&challenge_mp).unwrap());
+        assert_eq!(secret, from_slice(&secret_mp).unwrap());
+    }
+}

@@ -1,0 +1,51 @@
+[package]
+name = "lib_token"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[[bench]]
+name = "token_bench"
+harness = false
+
+[features]
+default = ["b64", "json"]
+bench = ["b64", "json"]
+b64 = ["dep:grapple_utils"]
+json = ["dep:serde_json"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- My libs
+lib_protocol = { workspace = true }
+lib_utils = { workspace = true }
+grapple_utils = { workspace = true, optional = true }
+
+# -- Tracing
+tracing = { workspace = true }
+
+# -- Serialization
+serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
+serde_bytes = { workspace = true }
+rmp-serde = { workspace = true }
+
+# -- Crypto
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
+
+# -- Other
+bytes = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+rand = { workspace = true }
+criterion = { workspace = true }

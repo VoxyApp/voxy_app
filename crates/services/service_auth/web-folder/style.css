@@ -1,0 +1,50 @@
+body {
+  background-color: #121212; /* Темный фон */
+  color: #ffffff; /* Белый текст */
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  height: 100vh; /* Высота экрана */
+  margin: 0;
+}
+
+#confirmationForm {
+  background-color: #1e1e1e; /* Темный фон для формы */
+  border-radius: 15px; /* Скругленные углы */
+  padding: 20px; /* Отступы внутри формы */
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5); /* Тень снизу */
+  border: 1px solid #444; /* Небольшая обводка */
+  width: auto; /* Автоматическая ширина */
+  min-width: 300px; /* Минимальная ширина формы */
+  max-width: 90%; /* Максимальная ширина формы */
+}
+
+form {
+  display: flex;
+  flex-direction: column; /* Устанавливаем направление flex-контейнера вертикально */
+  padding: 0; /* Убираем отступы */
+  border-radius: 5px;
+}
+
+.pretty {
+  margin-bottom: 10px; /* Добавляем отступ между элементами */
+}
+
+.no-select {
+  user-select: none; /* Отключает выделение текста */
+  word-wrap: break-word; /* Перенос слов */
+  overflow-wrap: break-word; /* Перенос слов */
+}
+
+.p-locked {
+  opacity: 60%;
+}
+
+label {
+  display: block; /* Переносит текст на новую строку */
+  word-wrap: break-word; /* Перенос слов */
+  overflow-wrap: break-word; /* Перенос слов */
+  margin-left: 5px; /* Отступ слева для меток */
+  max-width: 100%; /* Ограничиваем ширину метки */
+}

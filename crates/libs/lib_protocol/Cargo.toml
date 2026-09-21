@@ -1,0 +1,69 @@
+[package]
+name = "lib_protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[features]
+default = ["codec", "identifiers", "types", "envelope", "state", "commands", "events"]
+envelope = ["dep:chrono", "identifiers", "types", "commands"]
+types = ["dep:chrono", "identifiers", "perm_mask"]
+identifiers = ["dep:uuid", "dep:paste"]
+events = ["types", "identifiers"]
+commands = ["types", "identifiers"]
+codec = ["dep:rmp-serde"]
+quinn = ["dep:quinn"]
+perm_mask = ["dep:uuid"]
+scylla = ["dep:scylla", "dep:charybdis", "dep:paste"]
+handler = ["envelope", "identifiers", "codec"]
+state = ["dep:tokio"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- Tracing
+tracing = { workspace = true }
+
+# -- Serialization
+bytes = { workspace = true, features = ["serde"] }
+serde_bytes = { workspace = true }
+serde = { workspace = true }
+serde_repr = { workspace = true }
+rmp-serde = { workspace = true, optional = true }
+
+# -- Crypto
+hex = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+rand = { workspace = true }
+blake3 = { workspace = true }
+
+# -- Identifiers
+uuid = { workspace = true, optional = true }
+paste = { workspace = true, optional = true }
+
+# -- Time
+chrono = { workspace = true, optional = true }
+
+# -- QUIC
+quinn = { workspace = true, optional = true }
+
+# -- DB
+grapple_db = { workspace = true, features = ["scylla"], optional = true }
+scylla = { workspace = true, optional = true }
+charybdis = { workspace = true, optional = true }
+
+# -- Async
+async-trait = { workspace = true }
+tokio = { workspace = true, optional = true }
+
+# -- Other
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

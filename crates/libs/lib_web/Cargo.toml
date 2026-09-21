@@ -1,0 +1,63 @@
+[package]
+name = "lib_web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- My libs
+grapple_utils = { workspace = true, features = ["b64", "time"] }
+grapple_pwd = { workspace = true }
+grapple_db = { workspace = true, features = ["redis", "scylla"] }
+lib_utils = { workspace = true }
+lib_protocol = { workspace = true, features = ["identifiers", "scylla", "codec"] }
+lib_auth = { workspace = true, features = ["redis", "axum", "validate"] }
+
+# -- Tracing
+tracing = { workspace = true }
+
+# -- Database
+scylla = { workspace = true }
+
+# -- Web
+axum = { workspace = true }
+axum-valid = { workspace = true }
+tower-cookies = { workspace = true }
+tower-http = { workspace = true }
+validator = { workspace = true }
+
+# -- Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_with = { workspace = true }
+bincode = { workspace = true }
+rmp-serde = { workspace = true }
+
+# -- Other
+derive_more = { workspace = true }
+strum_macros = { workspace = true }
+lazy_static = { workspace = true }
+regex = { workspace = true }
+url = { workspace = true }
+enum_dispatch = { workspace = true }
+async-trait = { workspace = true }
+moka = { workspace = true }
+rand = { workspace = true }
+hex = { workspace = true }
+subtle = { workspace = true }
+bytes = { workspace = true }
+paste = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tracing-subscriber = { workspace = true }

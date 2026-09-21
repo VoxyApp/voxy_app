@@ -1,0 +1,176 @@
+use lib_quic::{
+    Result, Ssrc,
+    client::QuicClient,
+    datagram::{Datagram, DatagramType, Slot},
+    server::QuicServer,
+    tls::TlsLoader,
+};
+use std::path::Path;
+use std::time::Duration;
+use tokio::time;
+use tracing::{error, info, warn};
+
+const SSRC_CLIENT: Ssrc = Ssrc(1001);
+const SSRC_SERVER: Ssrc = Ssrc(2001);
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter("info,lib_quic=debug")
+        .init();
+
+    TlsLoader::init_provider();
+    // Запускаем сервер в фоне
+    let server_handle = tokio::spawn(async move {
+        if let Err(e) = server().await {
+            error!("Error in server: {e}");
+        }
+    });
+
+    // Даем серверу время запуститься
+    time::sleep(Duration::from_millis(300)).await;
+
+    // Запускаем клиента
+    let client_handle = tokio::spawn(async move {
+        if let Err(e) = client().await {
+            error!("Error in client: {e}");
+        }
+    });
+
+    // Ждем 30 секунд
+    time::sleep(Duration::from_secs(30)).await;
+
+    info!("Shutting down...");
+    server_handle.abort();
+    client_handle.abort();
+
+    Ok(())
+}
+
+async fn server() -> Result<()> {
+    info!("🔊 Server starting on 127.0.0.1:54321");
+
+    let server = QuicServer::new(
+        "127.0.0.1:54321".parse().unwrap(),
+        Path::new(".certs/cert.pem"),
+        Path::new(".certs/key.pem"),
+    )
+    .await?;
+
+    let server_addr = server.local_addr()?;
+    info!("✅ Server listening on {}", server_addr);
+
+    server
+        .run(
+            |conn, _state| async move {
+                info!("📡 Client connected from {}", conn.remote_address());
+
+                let slot = Slot::new(1);
+                let mut datagram = Datagram::new(conn.clone());
+
+                let mut packet_count = 0u64;
+
+                loop {
+                    tokio::select! {
+                        Some(dgram) = datagram.receive() => {
+                            match dgram.typ {
+                                DatagramType::Voice => {
+                                    packet_count += 1;
+                                    info!(
+                                        "🎵 [SERVER] Received voice #{}: ssrc={}, size={} bytes",
+                                        packet_count, dgram.ssrc, dgram.data.len()
+                                    );
+
+                                    // Эхо обратно клиенту (меняем SSRC на серверный)
+                                    if let Err(e) = datagram.forward(dgram, SSRC_SERVER, slot) {
+                                        error!("Failed to echo: {}", e);
+                                    }
+                                },
+                                DatagramType::Heartbeat => {
+                                    info!("💓 [SERVER] Heartbeat from client");
+                                },
+                                _ => {
+
+                                },
+                            }
+                        }
+                        else => break,
+                    }
+                }
+
+                info!("👋 Client disconnected");
+                Ok(())
+            },
+            (),
+        )
+        .await?;
+
+    Ok(())
+}
+
+async fn client() -> Result<()> {
+    info!("🎤 Client starting");
+
+    let client = QuicClient::new(Path::new(".certs/cert.pem")).await?;
+    let conn = client
+        .connect("127.0.0.1:54321".parse().unwrap(), "localhost")
+        .await?;
+
+    info!("✅ Connected to server");
+
+    let slot = Slot::new(1);
+    let mut datagram = Datagram::new(conn).with_opus(slot);
+
+    // Генерируем тестовый звук (синусоида 440Hz)
+    let test_audio = generate_test_audio();
+
+    info!("📤 Sending 10 test packets...");
+
+    for i in 0..10 {
+        // Отправляем тестовый пакет
+        if let Err(e) = datagram.send_opus(&test_audio, SSRC_CLIENT, slot) {
+            error!("Failed to send: {}", e);
+        } else {
+            info!("📤 Sent packet #{}", i + 1);
+        }
+
+        // Отправляем heartbeat каждые 2 секунды
+        if i % 2 == 0 {
+            let heartbeat_data = format!("ping-{}", i);
+            if let Err(e) = datagram.send(
+                heartbeat_data.as_bytes(),
+                0,
+                lib_quic::datagram::DatagramType::Heartbeat,
+                SSRC_CLIENT,
+                Slot::new(0),
+            ) {
+                warn!("Heartbeat send failed: {}", e);
+            }
+        }
+
+        // Пытаемся получить ответ от сервера
+        tokio::select! {
+            Some(dgram) = datagram.receive() => {
+                info!(
+                    "📥 [CLIENT] Echo received: ssrc={}, size={} bytes",
+                    dgram.ssrc, dgram.data.len()
+                );
+            }
+            _ = time::sleep(Duration::from_millis(20)) => {
+                // Нет ответа, продолжаем
+            }
+        }
+
+        time::sleep(Duration::from_millis(500)).await;
+    }
+
+    info!("✅ Client finished");
+    Ok(())
+}
+
+fn generate_test_audio() -> Vec<u8> {
+    // Опус фрейм обычно 20ms = 960 samples при 48kHz
+    // Но для теста сделаем маленький паттерн
+    let pattern: Vec<u8> = (0..32).map(|i| (i * 8) as u8).collect();
+    pattern
+}

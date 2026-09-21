@@ -1,0 +1,6 @@
+/target
+/data
+/.certs
+/tracks
+/vibraudio
+*.log

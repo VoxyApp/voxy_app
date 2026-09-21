@@ -1,0 +1,52 @@
+[package]
+name = "lib_auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+redis = ["dep:grapple_db"]
+validate = ["dep:validator"]
+axum = ["dep:axum-core"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- My libs
+grapple_utils = { workspace = true, features = ["b64", "time"] }
+grapple_db = { workspace = true, features = ["redis"], optional = true }
+lib_utils = { workspace = true }
+lib_token = { workspace = true, features = ["json", "b64"] }
+lib_protocol = { workspace = true, features = ["identifiers", "types"] }
+
+# -- Tracing
+tracing = { workspace = true }
+
+# -- Validation
+validator = { workspace = true, optional = true }
+
+# -- Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_with = { workspace = true }
+
+# -- Web
+reqwest = { workspace = true }
+form_urlencoded = { workspace = true }
+axum-core = { workspace = true, optional = true }
+
+# -- Other
+derive_more = { workspace = true }
+strum_macros = { workspace = true }
+subtle = { workspace = true }
+paste = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tracing-subscriber = { workspace = true }

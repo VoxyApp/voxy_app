@@ -1,0 +1,149 @@
+# ./Cargo.toml
+[workspace]
+resolver = "3"
+members = [
+    # -- Application Libraries
+    "crates/libs/lib_audio",
+    "crates/libs/lib_protocol",
+    "crates/libs/lib_utils",
+    "crates/libs/lib_token",
+    "crates/libs/lib_auth",
+    "crates/libs/lib_web",
+    "crates/libs/lib_quic",
+    "crates/libs/lib_nats",
+
+    # -- Application Services
+    "crates/services/service_auth",
+    "crates/services/service_voice",
+
+    # -- Tools
+    # "crates/tools/gen_key",
+]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+
+[profile.bench]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+debug = false
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = ""
+authors = ["grapple228 <greenapple228882@yandex.ru>"]
+readme = "readme.md"
+repository = "https://github.com/grapple228/voxy_app.git"
+
+[workspace.lints.rust]
+# unsafe_code = "forbid"
+unused = { level = "allow", priority = -1 } # For exploratory dev.
+
+[workspace.dependencies]
+# ─────────────────────────────────────────────────────────────
+# Internal libs (path-based)
+# ─────────────────────────────────────────────────────────────
+lib_audio    = { path = "crates/libs/lib_audio",    default-features = false }
+lib_protocol = { path = "crates/libs/lib_protocol", default-features = false }
+lib_utils    = { path = "crates/libs/lib_utils",    default-features = false }
+lib_token    = { path = "crates/libs/lib_token",    default-features = false }
+lib_auth     = { path = "crates/libs/lib_auth",     default-features = false }
+lib_web      = { path = "crates/libs/lib_web",      default-features = false }
+lib_quic     = { path = "crates/libs/lib_quic",     default-features = false }
+lib_nats     = { path = "crates/libs/lib_nats",     default-features = false }
+
+# ─────────────────────────────────────────────────────────────
+# External repos (git-based)
+# ─────────────────────────────────────────────────────────────
+vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", branch = "dev" }
+
+# ─── "My" external crates (crates.io) ───
+grapple_utils = { version = "0.2", features = ["b64", "b58", "cuuid"] }
+grapple_db    = { version = "0.5", features = ["redis", "scylla"] }
+grapple_pwd   = { git = "ssh://git@github.com/grapple228/rust_grapple_pwd.git" }
+
+# ─── Async ───
+tokio = { version = "1", features = ["full"] }
+
+# ─── Tracing ───
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# ─── Serialization ───
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_bytes = "0.11"
+serde_repr = "0.1"
+serde_with = "3"
+rmp-serde = "1"
+rmpv = "1"
+serde_qs = "0.15.0"
+
+# ─── Crypto / hashing ───
+ed25519-dalek = { version = "2", features = ["serde"] }
+aes-gcm = "0.10.3"
+chacha20poly1305 = "0.10.1"
+hex = "0.4"
+sha2 = "0.10"
+subtle = "2"
+blake3 = { version = "1", features = ["wasm32_simd"] }
+rand = "0.10"
+hmac = "0.12.1"
+
+# ─── Web ───
+axum = "0.8"
+axum-core = "0.5"
+axum-valid = "0.24"
+tower-cookies = "0.11"
+tower-http = { version = "0.6", features = ["fs", "cors", "compression-br"] }
+validator = { version = "0.20", features = ["derive"] }
+reqwest = { version = "0.13", features = ["json", "form"] }
+form_urlencoded = "1"
+url = "2"
+regex = "1"
+lazy_static = "1"
+
+# ─── QUIC / TLS ───
+quinn = { version = "0.11", features = ["runtime-tokio", "futures-io", "rustls-aws-lc-rs"] }
+rcgen = "0.14"
+rustls-pemfile = "2"
+
+# ─── NATS ───
+async-nats = "0.46"
+futures = "0.3"
+
+# ─── DB ───
+scylla = "1.4"
+charybdis = "1"
+
+# ─── Other ───
+derive_more = { version = "1", features = ["from"] }
+thiserror = "2"
+bytes = "1"
+scopeguard = "1.2.0"
+paste = "1"
+async-trait = "0.1"
+indexmap = "2"
+bincode = "2"
+enum_dispatch = "0.3"
+moka = { version = "0.12", features = ["future"] }
+strum_macros = "0.27"
+uuid = { version = "1", features = ["v4", "v7", "fast-rng", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+crossfire = "3.1.19"
+
+# ─── Windows / platform ───
+windows = { version = "0.52", features = ["Win32_System_Com"] }
+winapi = { version = "0.3", features = ["winbase", "processthreadsapi", "avrt"] }
+
+# ─── Dev ───
+anyhow = "1"
+httpc-test = "0.1"
+serial_test = "2"
+criterion = { version = "0.8", features = ["html_reports"] }
+tempfile = "3"
