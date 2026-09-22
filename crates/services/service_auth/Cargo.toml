@@ -1,12 +1,12 @@
 [package]
 name = "service_auth"
-version = "0.1.0"
-edition = "2021"
-description = ""
-authors = ["grapple228 <greenapple228882@yandex.ru>"]
-readme = "README.md"
-repository = "https://github.com/VoxyApp/service_auth.git"
-
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
 
 [lints]
 workspace = true
@@ -17,8 +17,9 @@ grapple_utils = { workspace = true }
 grapple_pwd = { workspace = true }
 
 # -- Internal App Libs
-lib_web = { workspace = true }
-
+lib_protocol = {
+    workspace = true,
+    features = []}
 # -- Async
 tokio = { workspace = true }
 futures = { workspace = true }
@@ -31,9 +32,6 @@ tracing-subscriber = { workspace = true }
 aes-gcm = { workspace = true }
 chacha20poly1305 = { workspace = true }
 
-# -- Database
-scylla = { version = "1.2.0" }
-
 # -- Web
 axum = "0.8.4"
 askama = "0.14.0"
@@ -43,7 +41,7 @@ validator = { version = "0.20.0", features = ["derive"] }
 tower-cookies = "0.11.0"
 
 # Crypto
-hmac = "0.12.1"
+hmac = { workspace = true }
 
 # Json
 serde = { workspace = true }

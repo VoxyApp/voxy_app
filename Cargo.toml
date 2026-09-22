@@ -8,7 +8,6 @@ members = [
     "crates/libs/lib_utils",
     "crates/libs/lib_token",
     "crates/libs/lib_auth",
-    "crates/libs/lib_web",
     "crates/libs/lib_quic",
     "crates/libs/lib_nats",
 
@@ -53,7 +52,6 @@ lib_protocol = { path = "crates/libs/lib_protocol", default-features = false }
 lib_utils    = { path = "crates/libs/lib_utils",    default-features = false }
 lib_token    = { path = "crates/libs/lib_token",    default-features = false }
 lib_auth     = { path = "crates/libs/lib_auth",     default-features = false }
-lib_web      = { path = "crates/libs/lib_web",      default-features = false }
 lib_quic     = { path = "crates/libs/lib_quic",     default-features = false }
 lib_nats     = { path = "crates/libs/lib_nats",     default-features = false }
 

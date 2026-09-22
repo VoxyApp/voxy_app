@@ -17,6 +17,8 @@ pub mod identifiers;
 #[cfg(feature = "types")]
 pub mod types;
 
+pub mod random;
+
 #[cfg(feature = "perm_mask")]
 pub mod perm_mask;
 
@@ -27,10 +29,6 @@ pub mod macros;
 
 #[cfg(feature = "handler")]
 pub mod handler;
-
-pub mod rand {
-    pub use rand::*;
-}
 
 pub mod hex {
     pub use hex::*;
@@ -44,7 +42,7 @@ mod utils;
 
 // Реэкспорт основного
 #[cfg(feature = "codec")]
-pub use codec::{decode, encode, from_bytes, to_bytes, Decoder, Encoder};
+pub use codec::{Decoder, Encoder, decode, encode, from_bytes, to_bytes};
 #[cfg(feature = "envelope")]
 pub use envelope::Envelope;
 pub use error::{Error, Result};

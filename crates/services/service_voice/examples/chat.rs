@@ -23,35 +23,3 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
-
-pub struct MessageService {}
-
-impl Handler for MessageService {
-    type Error;
-
-    type Message = ();
-
-    async fn handle(&mut self, message: Self::Message) -> Result<bool, Self::Error> {
-        todo!()
-    }
-
-    async fn receive(&mut self) -> Result<Option<Self::Message>, Self::Error> {
-        todo!()
-    }
-}
-
-pub struct Gateway {}
-
-impl Handler for Gateway {
-    type Error;
-
-    type Message;
-
-    async fn handle(&mut self, message: Self::Message) -> Result<bool, Self::Error> {
-        todo!()
-    }
-
-    async fn receive(&mut self) -> Result<Option<Self::Message>, Self::Error> {
-        todo!()
-    }
-}

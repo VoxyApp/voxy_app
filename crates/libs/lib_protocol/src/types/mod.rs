@@ -32,11 +32,6 @@ mod sha256_hash;
 mod stream_type;
 mod trust_level;
 
-/// Трейт для добавления метода случайной генерации
-pub trait Random {
-    fn rand() -> Self;
-}
-
 #[derive(Debug, Clone)]
 #[cfg(feature = "envelope")]
 pub struct Message<T: DeserializeOwned> {

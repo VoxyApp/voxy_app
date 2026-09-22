@@ -12,7 +12,6 @@ pub mod quinn {
 mod error;
 
 pub use error::{Error, Result};
-use lib_protocol::Random;
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
@@ -24,7 +23,7 @@ impl std::fmt::Display for Ssrc {
     }
 }
 
-impl Random for Ssrc {
+impl lib_protocol::random::Random for Ssrc {
     fn rand() -> Self {
         Self(rand::random())
     }

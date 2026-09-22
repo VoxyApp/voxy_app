@@ -1,5 +1,5 @@
 use grapple_utils::b64u;
-use lib_protocol::{Random, Sha256Hash, bytes::Bytes, rand::Rng};
+use lib_protocol::{Sha256Hash, bytes::Bytes, random::Random};
 use paste::paste;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -173,10 +173,11 @@ macro_rules! define_binary_type {
                 }
             }
 
-            impl lib_protocol::Random for $name {
+            impl lib_protocol::random::Random for $name {
                 fn rand() -> Self {
+                    use lib_protocol::random::Rng;
                     let mut bytes = [0u8; $size];
-                    lib_protocol::rand::rng().fill_bytes(&mut bytes);
+                    lib_protocol::random::rng().fill_bytes(&mut bytes);
                     $name(bytes)
                 }
             }

@@ -1,4 +1,4 @@
-use crate::protocol::{Random, identifiers::ClientId};
+use crate::protocol::{identifiers::ClientId, random::Random};
 use crate::token::TokenResponse;
 use crate::utils::UriBuilder;
 use crate::{ClientSecret, CodeChallengeMethod, CodeVerifier, Prompt, ResponseType, State};
