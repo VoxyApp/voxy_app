@@ -1,4 +1,6 @@
-use crate::random::Random;
+use rand::{TryRng, rngs::SysRng};
+
+use crate::random::{Random, TryRandom};
 
 /// Структура фиксированного размера
 /// Для хранения и валидации `Sha256` хэша
@@ -299,11 +301,11 @@ impl Default for Sha256Hash {
     }
 }
 
-impl Random for Sha256Hash {
-    fn rand() -> Self {
+impl TryRandom for Sha256Hash {
+    fn try_rand() -> crate::Result<Self> {
         let mut bytes = [0u8; Self::LEN];
-        rand::fill(&mut bytes);
-        Self::from_bytes(&bytes)
+        SysRng.try_fill_bytes(&mut bytes)?;
+        Ok(Self::from_bytes(&bytes))
     }
 }
 
@@ -326,7 +328,7 @@ mod tests {
 
     #[test]
     fn test_messagepack_serialization() {
-        let hash = Sha256Hash::rand();
+        let hash = Sha256Hash::try_rand().expect("sha256hash gen failed");
 
         let bytes = rmp_serde::to_vec(&hash).unwrap();
 
