@@ -60,4 +60,6 @@ pub enum Error {
     UnknownStreamType(u8),
     #[error("Unknown Region: {0}")]
     UnknownRegion(u8),
+    #[error("Unknown TrustLevel: {0}")]
+    UnknownTrustLevel(u8),
 }

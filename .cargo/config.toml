@@ -6,7 +6,7 @@
 RUST_LOG = "service_auth=debug,lib_token=debug,lib_protocol=debug,lib_auth=debug,sqlx=warn"
 
 # ==================== DB CONFIGURATION ====================
-POSTGRES_DATABASE_URL = "postgres://app_user:dev_only_pwd@localhost:5434/app_db"
+POSTGRES_DATABASE_URL = "postgres://app_user:dev_only_pwd@127.0.0.1:5434/app_db"
 
 # ==================== FILE SYSTEM PATHS ====================
 WEB_FOLDER = "web-folder/"

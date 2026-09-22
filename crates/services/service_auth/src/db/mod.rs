@@ -3,6 +3,10 @@
 //! Repositories (`UserRepository`, `ClientRepository`, ...) will be added
 //! on stage 2. For now only the pool builder lives here.
 
+pub mod bench;
+pub mod models;
+pub mod repos;
+
 use crate::config::ServiceConfig;
 use crate::{Error, Result};
 use sqlx::PgPool;
@@ -14,6 +18,7 @@ pub async fn build_pool(config: &ServiceConfig) -> Result<PgPool> {
         .max_connections(config.DB_MAX_CONNECTIONS)
         .min_connections(config.DB_MIN_CONNECTIONS)
         .acquire_timeout(config.DB_ACQUIRE_TIMEOUT)
+        .test_before_acquire(false)
         .connect(&config.POSTGRES_DATABASE_URL)
         .await?;
 

@@ -19,6 +19,9 @@ members = [
     # "crates/tools/gen_key",
 ]
 
+[profile.dev.package.sqlx-macros]
+opt-level = 3
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

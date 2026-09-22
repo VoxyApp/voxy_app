@@ -9,6 +9,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 #[derive(Debug, From)]
 pub enum Error {
     Internal(String),
+    NotFound(String),
 
     #[from]
     Env(grapple_utils::envs::Error),

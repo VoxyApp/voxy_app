@@ -1,21 +1,30 @@
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
-#[derive(
-    Clone, Copy, Debug, Serialize_repr, Deserialize_repr, PartialEq, Eq, PartialOrd, Default,
-)]
-#[repr(u8)]
-pub enum TrustLevel {
-    /// гость, только чтение публичного
-    Guest = 0,
-    /// обычный участник сервера
-    Member = 50,
-    #[default]
-    /// обычный пользователь (базовые права)
-    User = 100,
-    /// администратор сервера
-    TenantAdmin = 200,
-    /// суперпользователь (системный)
-    SuperUser = 255,
+use crate::define_enum_with_values;
+
+define_enum_with_values! {
+    #[derive(Default)]
+    pub enum TrustLevel {
+        unknown_error: UnknownTrustLevel
+
+        /// гость, только чтение публичного
+        Guest = 0 => "guest",
+        /// обычный участник сервера
+        Member = 50 => "member",
+        #[default]
+        /// обычный пользователь (базовые права)
+        User = 100 => "user",
+        /// администратор сервера
+        TenantAdmin = 200 => "tenant_admin",
+        /// суперпользователь (системный)
+        SuperUser = 255 => "super_user",
+    }
+}
+
+impl PartialOrd for TrustLevel {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        (*self as u8).partial_cmp(&(*other as u8))
+    }
 }
 
 impl TrustLevel {

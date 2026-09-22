@@ -281,14 +281,14 @@ impl TokenId {
     charybdis::macros::charybdis_udt_model(type_name = tenant_id)
 )]
 pub struct TenantId {
-    value: i32,
+    value: u32,
 }
 
 impl TenantId {
     pub const SERVICE: Self = Self { value: 0 };
-    pub const MAX: Self = Self { value: i32::MAX };
+    pub const MAX: Self = Self { value: u32::MAX };
 
-    pub const fn new(value: i32) -> Self {
+    pub const fn new(value: u32) -> Self {
         Self { value }
     }
 
@@ -300,18 +300,18 @@ impl TenantId {
         self.value > 0
     }
 
-    pub const fn as_i32(&self) -> i32 {
+    pub const fn as_u32(&self) -> u32 {
         self.value
     }
 }
 
-impl From<i32> for TenantId {
-    fn from(id: i32) -> Self {
+impl From<u32> for TenantId {
+    fn from(id: u32) -> Self {
         Self { value: id }
     }
 }
 
-impl From<TenantId> for i32 {
+impl From<TenantId> for u32 {
     fn from(id: TenantId) -> Self {
         id.value
     }
