@@ -16,6 +16,7 @@ target/
 # !Cargo.lock # commented by default
 !.cargo/
 crates/libs/vibraudio
+crates/old/
 audio/
 
 # -- Safety net

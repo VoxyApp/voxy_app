@@ -19,7 +19,7 @@ grapple_pwd = { workspace = true }
 # -- Internal App Libs
 lib_protocol = {
     workspace = true,
-    features = []}
+    features = ["types"]}
 # -- Async
 tokio = { workspace = true }
 futures = { workspace = true }
@@ -31,6 +31,18 @@ tracing-subscriber = { workspace = true }
 # -- Crypto
 aes-gcm = { workspace = true }
 chacha20poly1305 = { workspace = true }
+
+# -- DB
+sqlx = { version = "0.9.0", features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "json",
+    "macros",
+    "migrate",
+] }
 
 # -- Web
 axum = "0.8.4"
@@ -53,6 +65,7 @@ strum_macros = { workspace = true }
 chrono = { workspace = true }
 paste = { workspace = true }
 subtle = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
