@@ -2,12 +2,13 @@
 //!
 //! Compile-time verified SQL via `sqlx::query_as!`.
 
+use sqlx::PgPool;
+
 use crate::db::models::DbTenant;
 use crate::domain::Tenant;
 use crate::error::{Error, Result};
 use lib_protocol::identifiers::{IdUuid, TenantId, UserId};
 use lib_protocol::uuid;
-use sqlx::PgPool;
 
 pub struct TenantRepo;
 
@@ -108,23 +109,7 @@ impl TenantRepo {
         Ok(TenantId::new(rec.id as u32))
     }
 
-    /// Soft-delete a tenant.
-    pub async fn soft_delete(pool: &PgPool, id: TenantId) -> Result<()> {
-        let res = sqlx::query!(
-            "UPDATE tenants SET is_deleted = TRUE WHERE id = $1",
-            id.as_u32() as i64,
-        )
-        .execute(pool)
-        .await?;
-
-        if res.rows_affected() == 0 {
-            return Err(Error::NotFound("tenant".into()));
-        }
-
-        Ok(())
-    }
-
-    /// Update `name` and `owner_id`.
+    /// Update name and owner, mark updated_at.
     pub async fn update_meta(
         pool: &PgPool,
         id: TenantId,
@@ -134,7 +119,11 @@ impl TenantRepo {
         let owner_uuid = owner_id.map(|u| u.as_uuid());
 
         let res = sqlx::query!(
-            "UPDATE tenants SET name = $1, owner_id = $2 WHERE id = $3",
+            r#"
+            UPDATE tenants
+            SET name = $1, owner_id = $2, updated_at = now()
+            WHERE id = $3
+            "#,
             name,
             owner_uuid,
             id.as_u32() as i64,
@@ -145,7 +134,25 @@ impl TenantRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("tenant".into()));
         }
+        Ok(())
+    }
 
+    /// Soft-delete a tenant.
+    pub async fn soft_delete(pool: &PgPool, id: TenantId) -> Result<()> {
+        let res = sqlx::query!(
+            r#"
+            UPDATE tenants
+            SET is_deleted = TRUE, updated_at = now()
+            WHERE id = $1
+            "#,
+            id.as_u32() as i64,
+        )
+        .execute(pool)
+        .await?;
+
+        if res.rows_affected() == 0 {
+            return Err(Error::NotFound("tenant".into()));
+        }
         Ok(())
     }
 }

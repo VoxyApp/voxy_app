@@ -35,13 +35,7 @@ serde_bytes = { workspace = true }
 serde = { workspace = true }
 serde_repr = { workspace = true }
 rmp-serde = { workspace = true, optional = true }
-
-# -- Crypto
 hex = { workspace = true }
-sha2 = { workspace = true }
-subtle = { workspace = true }
-rand = { workspace = true }
-blake3 = { workspace = true }
 
 # -- Identifiers
 uuid = { workspace = true, optional = true }

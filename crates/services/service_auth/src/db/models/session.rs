@@ -21,12 +21,12 @@ pub struct DbSession {
     pub perms: [u8; 16],
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
-    pub rotation_count: i64,
+    pub rotation_count: i32,
     pub is_revoked: bool,
     pub expires_at: DateTime<Utc>,
     pub last_activity: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 impl From<DbSession> for Session {
@@ -43,7 +43,7 @@ impl From<DbSession> for Session {
             perms: PermMask::from_bytes(row.perms),
             ip_address: row.ip_address,
             user_agent: row.user_agent,
-            rotation_count: row.rotation_count as u32,
+            rotation_count: row.rotation_count,
             is_revoked: row.is_revoked,
             expires_at: row.expires_at,
             last_activity: row.last_activity,

@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use lib_crypto::random::{self, RngExt};
 use lib_protocol::identifiers::{IdUuid, TenantId, UserId};
-use lib_protocol::random::{self, RngExt};
 use lib_protocol::{Flags, Region, TrustLevel};
 use sqlx::PgPool;
 
@@ -112,7 +112,9 @@ pub async fn run(pool: &PgPool) -> Result<()> {
             is_active: true,
             is_deleted: false,
             created_at: Utc::now(),
-            updated_at: Utc::now(),
+            updated_at: Some(Utc::now()),
+            deleted_at: None,
+            deleted_by: None,
         };
         user_ids.push(u.id);
         UserRepo::insert(pool, &u).await?;
@@ -154,7 +156,9 @@ pub async fn run(pool: &PgPool) -> Result<()> {
             is_active: true,
             is_deleted: false,
             created_at: Utc::now(),
-            updated_at: Utc::now(),
+            updated_at: Some(Utc::now()),
+            deleted_at: None,
+            deleted_by: None,
         };
         inserted_ids.push(u.id);
         UserRepo::insert(pool, &u).await?;

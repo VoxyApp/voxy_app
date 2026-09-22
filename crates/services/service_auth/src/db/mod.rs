@@ -6,6 +6,7 @@
 pub mod bench;
 pub mod models;
 pub mod repos;
+pub mod reset;
 
 use crate::config::ServiceConfig;
 use crate::{Error, Result};

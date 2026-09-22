@@ -15,7 +15,7 @@ pub struct DbTenant {
     pub owner_id: Option<uuid::Uuid>,
     pub is_deleted: bool,
     pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 impl From<DbTenant> for Tenant {

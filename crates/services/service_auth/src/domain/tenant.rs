@@ -10,12 +10,18 @@ pub struct Tenant {
     pub name: String,
     pub owner_id: Option<UserId>,
     pub is_deleted: bool,
+
     pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    /// `None` if the tenant was never updated since creation.
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 impl Tenant {
     pub fn is_platform(&self) -> bool {
         self.id.is_service()
+    }
+
+    pub fn was_updated(&self) -> bool {
+        self.updated_at.is_some()
     }
 }

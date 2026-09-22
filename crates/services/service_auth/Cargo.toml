@@ -20,6 +20,10 @@ grapple_pwd = { workspace = true }
 lib_protocol = {
     workspace = true,
     features = ["types"]}
+lib_crypto = { workspace = true }
+lib_auth = { workspace = true }
+lib_token = { workspace = true }
+
 # -- Async
 tokio = { workspace = true }
 futures = { workspace = true }

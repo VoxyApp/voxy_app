@@ -1,0 +1,40 @@
+[package]
+name = "lib_crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Symmetric and asymmetric cryptography"
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- Serialization
+grapple_utils = { workspace = true, features = ["b64"] }
+serde = { workspace = true }
+rmp-serde = { workspace = true }
+
+# -- Symmetric crypto
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+blake3 = { workspace = true }
+rand = { workspace = true }
+
+# -- Zeroize secrets from memory
+zeroize = { version = "1", features = ["derive"] }
+
+# -- Errors
+thiserror = { workspace = true }
+
+# -- Tracing
+tracing = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

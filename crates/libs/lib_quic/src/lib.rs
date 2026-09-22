@@ -23,7 +23,7 @@ impl std::fmt::Display for Ssrc {
     }
 }
 
-impl lib_protocol::random::Random for Ssrc {
+impl lib_crypto::random::Random for Ssrc {
     fn rand() -> Self {
         Self(rand::random())
     }

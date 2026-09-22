@@ -18,6 +18,7 @@ target/
 crates/libs/vibraudio
 crates/old/
 audio/
+keys/
 
 # -- Safety net
 dist/

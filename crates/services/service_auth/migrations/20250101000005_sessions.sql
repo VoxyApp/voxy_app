@@ -15,7 +15,7 @@ CREATE TABLE sessions (
     expires_at      TIMESTAMPTZ NOT NULL,
     last_activity   TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at      TIMESTAMPTZ
 );
 
 CREATE INDEX idx_sessions_user_id   ON sessions (user_id);

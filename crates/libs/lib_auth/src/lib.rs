@@ -1,5 +1,6 @@
 use grapple_utils::b64u;
-use lib_protocol::{Sha256Hash, bytes::Bytes, random::Random};
+use lib_crypto::{hash::Sha256Hash, random::Random};
+use lib_protocol::bytes::Bytes;
 use paste::paste;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -149,11 +150,11 @@ macro_rules! define_binary_type {
                 }
 
                 pub fn to_hex(&self) -> String {
-                    lib_protocol::hex::encode(self.0)
+                    lib_crypto::hex::encode(self.0)
                 }
 
                 pub fn from_hex(s: &str) -> Result<Self> {
-                    let bytes = lib_protocol::hex::decode(s)
+                    let bytes = lib_crypto::hex::decode(s)
                         .map_err(|_| errors::FormatError::[<$name Decode>])?;
                     if bytes.len() != $size {
                         return Err(errors::FormatError::[<$name InvalidLength>].into());
@@ -173,11 +174,11 @@ macro_rules! define_binary_type {
                 }
             }
 
-            impl lib_protocol::random::Random for $name {
+            impl lib_crypto::random::Random for $name {
                 fn rand() -> Self {
-                    use lib_protocol::random::Rng;
+                    use lib_crypto::random::Rng;
                     let mut bytes = [0u8; $size];
-                    lib_protocol::random::rng().fill_bytes(&mut bytes);
+                    lib_crypto::random::rng().fill_bytes(&mut bytes);
                     $name(bytes)
                 }
             }

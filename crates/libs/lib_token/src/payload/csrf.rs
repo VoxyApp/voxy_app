@@ -1,6 +1,6 @@
 use super::{Error, Result};
 use crate::{header::PayloadType, payload::PayloadTrait};
-use lib_protocol::identifiers::{IdUuid, TokenId};
+use lib_protocol::identifiers::{IdUuid, SessionId, TokenId};
 use serde::{Deserialize, Serialize};
 use std::mem;
 
@@ -8,7 +8,7 @@ use std::mem;
 pub struct CsrfPayload {
     pub exp: i64,
     pub jti: TokenId,
-    pub session_id: Option<u128>, // optional для привязки к сессии
+    pub session_id: Option<SessionId>, // optional для привязки к сессии
 }
 
 impl CsrfPayload {
@@ -27,7 +27,7 @@ impl CsrfPayload {
         }
     }
 
-    pub fn with_session(mut self, session_id: u128) -> Self {
+    pub fn with_session(mut self, session_id: SessionId) -> Self {
         self.session_id = Some(session_id);
         self
     }
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn test_csrf_payload_with_session() {
-        let session_id = 123456789;
+        let session_id = SessionId::from_u128(123456789);
         let payload = CsrfPayload::new(300).with_session(session_id);
 
         assert_eq!(payload.session_id, Some(session_id));

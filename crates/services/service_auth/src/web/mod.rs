@@ -11,7 +11,7 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let db_ok = crate::db::ping(&state.db).await;
+    let db_ok = crate::db::ping(&state.db()).await;
     let status = if db_ok { "healthy" } else { "unhealthy" };
 
     Json(json!({

@@ -17,8 +17,6 @@ pub mod identifiers;
 #[cfg(feature = "types")]
 pub mod types;
 
-pub mod random;
-
 #[cfg(feature = "perm_mask")]
 pub mod perm_mask;
 
@@ -29,10 +27,6 @@ pub mod macros;
 
 #[cfg(feature = "handler")]
 pub mod handler;
-
-pub mod hex {
-    pub use hex::*;
-}
 
 pub mod bytes {
     pub use bytes::*;

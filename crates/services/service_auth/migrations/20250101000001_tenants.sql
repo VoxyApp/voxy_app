@@ -5,7 +5,7 @@ CREATE TABLE tenants (
     owner_id   UUID,
     is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at TIMESTAMPTZ
 );
 
 -- Platform tenant with id=0

@@ -24,13 +24,14 @@ pub struct Session {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
 
-    pub rotation_count: u32,
+    pub rotation_count: i32,
     pub is_revoked: bool,
 
     pub expires_at: DateTime<Utc>,
     pub last_activity: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    /// `None` if the session was never updated since creation.
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 impl Session {
@@ -40,5 +41,14 @@ impl Session {
 
     pub fn is_valid(&self, now: DateTime<Utc>) -> bool {
         !self.is_revoked && !self.is_expired(now)
+    }
+
+    pub fn was_updated(&self) -> bool {
+        self.updated_at.is_some()
+    }
+
+    /// Returns how many seconds until expiry (may be negative if expired).
+    pub fn ttl_seconds(&self, now: DateTime<Utc>) -> i64 {
+        (self.expires_at - now).num_seconds()
     }
 }

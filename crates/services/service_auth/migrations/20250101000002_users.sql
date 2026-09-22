@@ -12,7 +12,7 @@ CREATE TABLE users (
     is_active   BOOLEAN NOT NULL DEFAULT TRUE,
     is_deleted  BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ,
     deleted_at  TIMESTAMPTZ,
     deleted_by  UUID
 );

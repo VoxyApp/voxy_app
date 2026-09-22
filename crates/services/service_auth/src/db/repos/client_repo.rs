@@ -2,12 +2,13 @@
 //!
 //! Compile-time verified SQL via `sqlx::query_as!`.
 
+use sqlx::PgPool;
+
 use crate::db::models::DbClient;
 use crate::domain::Client;
 use crate::error::{Error, Result};
 use lib_protocol::identifiers::{ClientId, IdUuid, TenantId, UserId};
 use lib_protocol::uuid;
-use sqlx::PgPool;
 
 pub struct ClientRepo;
 
@@ -39,6 +40,7 @@ impl ClientRepo {
                 developer_id,
                 created_by,
                 created_at,
+                updated_by,
                 updated_at
             FROM clients
             WHERE id = $1 AND tenant_id = $2
@@ -75,6 +77,7 @@ impl ClientRepo {
                 developer_id,
                 created_by,
                 created_at,
+                updated_by,
                 updated_at
             FROM clients
             WHERE tenant_id = $1 AND is_active
@@ -88,8 +91,8 @@ impl ClientRepo {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    /// Find a client by id across all tenants (used rarely, e.g. admin tools).
-    /// Prefer `find_by_id` with explicit tenant.
+    /// Find a client by id across all tenants (admin tools, tests).
+    /// Prefer `find_by_id` with explicit tenant for request-path lookups.
     pub async fn find_by_id_any_tenant(pool: &PgPool, id: ClientId) -> Result<Option<Client>> {
         let row = sqlx::query_as!(
             DbClient,
@@ -112,6 +115,7 @@ impl ClientRepo {
                 developer_id,
                 created_by,
                 created_at,
+                updated_by,
                 updated_at
             FROM clients
             WHERE id = $1
@@ -124,11 +128,8 @@ impl ClientRepo {
         Ok(row.map(Into::into))
     }
 
-    /// Insert a new client.
+    /// Insert a new client. `updated_by` / `updated_at` stay NULL.
     pub async fn insert(pool: &PgPool, client: &Client) -> Result<()> {
-        let developer_uuid = client.developer_id.map(|u| u.as_uuid());
-        let created_by_uuid = client.created_by.map(|u| u.as_uuid());
-
         sqlx::query!(
             r#"
             INSERT INTO clients
@@ -151,8 +152,8 @@ impl ClientRepo {
             client.is_private,
             client.require_consent,
             client.is_active,
-            developer_uuid,
-            created_by_uuid,
+            client.developer_id.map(|u| u.as_uuid()),
+            client.created_by.as_uuid(),
         )
         .execute(pool)
         .await?;
@@ -160,17 +161,24 @@ impl ClientRepo {
         Ok(())
     }
 
-    /// Update the client secret hash + salt (used after rotation).
+    /// Update secret hash + salt after rotation.
     pub async fn update_secret(
         pool: &PgPool,
         id: ClientId,
         secret_hash: &str,
         secret_salt: Option<uuid::Uuid>,
+        updated_by: UserId,
     ) -> Result<()> {
         let res = sqlx::query!(
-            "UPDATE clients SET secret_hash = $1, secret_salt = $2 WHERE id = $3",
+            r#"
+            UPDATE clients
+            SET secret_hash = $1, secret_salt = $2,
+                updated_by = $3, updated_at = now()
+            WHERE id = $4
+            "#,
             secret_hash,
             secret_salt,
+            updated_by.as_uuid(),
             id.as_uuid(),
         )
         .execute(pool)
@@ -179,15 +187,24 @@ impl ClientRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("client".into()));
         }
-
         Ok(())
     }
 
     /// Activate / deactivate a client.
-    pub async fn set_active(pool: &PgPool, id: ClientId, is_active: bool) -> Result<()> {
+    pub async fn set_active(
+        pool: &PgPool,
+        id: ClientId,
+        is_active: bool,
+        updated_by: UserId,
+    ) -> Result<()> {
         let res = sqlx::query!(
-            "UPDATE clients SET is_active = $1 WHERE id = $2",
+            r#"
+            UPDATE clients
+            SET is_active = $1, updated_by = $2, updated_at = now()
+            WHERE id = $3
+            "#,
             is_active,
+            updated_by.as_uuid(),
             id.as_uuid(),
         )
         .execute(pool)
@@ -196,7 +213,6 @@ impl ClientRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("client".into()));
         }
-
         Ok(())
     }
 
@@ -205,10 +221,16 @@ impl ClientRepo {
         pool: &PgPool,
         id: ClientId,
         redirect_uris: &[String],
+        updated_by: UserId,
     ) -> Result<()> {
         let res = sqlx::query!(
-            "UPDATE clients SET redirect_uris = $1 WHERE id = $2",
+            r#"
+            UPDATE clients
+            SET redirect_uris = $1, updated_by = $2, updated_at = now()
+            WHERE id = $3
+            "#,
             redirect_uris,
+            updated_by.as_uuid(),
             id.as_uuid(),
         )
         .execute(pool)
@@ -217,7 +239,32 @@ impl ClientRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("client".into()));
         }
+        Ok(())
+    }
 
+    /// Update the allowed subdomains whitelist.
+    pub async fn update_allowed_subdomains(
+        pool: &PgPool,
+        id: ClientId,
+        allowed_subdomains: &[String],
+        updated_by: UserId,
+    ) -> Result<()> {
+        let res = sqlx::query!(
+            r#"
+            UPDATE clients
+            SET allowed_subdomains = $1, updated_by = $2, updated_at = now()
+            WHERE id = $3
+            "#,
+            allowed_subdomains,
+            updated_by.as_uuid(),
+            id.as_uuid(),
+        )
+        .execute(pool)
+        .await?;
+
+        if res.rows_affected() == 0 {
+            return Err(Error::NotFound("client".into()));
+        }
         Ok(())
     }
 }

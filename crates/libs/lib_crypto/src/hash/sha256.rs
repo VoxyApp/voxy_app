@@ -3,9 +3,6 @@ use crate::random::Random;
 /// Структура фиксированного размера
 /// Для хранения и валидации `Sha256` хэша
 
-#[cfg_attr(feature = "scylla",
-    charybdis::macros::charybdis_udt_model(type_name = sha256hash)
-)]
 #[derive(Debug, Clone, Copy, Eq, Hash)]
 pub struct Sha256Hash {
     b1: i32,
@@ -61,7 +58,7 @@ impl Sha256Hash {
     /// Создает из слайса с проверкой длины
     pub const fn from_slice(slice: &[u8]) -> crate::Result<Self> {
         if slice.len() != 32 {
-            return Err(crate::Error::InvalidSha256HashLength);
+            return Err(crate::Error::InvalidSha256HashLength(slice.len()));
         }
 
         let b1 = i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);

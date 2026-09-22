@@ -4,6 +4,7 @@ resolver = "3"
 members = [
     # -- Application Libraries
     "crates/libs/lib_audio",
+    "crates/libs/lib_crypto",
     "crates/libs/lib_protocol",
     "crates/libs/lib_utils",
     "crates/libs/lib_token",
@@ -57,6 +58,7 @@ lib_token    = { path = "crates/libs/lib_token",    default-features = false }
 lib_auth     = { path = "crates/libs/lib_auth",     default-features = false }
 lib_quic     = { path = "crates/libs/lib_quic",     default-features = false }
 lib_nats     = { path = "crates/libs/lib_nats",     default-features = false }
+lib_crypto   = { path = "crates/libs/lib_crypto",   default-features = false }
 
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)

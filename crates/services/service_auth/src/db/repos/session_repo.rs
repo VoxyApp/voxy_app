@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use crate::db::models::DbSession;
 use crate::domain::Session;
 use crate::error::{Error, Result};
-use lib_protocol::identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId};
+use lib_protocol::identifiers::{IdUuid, SessionId, TenantId, UserId};
 
 pub struct SessionRepo;
 
@@ -47,7 +47,7 @@ impl SessionRepo {
         Ok(row.map(Into::into))
     }
 
-    /// Find the most recent active session for a user in a tenant.
+    /// Most recent active session for a user in a tenant.
     pub async fn find_latest_active_for_user(
         pool: &PgPool,
         user_id: UserId,
@@ -91,7 +91,7 @@ impl SessionRepo {
         Ok(row.map(Into::into))
     }
 
-    /// List all active sessions of a user across all tenants.
+    /// All active sessions of a user (across all tenants).
     pub async fn list_active_for_user(pool: &PgPool, user_id: UserId) -> Result<Vec<Session>> {
         let rows = sqlx::query_as!(
             DbSession,
@@ -128,50 +128,8 @@ impl SessionRepo {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    /// List all active sessions for a client.
-    pub async fn list_active_for_client(
-        pool: &PgPool,
-        client_id: ClientId,
-    ) -> Result<Vec<Session>> {
-        let rows = sqlx::query_as!(
-            DbSession,
-            r#"
-            SELECT
-                id,
-                tenant_id,
-                user_id,
-                client_id,
-                refresh_hash as "refresh_hash!: [u8; 32]",
-                region,
-                trust_level,
-                flags,
-                perms as "perms!: [u8; 16]",
-                ip_address,
-                user_agent,
-                rotation_count,
-                is_revoked,
-                expires_at,
-                last_activity,
-                created_at,
-                updated_at
-            FROM sessions
-            WHERE client_id = $1
-              AND NOT is_revoked
-              AND expires_at > now()
-            ORDER BY last_activity DESC
-            "#,
-            client_id.as_uuid(),
-        )
-        .fetch_all(pool)
-        .await?;
-
-        Ok(rows.into_iter().map(Into::into).collect())
-    }
-
-    /// Insert a new session.
+    /// Insert a new session. `updated_at` stays NULL until first rotation/touch.
     pub async fn insert(pool: &PgPool, session: &Session) -> Result<()> {
-        let user_uuid = session.user_id.map(|u| u.as_uuid());
-
         sqlx::query!(
             r#"
             INSERT INTO sessions
@@ -182,8 +140,8 @@ impl SessionRepo {
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
             "#,
             session.id.as_uuid(),
-            session.tenant_id.as_u32() as i64,
-            user_uuid,
+            session.tenant_id.as_u32() as i32,
+            session.user_id.map(|u| u.as_uuid()),
             session.client_id.as_uuid(),
             &session.refresh_hash[..],
             session.region as i16,
@@ -192,7 +150,7 @@ impl SessionRepo {
             &session.perms.to_bytes()[..],
             session.ip_address.as_deref(),
             session.user_agent.as_deref(),
-            session.rotation_count as i32,
+            session.rotation_count,
             session.is_revoked,
             session.expires_at,
             session.last_activity,
@@ -203,7 +161,7 @@ impl SessionRepo {
         Ok(())
     }
 
-    /// Rotate refresh hash and bump rotation count.
+    /// Rotate refresh hash, bump rotation count, stamp `updated_at`.
     pub async fn rotate_refresh(
         pool: &PgPool,
         id: SessionId,
@@ -214,7 +172,8 @@ impl SessionRepo {
             UPDATE sessions
             SET refresh_hash = $1,
                 rotation_count = rotation_count + 1,
-                last_activity = now()
+                last_activity = now(),
+                updated_at = now()
             WHERE id = $2
             "#,
             &new_refresh_hash[..],
@@ -226,14 +185,17 @@ impl SessionRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("session".into()));
         }
-
         Ok(())
     }
 
-    /// Bump `last_activity` to now.
+    /// Bump `last_activity` (and `updated_at`).
     pub async fn touch(pool: &PgPool, id: SessionId) -> Result<()> {
         sqlx::query!(
-            "UPDATE sessions SET last_activity = now() WHERE id = $1",
+            r#"
+            UPDATE sessions
+            SET last_activity = now(), updated_at = now()
+            WHERE id = $1
+            "#,
             id.as_uuid(),
         )
         .execute(pool)
@@ -247,7 +209,7 @@ impl SessionRepo {
         let res = sqlx::query!(
             r#"
             UPDATE sessions
-            SET is_revoked = TRUE, expires_at = now()
+            SET is_revoked = TRUE, expires_at = now(), updated_at = now()
             WHERE id = $1
             "#,
             id.as_uuid(),
@@ -258,7 +220,6 @@ impl SessionRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("session".into()));
         }
-
         Ok(())
     }
 
@@ -273,7 +234,7 @@ impl SessionRepo {
                 sqlx::query!(
                     r#"
                 UPDATE sessions
-                SET is_revoked = TRUE, expires_at = now()
+                SET is_revoked = TRUE, expires_at = now(), updated_at = now()
                 WHERE user_id = $1 AND id <> $2 AND NOT is_revoked
                 "#,
                     user_id.as_uuid(),
@@ -287,7 +248,7 @@ impl SessionRepo {
                 sqlx::query!(
                     r#"
                 UPDATE sessions
-                SET is_revoked = TRUE, expires_at = now()
+                SET is_revoked = TRUE, expires_at = now(), updated_at = now()
                 WHERE user_id = $1 AND NOT is_revoked
                 "#,
                     user_id.as_uuid(),
@@ -300,8 +261,7 @@ impl SessionRepo {
         Ok(res.rows_affected())
     }
 
-    /// Delete sessions that already expired before `cutoff`.
-    /// Intended for a periodic GC job.
+    /// Delete sessions that expired before `cutoff` (GC).
     pub async fn delete_expired_before(pool: &PgPool, cutoff: DateTime<Utc>) -> Result<u64> {
         let res = sqlx::query!("DELETE FROM sessions WHERE expires_at < $1", cutoff,)
             .execute(pool)

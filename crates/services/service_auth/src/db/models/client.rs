@@ -25,9 +25,12 @@ pub struct DbClient {
     pub require_consent: bool,
     pub is_active: bool,
     pub developer_id: Option<uuid::Uuid>,
-    pub created_by: Option<uuid::Uuid>,
+
+    pub created_by: uuid::Uuid,
     pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+
+    pub updated_by: Option<uuid::Uuid>,
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 impl From<DbClient> for Client {
@@ -43,13 +46,14 @@ impl From<DbClient> for Client {
             allowed_subdomains: row.allowed_subdomains,
             secret_hash: row.secret_hash,
             secret_salt: row.secret_salt,
-            perms: PermMask::from_bytes(row.perms),
             is_private: row.is_private,
             require_consent: row.require_consent,
             is_active: row.is_active,
+            perms: PermMask::from_bytes(row.perms),
             developer_id: row.developer_id.map(UserId::from_uuid),
-            created_by: row.created_by.map(UserId::from_uuid),
+            created_by: UserId::from_uuid(row.created_by),
             created_at: row.created_at,
+            updated_by: row.updated_by.map(UserId::from_uuid),
             updated_at: row.updated_at,
         }
     }

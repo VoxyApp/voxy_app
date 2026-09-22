@@ -3,9 +3,6 @@ use crate::random::Random;
 /// Структура фиксированного размера
 /// Для хранения и валидации `Sha256` хэша
 
-#[cfg_attr(feature = "scylla",
-    charybdis::macros::charybdis_udt_model(type_name = blake3hash)
-)]
 #[derive(Debug, Clone, Copy, Eq, Hash)]
 pub struct Blake3Hash {
     b1: i32,

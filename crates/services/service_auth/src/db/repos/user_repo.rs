@@ -1,15 +1,14 @@
 //! User repository.
 //!
-//! All SQL is compile-time verified against the live schema via `sqlx::query_as!`.
-//! Requires `DATABASE_URL` set at build time (or `.sqlx/` offline cache).
+//! Compile-time verified SQL via `sqlx::query_as!`.
+
+use sqlx::PgPool;
 
 use crate::db::models::DbUser;
 use crate::domain::User;
 use crate::error::{Error, Result};
-use lib_protocol::identifiers::IdUuid;
-use lib_protocol::identifiers::{TenantId, UserId};
+use lib_protocol::identifiers::{IdUuid, TenantId, UserId};
 use lib_protocol::uuid;
-use sqlx::PgPool;
 
 pub struct UserRepo;
 
@@ -37,7 +36,9 @@ impl UserRepo {
                 is_active,
                 is_deleted,
                 created_at,
-                updated_at
+                updated_at,
+                deleted_at,
+                deleted_by
             FROM users
             WHERE tenant_id = $1 AND username = $2 AND NOT is_deleted
             LIMIT 1
@@ -70,7 +71,9 @@ impl UserRepo {
                 is_active,
                 is_deleted,
                 created_at,
-                updated_at
+                updated_at,
+                deleted_at,
+                deleted_by
             FROM users
             WHERE id = $1 AND NOT is_deleted
             "#,
@@ -105,7 +108,9 @@ impl UserRepo {
                 is_active,
                 is_deleted,
                 created_at,
-                updated_at
+                updated_at,
+                deleted_at,
+                deleted_by
             FROM users
             WHERE id = $1 AND tenant_id = $2 AND NOT is_deleted
             LIMIT 1
@@ -138,7 +143,9 @@ impl UserRepo {
                 is_active,
                 is_deleted,
                 created_at,
-                updated_at
+                updated_at,
+                deleted_at,
+                deleted_by
             FROM users
             WHERE tenant_id = $1 AND NOT is_deleted
             ORDER BY username
@@ -161,7 +168,7 @@ impl UserRepo {
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
             "#,
             user.id.as_uuid(),
-            user.tenant_id.as_u32() as i32,
+            user.tenant_id.as_u32() as i64,
             &user.username,
             &user.emails,
             user.pwd_hash.as_deref(),
@@ -187,7 +194,11 @@ impl UserRepo {
         pwd_salt: Option<uuid::Uuid>,
     ) -> Result<()> {
         let res = sqlx::query!(
-            "UPDATE users SET pwd_hash = $1, pwd_salt = $2 WHERE id = $3",
+            r#"
+            UPDATE users
+            SET pwd_hash = $1, pwd_salt = $2, updated_at = now()
+            WHERE id = $3
+            "#,
             pwd_hash,
             pwd_salt,
             id.as_uuid(),
@@ -198,14 +209,17 @@ impl UserRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("user".into()));
         }
-
         Ok(())
     }
 
     /// Set active flag.
     pub async fn set_active(pool: &PgPool, id: UserId, is_active: bool) -> Result<()> {
         let res = sqlx::query!(
-            "UPDATE users SET is_active = $1 WHERE id = $2",
+            r#"
+            UPDATE users
+            SET is_active = $1, updated_at = now()
+            WHERE id = $2
+            "#,
             is_active,
             id.as_uuid(),
         )
@@ -215,7 +229,6 @@ impl UserRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("user".into()));
         }
-
         Ok(())
     }
 
@@ -224,7 +237,10 @@ impl UserRepo {
         let res = sqlx::query!(
             r#"
             UPDATE users
-            SET is_deleted = TRUE, deleted_at = now(), deleted_by = $1
+            SET is_deleted = TRUE,
+                deleted_at = now(),
+                deleted_by = $1,
+                updated_at = now()
             WHERE id = $2
             "#,
             by.as_uuid(),
@@ -236,7 +252,6 @@ impl UserRepo {
         if res.rows_affected() == 0 {
             return Err(Error::NotFound("user".into()));
         }
-
         Ok(())
     }
 }

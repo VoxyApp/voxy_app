@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod benchmarks {
-    use crate::{Blake3Hash, Sha256Hash};
+    use crate::hash::{Blake3Hash, Sha256Hash};
 
     use super::*;
     use std::time::{Duration, Instant};

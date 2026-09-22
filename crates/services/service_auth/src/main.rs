@@ -1,13 +1,14 @@
+use grapple_pwd::Hasher;
 use grapple_utils::envs;
 use lib_protocol::Flags;
-use lib_protocol::identifiers::{IdUuid, TenantId, UserId};
-use lib_protocol::random::{RandomParams, string::RandomStringParams};
-use service_auth::db::repos::user_repo::UserRepo;
-use service_auth::state::AppState;
-use service_auth::{Error, Result, db, domain, web};
+use lib_protocol::identifiers::{IdUuid, KeyId, TenantId, UserId};
+use lib_token::keystore::{KeyFile, KeyStore, KeyStoreConfig};
+use service_auth::state::{AppState, Hashers};
+use service_auth::{Error, Result, db, domain, services, web};
 use service_auth::{ServiceConfig, service_config};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::signal;
@@ -19,10 +20,14 @@ use tracing_subscriber::util::SubscriberInitExt;
 async fn main() -> Result<()> {
     init_tracing();
 
-    let config = ServiceConfig::load_from_env()?;
-    tracing::info!("configuration loaded: {config:#?}");
+    let config = service_config();
+    tracing::info!("configuration loaded: {:#?}", config);
 
     let pool = db::build_pool(&config).await?;
+
+    // ⚠️  Optional dev reset. Drops everything if RESET_DB is set.
+    db::reset::reset_if_requested(&pool).await?;
+
     db::run_migrations(&pool).await?;
 
     if std::env::var("RUN_DB_BENCH").is_ok() {
@@ -30,7 +35,15 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let state = AppState::new(config.clone(), pool);
+    let ks = Arc::new(init_keystore().await?);
+    tracing::info!("🔑 KeyStore ready");
+
+    services::client_service::test_flow(&pool).await?;
+
+    let hashers = Hashers::from_config()?;
+    hashers.log();
+
+    let state = AppState::new(pool, hashers);
     let app = web::build_router(state);
 
     let listener = TcpListener::bind(&config.BIND_ADDRESS).await?;
@@ -43,6 +56,39 @@ async fn main() -> Result<()> {
     tracing::info!("👋 shutdown complete");
 
     Ok(())
+}
+
+pub async fn init_keystore() -> Result<KeyStore> {
+    let ks_config = KeyStoreConfig {
+        keys: vec![
+            (
+                service_auth::consts::key_id::ACCESS,
+                KeyFile::new()
+                    .with_private_raw("keys/access_token.key")
+                    .with_public_raw("keys/access_token.pub"),
+            ),
+            (
+                service_auth::consts::key_id::REFRESH,
+                KeyFile::new()
+                    .with_private_raw("keys/refresh_token.key")
+                    .with_public_raw("keys/refresh_token.pub"),
+            ),
+            (
+                service_auth::consts::key_id::ID,
+                KeyFile::new()
+                    .with_private_raw("keys/id_token.key")
+                    .with_public_raw("keys/id_token.pub"),
+            ),
+            (
+                service_auth::consts::key_id::TMP,
+                KeyFile::new()
+                    .with_private_raw("keys/tmp_token.key")
+                    .with_public_raw("keys/tmp_token.pub"),
+            ),
+        ],
+    };
+
+    Ok(KeyStore::from_config(ks_config).await?)
 }
 
 fn init_tracing() {
