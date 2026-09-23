@@ -90,6 +90,7 @@ async fn demo(pool: &PgPool) -> Result<()> {
     let platform_roles = DbRole::find_all_in_scope(pool, platform_tid).await?;
     for r in &platform_roles {
         tracing::info!("📋 platform role: {:#?}", r);
+        tracing::info!("📋 platform role as domain: {:#?}", r.as_domain());
     }
     let n = DbRole::count_in_scope(pool, platform_tid).await?;
     tracing::info!("📊 platform roles count: {}", n);

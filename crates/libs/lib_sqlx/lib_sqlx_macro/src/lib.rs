@@ -64,6 +64,7 @@ use proc_macro::TokenStream;
 use syn::{parse_macro_input, DeriveInput};
 
 mod attrs;
+mod domain;
 mod fields;
 mod generate;
 
@@ -74,6 +75,30 @@ mod generate;
 pub fn derive_repo(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match generate::expand(input) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+/// Derive `From<Db> for Domain` + `as_domain` / `into_domain`.
+///
+/// ```ignore
+/// #[derive(DbToDomain)]
+/// #[domain(User)]
+/// pub struct DbUser {
+///     #[domain(convert = "UserId::from_uuid")]
+///     pub id: uuid::Uuid,
+///
+///     #[domain]
+///     pub username: String,
+///
+///     pub pwd_hash: Option<String>,  // НЕ попадёт в User
+/// }
+/// ```
+#[proc_macro_derive(AsDomain, attributes(domain))]
+pub fn derive_db_to_domain(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match domain::expand(input) {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }
