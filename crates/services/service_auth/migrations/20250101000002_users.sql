@@ -1,6 +1,6 @@
 CREATE TABLE users (
-    id          UUID PRIMARY KEY,
-    tenant_id   INT NOT NULL REFERENCES tenants(id),
+    tenant_id   BIGINT NOT NULL REFERENCES tenants(id),
+    id          UUID NOT NULL,
     username    TEXT NOT NULL,
     emails      TEXT[] NOT NULL DEFAULT '{}',
     pwd_hash    TEXT,
@@ -14,17 +14,27 @@ CREATE TABLE users (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ,
     deleted_at  TIMESTAMPTZ,
-    deleted_by  UUID
+    deleted_by  UUID,
+
+    PRIMARY KEY (tenant_id, id)
 );
 
--- One active username per tenant
 CREATE UNIQUE INDEX idx_users_tenant_username_active
     ON users (tenant_id, username)
     WHERE NOT is_deleted;
 
--- Fast lookup by id (global)
-CREATE INDEX idx_users_id ON users (id);
+CREATE INDEX idx_users_tenant_roles
+    ON users USING GIN (tenant_id, roles);
 
--- GIN for role / email queries
-CREATE INDEX idx_users_roles ON users USING GIN (roles);
-CREATE INDEX idx_users_emails ON users USING GIN (emails);
+CREATE INDEX idx_users_tenant_emails
+    ON users USING GIN (tenant_id, emails);
+
+CREATE TRIGGER users_set_updated_at
+    BEFORE UPDATE ON users
+    FOR EACH ROW
+    EXECUTE FUNCTION set_updated_at();
+
+CREATE TRIGGER users_protect_created_at
+    BEFORE UPDATE ON users
+    FOR EACH ROW
+    EXECUTE FUNCTION protect_created_at();

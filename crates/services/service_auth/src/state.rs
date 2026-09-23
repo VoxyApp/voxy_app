@@ -1,9 +1,9 @@
-use crate::{Error, Result, services::ClientService};
+use crate::{Error, Result};
 use grapple_pwd::Hasher;
 use sqlx::PgPool;
 use std::sync::Arc;
 
-use crate::{ServiceConfig, service_config, services::UserService};
+use crate::{ServiceConfig, service_config};
 
 #[derive(Clone)]
 pub struct Hashers {
@@ -41,25 +41,24 @@ impl Hashers {
 pub struct AppState {
     db: PgPool,
     hashers: Hashers,
-
-    users: Arc<UserService>,
-    clients: Arc<ClientService>,
+    // users: Arc<UserService>,
+    // clients: Arc<ClientService>,
 }
 
 impl AppState {
     pub fn new(db: PgPool, hashers: Hashers) -> Self {
-        let users = Arc::new(UserService::new(db.clone(), hashers.pwd.clone()));
+        // let users = Arc::new(UserService::new(db.clone(), hashers.pwd.clone()));
 
-        let clients = Arc::new(ClientService::new(
-            db.clone(),
-            hashers.client_secret.clone(),
-        ));
+        // let clients = Arc::new(ClientService::new(
+        //     db.clone(),
+        //     hashers.client_secret.clone(),
+        // ));
 
         Self {
             db,
             hashers,
-            users,
-            clients,
+            // users,
+            // clients,
         }
     }
 
@@ -67,7 +66,7 @@ impl AppState {
         &self.db
     }
 
-    pub fn users(&self) -> &UserService {
-        &self.users
-    }
+    // pub fn users(&self) -> &UserService {
+    //     &self.users
+    // }
 }

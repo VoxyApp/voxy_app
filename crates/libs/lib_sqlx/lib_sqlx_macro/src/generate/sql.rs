@@ -1,0 +1,215 @@
+use proc_macro2::{Span, TokenStream};
+use quote::quote;
+use syn::{Ident, LitStr, Result};
+
+use crate::attrs::RepoAttrs;
+use crate::fields::FieldInfo;
+
+pub fn select(table: &str, fields: &[FieldInfo]) -> String {
+    let cols = fields
+        .iter()
+        .map(column_expr)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("SELECT {} FROM {}", cols, table)
+}
+
+pub fn select_by_pk(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+    let cols = fields
+        .iter()
+        .map(column_expr)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let where_clause = pk_indices
+        .iter()
+        .enumerate()
+        .map(|(i, &idx)| format!("{} = ${}", fields[idx].column_name, i + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!("SELECT {} FROM {} WHERE {}", cols, table, where_clause)
+}
+
+pub fn select_in_scope(table: &str, fields: &[FieldInfo], scope_idx: usize) -> String {
+    let cols = fields
+        .iter()
+        .map(column_expr)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT {} FROM {} WHERE {} = $1",
+        cols, table, fields[scope_idx].column_name
+    )
+}
+
+pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
+    let cols = fields
+        .iter()
+        .map(|f| f.column_name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let placeholders = (1..=fields.len())
+        .map(|i| format!("${}", i))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("INSERT INTO {} ({}) VALUES ({})", table, cols, placeholders)
+}
+
+pub fn update(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+    let mut set_clauses = Vec::new();
+    let mut param_idx = 1usize;
+
+    for (i, f) in fields.iter().enumerate() {
+        if pk_indices.contains(&i) {
+            continue;
+        }
+        set_clauses.push(format!("{} = ${}", f.column_name, param_idx));
+        param_idx += 1;
+    }
+
+    let where_clause = pk_indices
+        .iter()
+        .map(|&idx| {
+            let s = format!("{} = ${}", fields[idx].column_name, param_idx);
+            param_idx += 1;
+            s
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+
+    format!(
+        "UPDATE {} SET {} WHERE {}",
+        table,
+        set_clauses.join(", "),
+        where_clause
+    )
+}
+
+pub fn delete_by_pk(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+    let where_clause = pk_indices
+        .iter()
+        .enumerate()
+        .map(|(i, &idx)| format!("{} = ${}", fields[idx].column_name, i + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!("DELETE FROM {} WHERE {}", table, where_clause)
+}
+
+pub fn exists_by_pk(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+    let where_clause = pk_indices
+        .iter()
+        .enumerate()
+        .map(|(i, &idx)| format!("{} = ${}", fields[idx].column_name, i + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!(
+        r#"SELECT EXISTS(SELECT 1 FROM {} WHERE {}) AS "exists!""#,
+        table, where_clause
+    )
+}
+
+pub fn count_in_scope(table: &str, fields: &[FieldInfo], scope_idx: usize) -> String {
+    format!(
+        r#"SELECT COUNT(*) AS "count!" FROM {} WHERE {} = $1"#,
+        table, fields[scope_idx].column_name
+    )
+}
+
+fn column_expr(f: &FieldInfo) -> String {
+    match &f.sqlx_type {
+        Some(ty) => format!(r#"{} AS "{}!: {}""#, f.column_name, f.column_name, ty),
+        None => f.column_name.clone(),
+    }
+}
+
+/// `SELECT ... FROM tbl WHERE <scope> = $1 AND <col> = $2`
+/// или `SELECT ... FROM tbl WHERE <col> = $1` (если `scope_idx = None`).
+pub fn select_by_field(
+    table: &str,
+    fields: &[FieldInfo],
+    field_idx: usize,
+    scope_idx: Option<usize>,
+) -> String {
+    let cols = fields
+        .iter()
+        .map(column_expr)
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    match scope_idx {
+        Some(si) => format!(
+            "SELECT {} FROM {} WHERE {} = $1 AND {} = $2",
+            cols, table, fields[si].column_name, fields[field_idx].column_name
+        ),
+        None => format!(
+            "SELECT {} FROM {} WHERE {} = $1",
+            cols, table, fields[field_idx].column_name
+        ),
+    }
+}
+
+pub fn generate(
+    struct_ident: &Ident,
+    table: &str,
+    fields: &[FieldInfo],
+    pk_indices: &[usize],
+    attrs: &RepoAttrs,
+) -> Result<TokenStream> {
+    let l_select = LitStr::new(&select(table, fields), Span::call_site());
+    let l_select_by_pk = LitStr::new(&select_by_pk(table, fields, pk_indices), Span::call_site());
+    let l_update = LitStr::new(&update(table, fields, pk_indices), Span::call_site());
+    let l_delete = LitStr::new(&delete_by_pk(table, fields, pk_indices), Span::call_site());
+    let l_exists = LitStr::new(&exists_by_pk(table, fields, pk_indices), Span::call_site());
+
+    // INSERT — только если не partial
+    let insert_const = if attrs.partial {
+        quote! {}
+    } else {
+        let l_insert = LitStr::new(&insert(table, fields), Span::call_site());
+        quote! {
+            /// `INSERT INTO tbl (...) VALUES (...)`
+            pub const SQL_INSERT: &'static str = #l_insert;
+        }
+    };
+
+    // scope-константы — только если PK композитный
+    let scope_consts = if pk_indices.len() > 1 {
+        let scope_idx = pk_indices[0];
+        let l_select_in_scope = LitStr::new(
+            &select_in_scope(table, fields, scope_idx),
+            Span::call_site(),
+        );
+        let l_count = LitStr::new(&count_in_scope(table, fields, scope_idx), Span::call_site());
+        quote! {
+            /// `SELECT ... FROM tbl WHERE <scope> = $1`
+            pub const SQL_SELECT_IN_SCOPE: &'static str = #l_select_in_scope;
+
+            /// `SELECT COUNT(*) FROM tbl WHERE <scope> = $1`
+            pub const SQL_COUNT_IN_SCOPE: &'static str = #l_count;
+        }
+    } else {
+        quote! {}
+    };
+
+    Ok(quote! {
+        impl #struct_ident {
+            /// `SELECT ... FROM tbl`
+            pub const SQL_SELECT: &'static str = #l_select;
+
+            /// `SELECT ... FROM tbl WHERE <pk...>`
+            pub const SQL_SELECT_BY_PK: &'static str = #l_select_by_pk;
+
+            #scope_consts
+
+            #insert_const
+
+            /// `UPDATE tbl SET ... WHERE <pk...>`
+            pub const SQL_UPDATE: &'static str = #l_update;
+
+            /// `DELETE FROM tbl WHERE <pk...>`
+            pub const SQL_DELETE_BY_PK: &'static str = #l_delete;
+
+            /// `SELECT EXISTS(SELECT 1 FROM tbl WHERE <pk...>)`
+            pub const SQL_EXISTS_BY_PK: &'static str = #l_exists;
+        }
+    })
+}

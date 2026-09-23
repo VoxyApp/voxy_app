@@ -3,9 +3,9 @@
 //! Repositories (`UserRepository`, `ClientRepository`, ...) will be added
 //! on stage 2. For now only the pool builder lives here.
 
-pub mod bench;
+// pub mod bench;
 pub mod models;
-pub mod repos;
+// pub mod repos;
 pub mod reset;
 
 use crate::config::ServiceConfig;

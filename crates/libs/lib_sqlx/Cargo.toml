@@ -1,0 +1,40 @@
+[package]
+name = "lib_sqlx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lib_sqlx_macro = {path = "./lib_sqlx_macro"}
+lib_protocol = {
+    workspace = true,
+    features = ["types"]}
+
+# -- Tracing
+tracing = { workspace = true }
+
+# -- Other
+derive_more = { workspace = true }
+chrono = { workspace = true }
+
+sqlx = { version = "0.9.0", features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "json",
+    "macros",
+    "migrate",
+    "derive",
+] }
+
+[dev-dependencies]
+anyhow = { workspace = true }

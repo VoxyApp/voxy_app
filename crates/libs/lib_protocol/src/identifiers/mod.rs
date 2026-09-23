@@ -277,9 +277,10 @@ impl TokenId {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default, Hash)]
 #[repr(transparent)]
-#[cfg_attr(feature = "scylla",
-    charybdis::macros::charybdis_udt_model(type_name = tenant_id)
-)]
+// todo: error here, cant resialize u32
+// #[cfg_attr(feature = "scylla",
+//     charybdis::macros::charybdis_udt_model(type_name = tenant_id)
+// )]
 pub struct TenantId {
     value: u32,
 }

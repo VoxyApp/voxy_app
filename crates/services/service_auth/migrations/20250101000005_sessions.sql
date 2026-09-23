@@ -1,6 +1,6 @@
 CREATE TABLE sessions (
-    id              UUID PRIMARY KEY,
-    tenant_id       INT NOT NULL REFERENCES tenants(id),
+    tenant_id       BIGINT NOT NULL REFERENCES tenants(id),
+    id              UUID NOT NULL,
     user_id         UUID,
     client_id       UUID NOT NULL,
     refresh_hash    BYTEA NOT NULL,
@@ -15,9 +15,26 @@ CREATE TABLE sessions (
     expires_at      TIMESTAMPTZ NOT NULL,
     last_activity   TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ
+    updated_at      TIMESTAMPTZ,
+
+    PRIMARY KEY (tenant_id, id)
 );
 
-CREATE INDEX idx_sessions_user_id   ON sessions (user_id);
-CREATE INDEX idx_sessions_client_id ON sessions (client_id);
-CREATE INDEX idx_sessions_active    ON sessions (expires_at) WHERE NOT is_revoked;
+CREATE INDEX idx_sessions_tenant_user
+    ON sessions (tenant_id, user_id);
+
+CREATE INDEX idx_sessions_tenant_client
+    ON sessions (tenant_id, client_id);
+
+CREATE INDEX idx_sessions_active
+    ON sessions (expires_at) WHERE NOT is_revoked;
+
+CREATE TRIGGER sessions_set_updated_at
+    BEFORE UPDATE ON sessions
+    FOR EACH ROW
+    EXECUTE FUNCTION set_updated_at();
+
+CREATE TRIGGER sessions_protect_created_at
+    BEFORE UPDATE ON sessions
+    FOR EACH ROW
+    EXECUTE FUNCTION protect_created_at();

@@ -2774,6 +2774,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "lib_sqlx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "derive_more",
+ "lib_protocol",
+ "lib_sqlx_macro",
+ "sqlx",
+ "tracing",
+]
+
+[[package]]
+name = "lib_sqlx_macro"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.87",
+]
+
+[[package]]
 name = "lib_token"
 version = "0.1.0"
 dependencies = [
@@ -4341,6 +4363,7 @@ dependencies = [
  "lib_auth",
  "lib_crypto",
  "lib_protocol",
+ "lib_sqlx",
  "lib_token",
  "paste",
  "serde",

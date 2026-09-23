@@ -1,0 +1,97 @@
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::{Attribute, DeriveInput, Ident, LitStr, Result, Token};
+
+#[derive(Default, Clone)]
+pub struct RepoAttrs {
+    pub partial: bool,
+    pub pk: Vec<Ident>,
+}
+
+pub fn parse_table(input: &DeriveInput) -> Result<String> {
+    for attr in &input.attrs {
+        if attr.path().is_ident("table") {
+            let lit: LitStr = attr.parse_args()?;
+            return Ok(lit.value());
+        }
+    }
+    Err(syn::Error::new_spanned(
+        input,
+        "missing #[table(\"...\")] attribute on struct",
+    ))
+}
+
+pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
+    let mut out = RepoAttrs::default();
+
+    for attr in &input.attrs {
+        if attr.path().is_ident("repo") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("partial") {
+                    out.partial = true;
+                    Ok(())
+                } else {
+                    Err(meta.error("unknown #[repo(...)] flag; expected `partial`"))
+                }
+            })?;
+        }
+
+        if attr.path().is_ident("pk") {
+            let idents = attr.parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?;
+            out.pk = idents.into_iter().collect();
+        }
+    }
+
+    if out.pk.is_empty() {
+        return Err(syn::Error::new_spanned(
+            input,
+            "missing #[pk(...)] attribute; e.g. #[pk(id)] or #[pk(tenant_id, id)]",
+        ));
+    }
+
+    Ok(out)
+}
+
+/// Индексная «роль» поля: `#[unique]` → альтернативный ключ (0..1),
+/// `#[index]` → вторичный индекс (0..N).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IndexKind {
+    Unique,
+    Index,
+}
+
+/// Парсит `#[unique]` / `#[index]` на поле.
+///
+/// Возвращает `Err`, если на поле одновременно `#[unique]` и `#[index]`.
+pub fn parse_index_kind(attrs: &[Attribute]) -> Result<Option<IndexKind>> {
+    let mut unique_span: Option<proc_macro2::Span> = None;
+    let mut index_span: Option<proc_macro2::Span> = None;
+
+    for attr in attrs {
+        if attr.path().is_ident("unique") {
+            unique_span = Some(attr.span());
+        } else if attr.path().is_ident("index") {
+            index_span = Some(attr.span());
+        }
+    }
+
+    match (unique_span, index_span) {
+        (Some(_), Some(span)) => Err(syn::Error::new(
+            span,
+            "`#[unique]` and `#[index]` cannot be used on the same field; remove one",
+        )),
+        (Some(_), None) => Ok(Some(IndexKind::Unique)),
+        (None, Some(_)) => Ok(Some(IndexKind::Index)),
+        (None, None) => Ok(None),
+    }
+}
+
+pub fn parse_sqlx_type(attrs: &[Attribute]) -> Result<Option<String>> {
+    for attr in attrs {
+        if attr.path().is_ident("sqlx_type") {
+            let lit: LitStr = attr.parse_args()?;
+            return Ok(Some(lit.value()));
+        }
+    }
+    Ok(None)
+}

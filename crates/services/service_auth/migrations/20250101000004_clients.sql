@@ -1,6 +1,6 @@
 CREATE TABLE clients (
-    id                  UUID PRIMARY KEY,
-    tenant_id           INT  NOT NULL REFERENCES tenants(id),
+    tenant_id           BIGINT NOT NULL REFERENCES tenants(id),
+    id                  UUID NOT NULL,
     app_name            TEXT NOT NULL,
     description         TEXT,
     base_url            TEXT,
@@ -14,12 +14,31 @@ CREATE TABLE clients (
     require_consent     BOOLEAN NOT NULL DEFAULT TRUE,
     is_active           BOOLEAN NOT NULL DEFAULT TRUE,
     developer_id        UUID,
-
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     created_by          UUID NOT NULL,
-    updated_at          TIMESTAMPTZ,           -- NULL = never updated
-    updated_by          UUID                   -- NULL = never updated
+    updated_at          TIMESTAMPTZ,
+    updated_by          UUID,
+
+    PRIMARY KEY (tenant_id, id)
 );
 
-CREATE INDEX idx_clients_tenant_active ON clients (tenant_id, is_active);
-CREATE INDEX idx_clients_redirect_uris ON clients USING GIN (redirect_uris);
+CREATE INDEX idx_clients_tenant_active
+    ON clients (tenant_id, is_active);
+
+CREATE INDEX idx_clients_tenant_redirect_uris
+    ON clients USING GIN (tenant_id, redirect_uris);
+
+CREATE TRIGGER clients_set_updated_at
+    BEFORE UPDATE ON clients
+    FOR EACH ROW
+    EXECUTE FUNCTION set_updated_at();
+
+CREATE TRIGGER clients_protect_created_at
+    BEFORE UPDATE ON clients
+    FOR EACH ROW
+    EXECUTE FUNCTION protect_created_at();
+
+CREATE TRIGGER clients_protect_created_by
+    BEFORE UPDATE ON clients
+    FOR EACH ROW
+    EXECUTE FUNCTION protect_created_by();
