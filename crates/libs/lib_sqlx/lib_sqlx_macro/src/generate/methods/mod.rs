@@ -35,7 +35,7 @@ pub fn generate(
         None
     };
 
-    // методы для #[unique] / #[index] на полях
+    // #[unique] / #[index] методы
     let mut indexed_methods = Vec::new();
     for (i, f) in fields.iter().enumerate() {
         if let Some(kind) = f.index_kind {
@@ -62,8 +62,8 @@ pub fn generate(
 
     Ok(quote! {
         #find
-        #insert
         #update
+        #insert
         #delete
         #indexed_impl
     })

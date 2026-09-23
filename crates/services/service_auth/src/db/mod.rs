@@ -1,15 +1,11 @@
-//! Database layer: pool setup + repositories.
-//!
-//! Repositories (`UserRepository`, `ClientRepository`, ...) will be added
-//! on stage 2. For now only the pool builder lives here.
-
 // pub mod bench;
+pub mod converters;
 pub mod models;
-// pub mod repos;
 pub mod reset;
 
 use crate::config::ServiceConfig;
 use crate::{Error, Result};
+use lib_sqlx::sqlx;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 

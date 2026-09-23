@@ -1,6 +1,6 @@
 CREATE TABLE clients (
     tenant_id           BIGINT NOT NULL REFERENCES tenants(id),
-    id                  UUID NOT NULL,
+    id                  UUID NOT NULL DEFAULT gen_random_uuid(),
     app_name            TEXT NOT NULL,
     description         TEXT,
     base_url            TEXT,

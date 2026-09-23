@@ -2,7 +2,9 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, Ident, Result};
 
-use crate::attrs::{parse_index_kind, parse_sqlx_type, IndexKind, RepoAttrs};
+use crate::attrs::{
+    parse_field_returning, parse_index_kind, parse_sqlx_type, IndexKind, RepoAttrs,
+};
 
 pub struct FieldInfo {
     pub rust_name: Ident,
@@ -10,6 +12,7 @@ pub struct FieldInfo {
     pub column_name: String,
     pub sqlx_type: Option<String>,
     pub index_kind: Option<IndexKind>,
+    pub returning: bool,
 }
 
 impl FieldInfo {
@@ -146,6 +149,7 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
         let column_name = rust_name.to_string();
         let sqlx_type = parse_sqlx_type(&field.attrs)?;
         let index_kind = parse_index_kind(&field.attrs)?;
+        let returning = parse_field_returning(&field.attrs)?;
 
         name_to_index.insert(column_name.clone(), i);
 
@@ -155,7 +159,20 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
             column_name,
             sqlx_type,
             index_kind,
+            returning,
         });
+    }
+
+    // Проверка: #[repo(returning)] несовместим с #[repo(partial)]
+    if attrs.partial {
+        for f in &fields {
+            if f.returning {
+                return Err(syn::Error::new_spanned(
+                    &f.rust_name,
+                    "#[repo(returning)] cannot be used on #[repo(partial)] struct (no insert)",
+                ));
+            }
+        }
     }
 
     let mut pk_indices = Vec::with_capacity(attrs.pk.len());
@@ -168,6 +185,17 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
             )
         })?;
         pk_indices.push(idx);
+    }
+
+    // Проверка: первый компонент составного PK не может быть returning
+    if pk_indices.len() > 1 {
+        let first = pk_indices[0];
+        if fields[first].returning {
+            return Err(syn::Error::new_spanned(
+                &fields[first].rust_name,
+                "the first PK component cannot be #[repo(returning)] for composite PK",
+            ));
+        }
     }
 
     Ok(CollectedFields { fields, pk_indices })

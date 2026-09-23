@@ -13,7 +13,7 @@ use axum::body::Bytes;
 use lib_protocol::uuid;
 use sqlx::PgPool;
 
-use crate::db::repos::ClientRepo;
+use crate::db::models::DbClient;
 use crate::domain::Client;
 use crate::error::{Error, Result};
 use grapple_pwd::{ContentToHash, Hasher, SchemeStatus};
@@ -49,9 +49,10 @@ impl ClientService {
         tenant_id: TenantId,
         redirect_uri: &str,
     ) -> Result<Client> {
-        let client = ClientRepo::find_by_id(&self.pool, client_id, tenant_id)
-            .await?
-            .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
+        let client =
+            DbClient::find_by_pk(&self.pool, tenant_id.as_u32() as i64, client_id.as_uuid())
+                .await?
+                .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
 
         if !client.is_active {
             return Err(Error::Auth(AuthorizeError::ClientIsDeactivated.into()));
@@ -61,7 +62,7 @@ impl ClientService {
             return Err(Error::Auth(AuthorizeError::RedirectUriNotAllowed.into()));
         }
 
-        Ok(client)
+        Ok(client.into_domain())
     }
 
     // -----------------------------------------------------------------
@@ -87,9 +88,10 @@ impl ClientService {
         tenant_id: TenantId,
         client_secret: Option<&[u8]>,
     ) -> Result<Client> {
-        let client = ClientRepo::find_by_id(&self.pool, client_id, tenant_id)
-            .await?
-            .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
+        let mut client =
+            DbClient::find_by_pk(&self.pool, tenant_id.as_u32() as i64, client_id.as_uuid())
+                .await?
+                .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
 
         if !client.is_active {
             return Err(Error::Auth(TokenError::ClientDeactivated.into()));
@@ -132,24 +134,16 @@ impl ClientService {
                 if matches!(status, SchemeStatus::Outdated) {
                     // Rehash with current scheme and update DB.
                     let (new_hash, new_salt) = self.hash_new_secret(secret).await?;
-                    ClientRepo::update_secret(
-                        &self.pool,
-                        client.id,
-                        &new_hash,
-                        new_salt,
-                        // `updated_by` — the client itself is acting; use its
-                        // developer_id or a sentinel. For now we use the
-                        // developer_id; fall back to a nil UUID.
-                        client
-                            .developer_id
-                            .unwrap_or_else(|| lib_protocol::identifiers::UserId::from_u128(0)),
-                    )
-                    .await?;
+
+                    client.secret_hash = Some(new_hash);
+                    client.secret_salt = new_salt;
+
+                    DbClient::update(&self.pool, &client).await?;
                 }
             }
         }
 
-        Ok(client)
+        Ok(client.into_domain())
     }
 
     // -----------------------------------------------------------------
@@ -182,6 +176,8 @@ mod tests {
     // Integration tests require a live DB and are exercised via
     // `db::bench::test_client_service`. Pure logic tests below.
 
+    use std::collections::HashSet;
+
     use super::*;
     use chrono::Utc;
     use lib_protocol::PermMask;
@@ -195,19 +191,13 @@ mod tests {
             description: None,
             base_url: None,
             website_url: None,
-            redirect_uris: vec!["https://app.example/cb".into()],
-            allowed_subdomains: vec![],
-            secret_hash: None,
-            secret_salt: None,
+            redirect_uris: HashSet::from(["https://app.example/cb".into()]),
+            allowed_subdomains: HashSet::from([]),
             is_private,
             require_consent: false,
             is_active: true,
             perms: PermMask::none(),
             developer_id: Some(UserId::now_v7()),
-            created_by: UserId::now_v7(),
-            created_at: Utc::now(),
-            updated_by: None,
-            updated_at: None,
         }
     }
 
@@ -227,7 +217,6 @@ pub async fn test_flow(pool: &PgPool) -> Result<()> {
     use lib_protocol::PermMask;
     use lib_protocol::identifiers::{ClientId, IdUuid, TenantId, UserId};
 
-    use crate::db::repos::{ClientRepo, TenantRepo};
     use crate::domain::Client;
     use crate::services::ClientService;
 

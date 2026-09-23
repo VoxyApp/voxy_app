@@ -52,17 +52,12 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
     Ok(out)
 }
 
-/// Индексная «роль» поля: `#[unique]` → альтернативный ключ (0..1),
-/// `#[index]` → вторичный индекс (0..N).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexKind {
     Unique,
     Index,
 }
 
-/// Парсит `#[unique]` / `#[index]` на поле.
-///
-/// Возвращает `Err`, если на поле одновременно `#[unique]` и `#[index]`.
 pub fn parse_index_kind(attrs: &[Attribute]) -> Result<Option<IndexKind>> {
     let mut unique_span: Option<proc_macro2::Span> = None;
     let mut index_span: Option<proc_macro2::Span> = None;
@@ -94,4 +89,31 @@ pub fn parse_sqlx_type(attrs: &[Attribute]) -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+
+pub fn parse_field_returning(attrs: &[Attribute]) -> Result<bool> {
+    for attr in attrs {
+        if !attr.path().is_ident("repo") {
+            continue;
+        }
+
+        if matches!(attr.meta, syn::Meta::Path(_)) {
+            continue;
+        }
+
+        let mut returning = false;
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("returning") {
+                returning = true;
+                Ok(())
+            } else {
+                Err(meta.error("unknown #[repo(...)] flag on field; expected `returning`"))
+            }
+        })?;
+
+        if returning {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

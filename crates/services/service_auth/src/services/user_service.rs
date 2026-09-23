@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use crate::db::repos::{RoleRepo, UserRepo};
 use crate::domain::User;
 use crate::error::{Error, Result};
 use grapple_pwd::{ContentToHash, Hasher, SchemeStatus};

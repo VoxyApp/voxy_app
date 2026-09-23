@@ -1,6 +1,6 @@
 CREATE TABLE sessions (
     tenant_id       BIGINT NOT NULL REFERENCES tenants(id),
-    id              UUID NOT NULL,
+    id              UUID NOT NULL DEFAULT gen_random_uuid(),
     user_id         UUID,
     client_id       UUID NOT NULL,
     refresh_hash    BYTEA NOT NULL,

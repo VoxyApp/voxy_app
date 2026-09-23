@@ -5,6 +5,7 @@
 //!
 //! **DANGER**: this deletes everything.
 
+use lib_sqlx::sqlx;
 use sqlx::PgPool;
 
 use crate::error::Result;

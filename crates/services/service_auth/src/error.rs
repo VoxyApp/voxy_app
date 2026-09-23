@@ -19,7 +19,7 @@ pub enum Error {
     Env(grapple_utils::envs::Error),
 
     #[from]
-    Sqlx(sqlx::Error),
+    Sqlx(lib_sqlx::sqlx::Error),
 
     #[from]
     Io(std::io::Error),

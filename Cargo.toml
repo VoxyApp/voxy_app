@@ -89,6 +89,19 @@ rmp-serde = "1"
 rmpv = "1"
 serde_qs = "0.15.0"
 
+# DB
+sqlx = { version = "0.9.0", features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "macros",
+    "migrate",
+    "derive",
+] }
+
+
 # ─── Crypto / hashing ───
 ed25519-dalek = { version = "2", features = ["serde"] }
 aes-gcm = "0.10.3"

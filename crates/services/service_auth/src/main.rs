@@ -25,9 +25,6 @@ async fn demo(pool: &PgPool) -> Result<()> {
     // ============================================
     tracing::info!("════════ CLEANUP ════════");
 
-    // Удаляем всё, что ссылается на tenants/users/clients
-    // Порядок: sessions → clients → users → roles → tenants
-    // (дети — раньше родителей)
     sqlx::query!("DELETE FROM sessions").execute(pool).await?;
     sqlx::query!("DELETE FROM clients").execute(pool).await?;
     sqlx::query!("DELETE FROM users").execute(pool).await?;
@@ -37,11 +34,7 @@ async fn demo(pool: &PgPool) -> Result<()> {
         .await?;
 
     let platform_tid = 0i64;
-    let uid = UserId::from_u128(3).as_uuid();
 
-    // ============================================
-    // 1. Платформа (tenant_id = 0)
-    // ============================================
     tracing::info!("════════ PLATFORM (tenant_id=0) ════════");
 
     // 1.1. Роли платформы
@@ -50,7 +43,7 @@ async fn demo(pool: &PgPool) -> Result<()> {
 
     DbRole::insert(
         pool,
-        &DbRole {
+        DbRole {
             tenant_id: platform_tid,
             title: "admin".to_string(),
             description: Some("Platform administrator".to_string()),
@@ -66,7 +59,7 @@ async fn demo(pool: &PgPool) -> Result<()> {
 
     DbRole::insert(
         pool,
-        &DbRole {
+        DbRole {
             tenant_id: platform_tid,
             title: "user".to_string(),
             description: Some("Platform user".to_string()),
@@ -80,13 +73,11 @@ async fn demo(pool: &PgPool) -> Result<()> {
     .await?;
     tracing::info!("✅ inserted platform role 'user'");
 
-    // find_by_pk с &str
     let platform_admin = DbRole::find_by_pk(pool, platform_tid, "admin")
         .await?
         .unwrap();
     tracing::info!("📋 find_by_pk('admin'): {:#?}", platform_admin);
 
-    // find_all_in_scope / count_in_scope
     let platform_roles = DbRole::find_all_in_scope(pool, platform_tid).await?;
     for r in &platform_roles {
         tracing::info!("📋 platform role: {:#?}", r);
@@ -95,18 +86,15 @@ async fn demo(pool: &PgPool) -> Result<()> {
     let n = DbRole::count_in_scope(pool, platform_tid).await?;
     tracing::info!("📊 platform roles count: {}", n);
 
-    // exists_by_pk
     assert!(DbRole::exists_by_pk(pool, platform_tid, "admin").await?);
     assert!(!DbRole::exists_by_pk(pool, platform_tid, "nope").await?);
 
-    // 1.2. Платформенный юзер
-    DbUser::delete_by_pk(pool, platform_tid, uid).await.ok();
-
-    DbUser::insert(
+    // 1.2. Платформенный юзер — insert возвращает сгенерированный id
+    let user_id: uuid::Uuid = DbUser::insert(
         pool,
-        &DbUser {
+        DbUser {
             tenant_id: platform_tid,
-            id: uid,
+            id: uuid::Uuid::nil(), // заглушка, БД сгенерирует
             username: "user1".to_string(),
             emails: vec![],
             pwd_hash: None,
@@ -124,19 +112,17 @@ async fn demo(pool: &PgPool) -> Result<()> {
         },
     )
     .await?;
-    tracing::info!("✅ inserted platform user uid={}", uid);
+    tracing::info!("✅ inserted platform user uid={}", user_id);
 
-    let platform_user = DbUser::find_by_pk(pool, platform_tid, uid)
+    let platform_user = DbUser::find_by_pk(pool, platform_tid, user_id)
         .await?
         .expect("platform user must exist");
     tracing::info!("📋 platform user: {:#?}", platform_user);
 
-    // #[unique] username — со scope
     let by_name = DbUser::find_by_username(pool, platform_tid, "user1").await?;
     tracing::info!("📋 find_by_username: {:#?}", by_name);
     assert!(by_name.is_some());
 
-    // #[index] region — со scope
     let eu_users = DbUser::find_all_by_region(pool, platform_tid, Region::Europe as i16).await?;
     tracing::info!("📊 find_all_by_region(Europe): {} users", eu_users.len());
     assert_eq!(eu_users.len(), 1);
@@ -151,16 +137,13 @@ async fn demo(pool: &PgPool) -> Result<()> {
     // ============================================
     tracing::info!("════════ TENANT ════════");
 
-    let tenant_id = 1i64;
-    DbTenant::delete_by_pk(pool, tenant_id).await.ok();
-
-    DbTenant::insert(
+    let tenant_id = DbTenant::insert(
         pool,
-        &DbTenant {
-            id: tenant_id,
+        DbTenant {
+            id: 0,
             subdomain: "acme".to_string(),
             name: "Acme Corp".to_string(),
-            owner_id: Some(uid),
+            owner_id: Some(user_id),
             is_deleted: false,
             created_at: chrono::Utc::now(),
             updated_at: None,
@@ -174,7 +157,6 @@ async fn demo(pool: &PgPool) -> Result<()> {
         .expect("tenant must exist");
     tracing::info!("📋 tenant: {:#?}", tenant);
 
-    // #[unique] subdomain — БЕЗ scope (простой PK)
     let by_sub = DbTenant::find_by_subdomain(pool, "acme").await?;
     tracing::info!("📋 find_by_subdomain('acme'): {:#?}", by_sub);
     assert!(by_sub.is_some());
@@ -190,13 +172,13 @@ async fn demo(pool: &PgPool) -> Result<()> {
 
     DbRole::insert(
         pool,
-        &DbRole {
+        DbRole {
             tenant_id,
             title: "admin".to_string(),
             description: Some("Tenant administrator".to_string()),
             perms: [0u8; 16],
             created_at: chrono::Utc::now(),
-            created_by: uid,
+            created_by: user_id,
             updated_at: None,
             updated_by: None,
         },
@@ -206,13 +188,13 @@ async fn demo(pool: &PgPool) -> Result<()> {
 
     DbRole::insert(
         pool,
-        &DbRole {
+        DbRole {
             tenant_id,
             title: "user".to_string(),
             description: Some("Tenant user".to_string()),
             perms: [0u8; 16],
             created_at: chrono::Utc::now(),
-            created_by: uid,
+            created_by: user_id,
             updated_at: None,
             updated_by: None,
         },
@@ -226,13 +208,13 @@ async fn demo(pool: &PgPool) -> Result<()> {
     }
 
     // ============================================
-    // 4. Юзер нового тенанта — тот же uid, другой tid
+    // 4. Юзер нового тенанта — insert возвращает id
     // ============================================
-    DbUser::insert(
+    let tenant_user_id: uuid::Uuid = DbUser::insert(
         pool,
-        &DbUser {
+        DbUser {
             tenant_id,
-            id: uid,
+            id: uuid::Uuid::nil(), // заглушка
             username: "user1".to_string(),
             emails: vec![],
             pwd_hash: None,
@@ -250,30 +232,29 @@ async fn demo(pool: &PgPool) -> Result<()> {
         },
     )
     .await?;
-    tracing::info!("✅ inserted tenant user uid={}", uid);
+    tracing::info!("✅ inserted tenant user uid={}", tenant_user_id);
 
-    let tenant_user = DbUser::find_by_pk(pool, tenant_id, uid)
+    let tenant_user = DbUser::find_by_pk(pool, tenant_id, tenant_user_id)
         .await?
         .expect("tenant user must exist");
     tracing::info!("📋 tenant user: {:#?}", tenant_user);
 
     // ============================================
-    // 5. Проверка: один uid, два тенанта
+    // 5. Проверка: разные uid, два тенанта
     // ============================================
     tracing::info!("════════ CROSS-CHECKS ════════");
 
-    assert!(
-        platform_user.tenant_id != tenant_user.tenant_id,
+    assert_ne!(user_id, tenant_user_id, "different generated uuids");
+    assert_ne!(
+        platform_user.tenant_id, tenant_user.tenant_id,
         "different tenants"
     );
-    assert_eq!(platform_user.id, tenant_user.id, "same uid");
     assert_eq!(
         platform_user.username, tenant_user.username,
         "same username"
     );
-    tracing::info!("✅ same uid, different tenants");
+    tracing::info!("✅ same username, different tenants (different uuids)");
 
-    // #[unique] username — изоляция по тенанту
     let u0 = DbUser::find_by_username(pool, platform_tid, "user1").await?;
     let u1 = DbUser::find_by_username(pool, tenant_id, "user1").await?;
     assert!(u0.is_some());
@@ -315,19 +296,17 @@ async fn demo(pool: &PgPool) -> Result<()> {
     // ============================================
     tracing::info!("════════ UPDATE + RE-READ ════════");
 
-    // 6.1. Обновляем username платформенного юзера
     let mut user = platform_user.clone();
     user.username = "user1_renamed".to_string();
     DbUser::update(pool, &user).await?;
     tracing::info!("✅ updated platform user username");
 
-    let updated_user = DbUser::find_by_pk(pool, platform_tid, uid)
+    let updated_user = DbUser::find_by_pk(pool, platform_tid, user_id)
         .await?
         .expect("user must exist");
     tracing::info!("📋 platform user after update: {:#?}", updated_user);
     assert_eq!(updated_user.username, "user1_renamed");
 
-    // 6.2. Обновляем описание платформенной роли admin
     let mut role = platform_admin.clone();
     role.description = Some("Platform super admin".to_string());
     DbRole::update(pool, &role).await?;
@@ -342,7 +321,6 @@ async fn demo(pool: &PgPool) -> Result<()> {
         Some("Platform super admin")
     );
 
-    // 6.3. Обновляем имя тенанта
     let mut t = tenant.clone();
     t.name = "Acme Corporation".to_string();
     DbTenant::update(pool, &t).await?;
@@ -359,7 +337,7 @@ async fn demo(pool: &PgPool) -> Result<()> {
     // ============================================
     tracing::info!("════════ PARTIAL ════════");
 
-    let mut pu = DbUserPartial::find_by_pk(pool, tenant_id, uid)
+    let mut pu = DbUserPartial::find_by_pk(pool, tenant_id, tenant_user_id)
         .await?
         .expect("partial must exist");
     tracing::info!("📋 tenant user partial: {:#?}", pu);
@@ -368,13 +346,13 @@ async fn demo(pool: &PgPool) -> Result<()> {
     DbUserPartial::update(pool, &pu).await?;
     tracing::info!("✅ partial update ok");
 
-    let pu = DbUserPartial::find_by_pk(pool, tenant_id, uid)
+    let pu = DbUserPartial::find_by_pk(pool, tenant_id, tenant_user_id)
         .await?
         .expect("partial must exist");
     tracing::info!("📋 partial after update: {:#?}", pu);
     assert_eq!(pu.username, "user1_via_partial");
 
-    let u = DbUser::find_by_pk(pool, tenant_id, uid)
+    let u = DbUser::find_by_pk(pool, tenant_id, tenant_user_id)
         .await?
         .expect("user must exist");
     assert_eq!(u.username, "user1_via_partial");
@@ -385,9 +363,9 @@ async fn demo(pool: &PgPool) -> Result<()> {
     // ============================================
     tracing::info!("════════ EXISTS ════════");
 
-    let exists_platform = DbUser::exists_by_pk(pool, platform_tid, uid).await?;
-    let exists_tenant = DbUser::exists_by_pk(pool, tenant_id, uid).await?;
-    let exists_nowhere = DbUser::exists_by_pk(pool, 999, uid).await?;
+    let exists_platform = DbUser::exists_by_pk(pool, platform_tid, user_id).await?;
+    let exists_tenant = DbUser::exists_by_pk(pool, tenant_id, tenant_user_id).await?;
+    let exists_nowhere = DbUser::exists_by_pk(pool, 999, user_id).await?;
 
     tracing::info!("📊 exists(platform, uid): {}", exists_platform);
     tracing::info!("📊 exists(tenant, uid): {}", exists_tenant);

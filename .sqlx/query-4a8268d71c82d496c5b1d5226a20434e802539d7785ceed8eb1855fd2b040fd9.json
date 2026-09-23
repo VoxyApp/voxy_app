@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenants SET subdomain = $1, name = $2, owner_id = $3, is_deleted = $4, created_at = $5, updated_at = $6 WHERE id = $7",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Bool",
+        "Timestamptz",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4a8268d71c82d496c5b1d5226a20434e802539d7785ceed8eb1855fd2b040fd9"
+}

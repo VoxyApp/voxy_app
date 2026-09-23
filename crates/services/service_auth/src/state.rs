@@ -1,6 +1,6 @@
 use crate::{Error, Result};
 use grapple_pwd::Hasher;
-use sqlx::PgPool;
+use lib_sqlx::sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::{ServiceConfig, service_config};

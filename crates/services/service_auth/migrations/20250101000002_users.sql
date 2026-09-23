@@ -1,6 +1,6 @@
 CREATE TABLE users (
     tenant_id   BIGINT NOT NULL REFERENCES tenants(id),
-    id          UUID NOT NULL,
+    id          UUID NOT NULL DEFAULT gen_random_uuid(),
     username    TEXT NOT NULL,
     emails      TEXT[] NOT NULL DEFAULT '{}',
     pwd_hash    TEXT,

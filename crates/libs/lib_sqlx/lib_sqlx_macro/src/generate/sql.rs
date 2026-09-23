@@ -42,16 +42,38 @@ pub fn select_in_scope(table: &str, fields: &[FieldInfo], scope_idx: usize) -> S
 }
 
 pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
-    let cols = fields
+    // INSERT: только non-returning поля
+    let insert_fields: Vec<&FieldInfo> = fields.iter().filter(|f| !f.returning).collect();
+
+    let cols = insert_fields
         .iter()
         .map(|f| f.column_name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let placeholders = (1..=fields.len())
+
+    let placeholders = (1..=insert_fields.len())
         .map(|i| format!("${}", i))
         .collect::<Vec<_>>()
         .join(", ");
-    format!("INSERT INTO {} ({}) VALUES ({})", table, cols, placeholders)
+
+    // RETURNING: только returning поля
+    let returning_fields: Vec<&FieldInfo> = fields.iter().filter(|f| f.returning).collect();
+
+    let returning = if returning_fields.is_empty() {
+        String::new()
+    } else {
+        let cols = returning_fields
+            .iter()
+            .map(|f| column_expr(f))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" RETURNING {}", cols)
+    };
+
+    format!(
+        "INSERT INTO {} ({}) VALUES ({}){}",
+        table, cols, placeholders, returning
+    )
 }
 
 pub fn update(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
@@ -156,22 +178,18 @@ pub fn generate(
 ) -> Result<TokenStream> {
     let l_select = LitStr::new(&select(table, fields), Span::call_site());
     let l_select_by_pk = LitStr::new(&select_by_pk(table, fields, pk_indices), Span::call_site());
+    let l_exists = LitStr::new(&exists_by_pk(table, fields, pk_indices), Span::call_site());
     let l_update = LitStr::new(&update(table, fields, pk_indices), Span::call_site());
     let l_delete = LitStr::new(&delete_by_pk(table, fields, pk_indices), Span::call_site());
-    let l_exists = LitStr::new(&exists_by_pk(table, fields, pk_indices), Span::call_site());
 
-    // INSERT — только если не partial
+    // insert — только если не partial
     let insert_const = if attrs.partial {
         quote! {}
     } else {
         let l_insert = LitStr::new(&insert(table, fields), Span::call_site());
-        quote! {
-            /// `INSERT INTO tbl (...) VALUES (...)`
-            pub const SQL_INSERT: &'static str = #l_insert;
-        }
+        quote! { pub const SQL_INSERT: &'static str = #l_insert; }
     };
 
-    // scope-константы — только если PK композитный
     let scope_consts = if pk_indices.len() > 1 {
         let scope_idx = pk_indices[0];
         let l_select_in_scope = LitStr::new(
@@ -180,10 +198,7 @@ pub fn generate(
         );
         let l_count = LitStr::new(&count_in_scope(table, fields, scope_idx), Span::call_site());
         quote! {
-            /// `SELECT ... FROM tbl WHERE <scope> = $1`
             pub const SQL_SELECT_IN_SCOPE: &'static str = #l_select_in_scope;
-
-            /// `SELECT COUNT(*) FROM tbl WHERE <scope> = $1`
             pub const SQL_COUNT_IN_SCOPE: &'static str = #l_count;
         }
     } else {
@@ -192,23 +207,12 @@ pub fn generate(
 
     Ok(quote! {
         impl #struct_ident {
-            /// `SELECT ... FROM tbl`
             pub const SQL_SELECT: &'static str = #l_select;
-
-            /// `SELECT ... FROM tbl WHERE <pk...>`
             pub const SQL_SELECT_BY_PK: &'static str = #l_select_by_pk;
-
             #scope_consts
-
-            #insert_const
-
-            /// `UPDATE tbl SET ... WHERE <pk...>`
             pub const SQL_UPDATE: &'static str = #l_update;
-
-            /// `DELETE FROM tbl WHERE <pk...>`
+            #insert_const
             pub const SQL_DELETE_BY_PK: &'static str = #l_delete;
-
-            /// `SELECT EXISTS(SELECT 1 FROM tbl WHERE <pk...>)`
             pub const SQL_EXISTS_BY_PK: &'static str = #l_exists;
         }
     })
