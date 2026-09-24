@@ -5,7 +5,6 @@ CREATE TABLE users (
     emails      TEXT[] NOT NULL DEFAULT '{}',
     pwd_hash    TEXT,
     pwd_salt    UUID,
-    roles       TEXT[] NOT NULL DEFAULT '{}',
     region      SMALLINT NOT NULL DEFAULT 0,
     trust_level SMALLINT NOT NULL DEFAULT 100,
     flags       INT NOT NULL DEFAULT 0,
@@ -22,9 +21,6 @@ CREATE TABLE users (
 CREATE UNIQUE INDEX idx_users_tenant_username_active
     ON users (tenant_id, username)
     WHERE NOT is_deleted;
-
-CREATE INDEX idx_users_tenant_roles
-    ON users USING GIN (tenant_id, roles);
 
 CREATE INDEX idx_users_tenant_emails
     ON users USING GIN (tenant_id, emails);

@@ -4357,6 +4357,7 @@ dependencies = [
  "chrono",
  "derive_more",
  "futures",
+ "grapple_db",
  "grapple_pwd",
  "grapple_utils",
  "hmac 0.12.1",

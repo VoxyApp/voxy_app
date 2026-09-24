@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE roles SET id = $1, description = $2, perms = $3, created_at = $4, created_by = $5, updated_at = $6, updated_by = $7 WHERE tenant_id = $8 AND title = $9",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bytea",
+        "Timestamptz",
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "068f00485e5a43b98e9ed64ca423ac8780b07907f80997dac01ad3e0887d05d6"
+}

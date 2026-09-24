@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET username = $1, pwd_hash = $2, pwd_salt = $3, is_active = $4, is_deleted = $5, region = $6, trust_level = $7, flags = $8 WHERE tenant_id = $9 AND id = $10",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Int2",
+        "Int2",
+        "Int4",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f7c2b6f4168cbe4c85c11de4fe488e50c00ea559c080cded2c06e0cfec235576"
+}

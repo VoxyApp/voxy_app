@@ -19,8 +19,20 @@ pub fn generate(
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
     let find = find::generate(struct_ident, table, fields, pk_indices)?;
-    let update = update::generate(struct_ident, table, fields, pk_indices)?;
     let delete = delete::generate(struct_ident, table, fields, pk_indices)?;
+
+    // Если все поля — PK, то set_clauses пуст → UPDATE был бы `UPDATE t SET WHERE ...`.
+    // Значит метод не нужен.
+    let has_non_pk = fields
+        .iter()
+        .enumerate()
+        .any(|(i, _)| !pk_indices.contains(&i));
+
+    let update = if has_non_pk {
+        update::generate(struct_ident, table, fields, pk_indices)?
+    } else {
+        quote! {}
+    };
 
     let insert = if attrs.partial {
         quote! {}

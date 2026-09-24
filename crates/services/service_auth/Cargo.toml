@@ -15,6 +15,7 @@ workspace = true
 # -- My libs
 grapple_utils = { workspace = true }
 grapple_pwd = { workspace = true }
+grapple_db = { workspace = true, features = ["redis"] }
 
 # -- Internal App Libs
 lib_protocol = {

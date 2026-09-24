@@ -4,10 +4,9 @@ use lib_protocol::identifiers::{IdUuid, KeyId, TenantId, UserId};
 use lib_protocol::{Flags, Region, TrustLevel, uuid};
 use lib_sqlx::macros::Repo;
 use lib_token::keystore::{KeyFile, KeyStore, KeyStoreConfig};
-use service_auth::db::models::user::DbUserPartial;
-use service_auth::db::models::{DbRole, DbTenant, DbUser};
+use service_auth::db::models::{role::DbRole, tenant::DbTenant, user::DbUser};
 use service_auth::state::{AppState, Hashers};
-use service_auth::{Error, Result, db, domain, web};
+use service_auth::{Error, Result, db, demo, domain, web};
 use service_auth::{ServiceConfig, service_config};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -18,367 +17,6 @@ use tokio::signal;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-
-async fn demo(pool: &PgPool) -> Result<()> {
-    // ============================================
-    // 0. Очистка перед тестом
-    // ============================================
-    tracing::info!("════════ CLEANUP ════════");
-
-    sqlx::query!("DELETE FROM sessions").execute(pool).await?;
-    sqlx::query!("DELETE FROM clients").execute(pool).await?;
-    sqlx::query!("DELETE FROM users").execute(pool).await?;
-    sqlx::query!("DELETE FROM roles").execute(pool).await?;
-    sqlx::query!("DELETE FROM tenants WHERE id != 0")
-        .execute(pool)
-        .await?;
-
-    let platform_tid = 0i64;
-
-    tracing::info!("════════ PLATFORM (tenant_id=0) ════════");
-
-    // 1.1. Роли платформы
-    DbRole::delete_by_pk(pool, platform_tid, "admin").await.ok();
-    DbRole::delete_by_pk(pool, platform_tid, "user").await.ok();
-
-    DbRole::insert(
-        pool,
-        DbRole {
-            tenant_id: platform_tid,
-            title: "admin".to_string(),
-            description: Some("Platform administrator".to_string()),
-            perms: [0u8; 16],
-            created_at: chrono::Utc::now(),
-            created_by: uuid::Uuid::nil(),
-            updated_at: None,
-            updated_by: None,
-        },
-    )
-    .await?;
-    tracing::info!("✅ inserted platform role 'admin'");
-
-    DbRole::insert(
-        pool,
-        DbRole {
-            tenant_id: platform_tid,
-            title: "user".to_string(),
-            description: Some("Platform user".to_string()),
-            perms: [0u8; 16],
-            created_at: chrono::Utc::now(),
-            created_by: uuid::Uuid::nil(),
-            updated_at: None,
-            updated_by: None,
-        },
-    )
-    .await?;
-    tracing::info!("✅ inserted platform role 'user'");
-
-    let platform_admin = DbRole::find_by_pk(pool, platform_tid, "admin")
-        .await?
-        .unwrap();
-    tracing::info!("📋 find_by_pk('admin'): {:#?}", platform_admin);
-
-    let platform_roles = DbRole::find_all_in_scope(pool, platform_tid).await?;
-    for r in &platform_roles {
-        tracing::info!("📋 platform role: {:#?}", r);
-        tracing::info!("📋 platform role as domain: {:#?}", r.as_domain());
-    }
-    let n = DbRole::count_in_scope(pool, platform_tid).await?;
-    tracing::info!("📊 platform roles count: {}", n);
-
-    assert!(DbRole::exists_by_pk(pool, platform_tid, "admin").await?);
-    assert!(!DbRole::exists_by_pk(pool, platform_tid, "nope").await?);
-
-    // 1.2. Платформенный юзер — insert возвращает сгенерированный id
-    let user_id: uuid::Uuid = DbUser::insert(
-        pool,
-        DbUser {
-            tenant_id: platform_tid,
-            id: uuid::Uuid::nil(), // заглушка, БД сгенерирует
-            username: "user1".to_string(),
-            emails: vec![],
-            pwd_hash: None,
-            pwd_salt: None,
-            roles: vec!["user".to_string()],
-            region: Region::Europe as i16,
-            trust_level: TrustLevel::User as i16,
-            flags: Flags::EMAIL_VERIFIED.0 as i32,
-            is_active: true,
-            is_deleted: false,
-            created_at: chrono::Utc::now(),
-            updated_at: None,
-            deleted_at: None,
-            deleted_by: None,
-        },
-    )
-    .await?;
-    tracing::info!("✅ inserted platform user uid={}", user_id);
-
-    let platform_user = DbUser::find_by_pk(pool, platform_tid, user_id)
-        .await?
-        .expect("platform user must exist");
-    tracing::info!("📋 platform user: {:#?}", platform_user);
-
-    let by_name = DbUser::find_by_username(pool, platform_tid, "user1").await?;
-    tracing::info!("📋 find_by_username: {:#?}", by_name);
-    assert!(by_name.is_some());
-
-    let eu_users = DbUser::find_all_by_region(pool, platform_tid, Region::Europe as i16).await?;
-    tracing::info!("📊 find_all_by_region(Europe): {} users", eu_users.len());
-    assert_eq!(eu_users.len(), 1);
-
-    let asia_users = DbUser::find_all_by_region(pool, platform_tid, Region::Asia as i16).await?;
-    assert!(asia_users.is_empty());
-
-    tracing::info!("✅ platform ready");
-
-    // ============================================
-    // 2. Новый тенант
-    // ============================================
-    tracing::info!("════════ TENANT ════════");
-
-    let tenant_id = DbTenant::insert(
-        pool,
-        DbTenant {
-            id: 0,
-            subdomain: "acme".to_string(),
-            name: "Acme Corp".to_string(),
-            owner_id: Some(user_id),
-            is_deleted: false,
-            created_at: chrono::Utc::now(),
-            updated_at: None,
-        },
-    )
-    .await?;
-    tracing::info!("✅ inserted tenant id={}", tenant_id);
-
-    let tenant = DbTenant::find_by_pk(pool, tenant_id)
-        .await?
-        .expect("tenant must exist");
-    tracing::info!("📋 tenant: {:#?}", tenant);
-
-    let by_sub = DbTenant::find_by_subdomain(pool, "acme").await?;
-    tracing::info!("📋 find_by_subdomain('acme'): {:#?}", by_sub);
-    assert!(by_sub.is_some());
-
-    let missing = DbTenant::find_by_subdomain(pool, "nonexistent").await?;
-    assert!(missing.is_none());
-
-    // ============================================
-    // 3. Роли нового тенанта
-    // ============================================
-    DbRole::delete_by_pk(pool, tenant_id, "admin").await.ok();
-    DbRole::delete_by_pk(pool, tenant_id, "user").await.ok();
-
-    DbRole::insert(
-        pool,
-        DbRole {
-            tenant_id,
-            title: "admin".to_string(),
-            description: Some("Tenant administrator".to_string()),
-            perms: [0u8; 16],
-            created_at: chrono::Utc::now(),
-            created_by: user_id,
-            updated_at: None,
-            updated_by: None,
-        },
-    )
-    .await?;
-    tracing::info!("✅ inserted tenant role 'admin'");
-
-    DbRole::insert(
-        pool,
-        DbRole {
-            tenant_id,
-            title: "user".to_string(),
-            description: Some("Tenant user".to_string()),
-            perms: [0u8; 16],
-            created_at: chrono::Utc::now(),
-            created_by: user_id,
-            updated_at: None,
-            updated_by: None,
-        },
-    )
-    .await?;
-    tracing::info!("✅ inserted tenant role 'user'");
-
-    let tenant_roles = DbRole::find_all_in_scope(pool, tenant_id).await?;
-    for r in &tenant_roles {
-        tracing::info!("📋 tenant role: {:#?}", r);
-    }
-
-    // ============================================
-    // 4. Юзер нового тенанта — insert возвращает id
-    // ============================================
-    let tenant_user_id: uuid::Uuid = DbUser::insert(
-        pool,
-        DbUser {
-            tenant_id,
-            id: uuid::Uuid::nil(), // заглушка
-            username: "user1".to_string(),
-            emails: vec![],
-            pwd_hash: None,
-            pwd_salt: None,
-            roles: vec!["user".to_string()],
-            region: Region::Europe as i16,
-            trust_level: TrustLevel::User as i16,
-            flags: Flags::EMAIL_VERIFIED.0 as i32,
-            is_active: true,
-            is_deleted: false,
-            created_at: chrono::Utc::now(),
-            updated_at: None,
-            deleted_at: None,
-            deleted_by: None,
-        },
-    )
-    .await?;
-    tracing::info!("✅ inserted tenant user uid={}", tenant_user_id);
-
-    let tenant_user = DbUser::find_by_pk(pool, tenant_id, tenant_user_id)
-        .await?
-        .expect("tenant user must exist");
-    tracing::info!("📋 tenant user: {:#?}", tenant_user);
-
-    // ============================================
-    // 5. Проверка: разные uid, два тенанта
-    // ============================================
-    tracing::info!("════════ CROSS-CHECKS ════════");
-
-    assert_ne!(user_id, tenant_user_id, "different generated uuids");
-    assert_ne!(
-        platform_user.tenant_id, tenant_user.tenant_id,
-        "different tenants"
-    );
-    assert_eq!(
-        platform_user.username, tenant_user.username,
-        "same username"
-    );
-    tracing::info!("✅ same username, different tenants (different uuids)");
-
-    let u0 = DbUser::find_by_username(pool, platform_tid, "user1").await?;
-    let u1 = DbUser::find_by_username(pool, tenant_id, "user1").await?;
-    assert!(u0.is_some());
-    assert!(u1.is_some());
-    assert_ne!(u0.unwrap().tenant_id, u1.unwrap().tenant_id);
-    tracing::info!("✅ find_by_username isolated by tenant");
-
-    let tenant_admin = DbRole::find_by_pk(pool, tenant_id, "admin").await?.unwrap();
-
-    assert_eq!(platform_admin.title, tenant_admin.title, "same title");
-    assert_ne!(
-        platform_admin.tenant_id, tenant_admin.tenant_id,
-        "different tenant"
-    );
-    assert_ne!(
-        platform_admin.description, tenant_admin.description,
-        "different description"
-    );
-    tracing::info!("✅ same role title, different tenants");
-
-    let platform_users_count = DbUser::count_in_scope(pool, platform_tid).await?;
-    let tenant_users_count = DbUser::count_in_scope(pool, tenant_id).await?;
-    tracing::info!(
-        "📊 platform users: {}, tenant users: {}",
-        platform_users_count,
-        tenant_users_count
-    );
-
-    let platform_roles_count = DbRole::count_in_scope(pool, platform_tid).await?;
-    let tenant_roles_count = DbRole::count_in_scope(pool, tenant_id).await?;
-    tracing::info!(
-        "📊 platform roles: {}, tenant roles: {}",
-        platform_roles_count,
-        tenant_roles_count
-    );
-
-    // ============================================
-    // 6. UPDATE и повторное чтение
-    // ============================================
-    tracing::info!("════════ UPDATE + RE-READ ════════");
-
-    let mut user = platform_user.clone();
-    user.username = "user1_renamed".to_string();
-    DbUser::update(pool, &user).await?;
-    tracing::info!("✅ updated platform user username");
-
-    let updated_user = DbUser::find_by_pk(pool, platform_tid, user_id)
-        .await?
-        .expect("user must exist");
-    tracing::info!("📋 platform user after update: {:#?}", updated_user);
-    assert_eq!(updated_user.username, "user1_renamed");
-
-    let mut role = platform_admin.clone();
-    role.description = Some("Platform super admin".to_string());
-    DbRole::update(pool, &role).await?;
-    tracing::info!("✅ updated platform role 'admin'");
-
-    let updated_role = DbRole::find_by_pk(pool, platform_tid, "admin")
-        .await?
-        .expect("role must exist");
-    tracing::info!("📋 platform role after update: {:#?}", updated_role);
-    assert_eq!(
-        updated_role.description.as_deref(),
-        Some("Platform super admin")
-    );
-
-    let mut t = tenant.clone();
-    t.name = "Acme Corporation".to_string();
-    DbTenant::update(pool, &t).await?;
-    tracing::info!("✅ updated tenant name");
-
-    let updated_tenant = DbTenant::find_by_pk(pool, tenant_id)
-        .await?
-        .expect("tenant must exist");
-    tracing::info!("📋 tenant after update: {:#?}", updated_tenant);
-    assert_eq!(updated_tenant.name, "Acme Corporation");
-
-    // ============================================
-    // 7. Partial-проекция
-    // ============================================
-    tracing::info!("════════ PARTIAL ════════");
-
-    let mut pu = DbUserPartial::find_by_pk(pool, tenant_id, tenant_user_id)
-        .await?
-        .expect("partial must exist");
-    tracing::info!("📋 tenant user partial: {:#?}", pu);
-
-    pu.username = "user1_via_partial".to_string();
-    DbUserPartial::update(pool, &pu).await?;
-    tracing::info!("✅ partial update ok");
-
-    let pu = DbUserPartial::find_by_pk(pool, tenant_id, tenant_user_id)
-        .await?
-        .expect("partial must exist");
-    tracing::info!("📋 partial after update: {:#?}", pu);
-    assert_eq!(pu.username, "user1_via_partial");
-
-    let u = DbUser::find_by_pk(pool, tenant_id, tenant_user_id)
-        .await?
-        .expect("user must exist");
-    assert_eq!(u.username, "user1_via_partial");
-    tracing::info!("✅ full user reflects partial update");
-
-    // ============================================
-    // 8. exists
-    // ============================================
-    tracing::info!("════════ EXISTS ════════");
-
-    let exists_platform = DbUser::exists_by_pk(pool, platform_tid, user_id).await?;
-    let exists_tenant = DbUser::exists_by_pk(pool, tenant_id, tenant_user_id).await?;
-    let exists_nowhere = DbUser::exists_by_pk(pool, 999, user_id).await?;
-
-    tracing::info!("📊 exists(platform, uid): {}", exists_platform);
-    tracing::info!("📊 exists(tenant, uid): {}", exists_tenant);
-    tracing::info!("📊 exists(999, uid): {}", exists_nowhere);
-
-    assert!(exists_platform);
-    assert!(exists_tenant);
-    assert!(!exists_nowhere);
-
-    tracing::info!("✅ demo done");
-
-    Ok(())
-}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -394,8 +32,7 @@ async fn main() -> Result<()> {
 
     db::run_migrations(&pool).await?;
 
-    demo(&pool).await?;
-    return Ok(());
+    return demo::run(&pool).await;
 
     if std::env::var("RUN_DB_BENCH").is_ok() {
         // db::bench::run(&pool).await?;
@@ -404,8 +41,6 @@ async fn main() -> Result<()> {
 
     let ks = Arc::new(init_keystore().await?);
     tracing::info!("🔑 KeyStore ready");
-
-    // services::client_service::test_flow(&pool).await?;
 
     let hashers = Hashers::from_config()?;
     hashers.log();
@@ -418,7 +53,8 @@ async fn main() -> Result<()> {
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await
+        .unwrap();
 
     tracing::info!("👋 shutdown complete");
 

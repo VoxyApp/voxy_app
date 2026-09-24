@@ -1,5 +1,6 @@
 CREATE TABLE roles (
     tenant_id   BIGINT NOT NULL REFERENCES tenants(id),
+    id          UUID NOT NULL DEFAULT gen_random_uuid(),
     title       TEXT NOT NULL,
     description TEXT,
     perms       BYTEA NOT NULL DEFAULT '\x00000000000000000000000000000000',
@@ -8,8 +9,11 @@ CREATE TABLE roles (
     updated_at  TIMESTAMPTZ,
     updated_by  UUID,
 
-    PRIMARY KEY (tenant_id, title)
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, title)
 );
+
+CREATE INDEX idx_roles_tenant_title ON roles (tenant_id, title);
 
 CREATE TRIGGER roles_set_updated_at
     BEFORE UPDATE ON roles

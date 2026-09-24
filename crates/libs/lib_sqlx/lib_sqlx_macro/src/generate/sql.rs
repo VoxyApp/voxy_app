@@ -179,10 +179,20 @@ pub fn generate(
     let l_select = LitStr::new(&select(table, fields), Span::call_site());
     let l_select_by_pk = LitStr::new(&select_by_pk(table, fields, pk_indices), Span::call_site());
     let l_exists = LitStr::new(&exists_by_pk(table, fields, pk_indices), Span::call_site());
-    let l_update = LitStr::new(&update(table, fields, pk_indices), Span::call_site());
     let l_delete = LitStr::new(&delete_by_pk(table, fields, pk_indices), Span::call_site());
 
-    // insert — только если не partial
+    let has_non_pk = fields
+        .iter()
+        .enumerate()
+        .any(|(i, _)| !pk_indices.contains(&i));
+
+    let update_const = if has_non_pk {
+        let l_update = LitStr::new(&update(table, fields, pk_indices), Span::call_site());
+        quote! { pub const SQL_UPDATE: &'static str = #l_update; }
+    } else {
+        quote! {}
+    };
+
     let insert_const = if attrs.partial {
         quote! {}
     } else {
@@ -210,7 +220,7 @@ pub fn generate(
             pub const SQL_SELECT: &'static str = #l_select;
             pub const SQL_SELECT_BY_PK: &'static str = #l_select_by_pk;
             #scope_consts
-            pub const SQL_UPDATE: &'static str = #l_update;
+            #update_const
             #insert_const
             pub const SQL_DELETE_BY_PK: &'static str = #l_delete;
             pub const SQL_EXISTS_BY_PK: &'static str = #l_exists;
