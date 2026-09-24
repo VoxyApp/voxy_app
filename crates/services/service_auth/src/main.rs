@@ -32,7 +32,7 @@ async fn main() -> Result<()> {
 
     db::run_migrations(&pool).await?;
 
-    return demo::run(&pool).await;
+    // return demo::run(&pool).await;
 
     if std::env::var("RUN_DB_BENCH").is_ok() {
         // db::bench::run(&pool).await?;

@@ -144,14 +144,11 @@ impl UserService {
 
         let hashed = self.pwd_hasher.hash(content).await?;
 
-        let requires_salt = self.pwd_hasher.requires_salt().unwrap_or(false);
-        let pwd_salt = if requires_salt { salt } else { None };
-
         let row = DbUserPassword {
             tenant_id: tenant_id.as_u32() as i64,
             id: user_id.as_uuid(),
             pwd_hash: Some(hashed),
-            pwd_salt,
+            pwd_salt: salt,
         };
 
         let updated = DbUserPassword::update(&self.pool, &row).await?;

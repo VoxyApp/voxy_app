@@ -115,9 +115,6 @@ impl ClientService {
 
         let hashed = self.hasher.hash(content).await?;
 
-        let requires_salt = self.hasher.requires_salt().unwrap_or(false);
-        let salt = if requires_salt { salt } else { None };
-
         Ok((hashed, salt))
     }
 }
@@ -137,7 +134,7 @@ mod tests {
     };
     use rand::RngExt;
 
-    use crate::services::TokenService;
+    use crate::{oauth2::SessionSecret, services::TokenService};
 
     fn attrs() -> Attributes {
         Attributes {
@@ -219,13 +216,14 @@ mod tests {
     #[tokio::test]
     async fn access_wrong_type() {
         let svc = make_service().await;
+        let secret = SessionSecret::try_rand().unwrap();
         let token = svc
             .generate_refresh(
                 Some(UserId::now_v7()),
                 ClientId::now_v7(),
                 SessionId::now_v7(),
                 TenantId::new(1),
-                [42u8; 32],
+                &secret,
             )
             .unwrap();
 
@@ -238,7 +236,7 @@ mod tests {
         let user_id = UserId::now_v7();
         let client_id = ClientId::now_v7();
         let session_id = SessionId::now_v7();
-        let secret = [42u8; 32];
+        let secret = SessionSecret::try_rand().unwrap();
 
         let token = svc
             .generate_refresh(
@@ -246,7 +244,7 @@ mod tests {
                 client_id,
                 session_id,
                 TenantId::new(1),
-                secret,
+                &secret,
             )
             .unwrap();
 
@@ -254,7 +252,7 @@ mod tests {
         assert_eq!(payload.user_id, Some(user_id));
         assert_eq!(payload.session_id, session_id);
         assert_eq!(payload.client_id, client_id);
-        assert_eq!(payload.secret, secret);
+        assert_eq!(&payload.secret, secret.as_ref());
         assert_eq!(payload.tenant_id, TenantId::new(1));
     }
 

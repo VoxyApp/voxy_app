@@ -27,7 +27,7 @@ pub struct PackedTokenState {
     pub user_id: UserId,
     pub redirect_uri: RedirectUri,
     pub granted_perms: PermMask,
-    pub code_challenge: Option<CodeChallenge>,
+    pub code_challenge: CodeChallenge,
     pub attributes: Attributes,
 
     // ============ БЕЗОПАСНОСТЬ ============
@@ -43,7 +43,7 @@ impl PackedTokenState {
         user_id: UserId,
         redirect_uri: RedirectUri,
         granted_perms: PermMask,
-        code_challenge: Option<CodeChallenge>,
+        code_challenge: CodeChallenge,
         attributes: Attributes,
         secret: &TokenSecret,
     ) -> Result<Self> {
@@ -78,10 +78,9 @@ impl PackedTokenState {
     /// Проверить PKCE: `SHA256(verifier) == code_challenge`.
     /// Если `code_challenge` не задан — PKCE не требовался.
     pub fn verify_code_verifier(&self, verifier: &CodeVerifier) -> bool {
-        match &self.code_challenge {
-            Some(challenge) => verifier.to_challenge().constant_time_eq(challenge).into(),
-            None => true,
-        }
+        verifier
+            .to_challenge()
+            .constant_time_eq(&self.code_challenge)
     }
 
     pub fn verify_secret(&self, secret: &TokenSecret) -> bool {
@@ -111,6 +110,10 @@ mod tests {
         identifiers::{ClientId, IdUuid, TenantId, UserId},
     };
 
+    fn code_challenge() -> CodeChallenge {
+        CodeChallenge::from_sha256(Sha256Hash::try_rand().unwrap())
+    }
+
     fn attrs() -> Attributes {
         Attributes {
             tenant_id: TenantId::new(7),
@@ -133,7 +136,7 @@ mod tests {
             user_id,
             RedirectUri::from_str("https://example.com/cb"),
             PermMask::from_bits(0b1011),
-            None,
+            code_challenge(),
             attrs(),
             &secret,
         )
@@ -159,7 +162,7 @@ mod tests {
             UserId::now_v7(),
             RedirectUri::from_str("https://example.com/cb"),
             PermMask::none(),
-            None,
+            code_challenge(),
             attrs(),
             &secret1,
         )
@@ -177,7 +180,7 @@ mod tests {
             UserId::now_v7(),
             RedirectUri::from_str("https://example.com/cb"),
             PermMask::none(),
-            None,
+            code_challenge(),
             attrs(),
             &secret,
         )
@@ -185,24 +188,6 @@ mod tests {
 
         state.exp = Utc::now().timestamp() - 1;
         assert!(state.check(&secret).is_err());
-    }
-
-    #[test]
-    fn pkce_absent_is_ok() {
-        let secret = TokenSecret::try_rand().unwrap();
-        let state = PackedTokenState::new(
-            ClientId::now_v7(),
-            UserId::now_v7(),
-            RedirectUri::from_str("https://example.com/cb"),
-            PermMask::none(),
-            None,
-            attrs(),
-            &secret,
-        )
-        .unwrap();
-
-        let verifier = CodeVerifier::try_rand().unwrap();
-        assert!(state.verify_code_verifier(&verifier));
     }
 
     #[test]
@@ -217,7 +202,7 @@ mod tests {
             UserId::now_v7(),
             RedirectUri::from_str("https://example.com/cb"),
             PermMask::none(),
-            Some(challenge),
+            challenge,
             attrs(),
             &secret,
         )

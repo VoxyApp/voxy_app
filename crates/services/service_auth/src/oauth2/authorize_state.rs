@@ -36,7 +36,6 @@ pub struct PackedAuthorizeState {
     pub code_challenge: CodeChallenge,
     pub code_challenge_method: CodeChallengeMethod,
     pub nonce: Option<Nonce>,
-    pub lang: Lang,
     pub prompt: Prompt,
 
     // ============ ДАННЫЕ ПОЛЬЗОВАТЕЛЯ ============
@@ -65,7 +64,6 @@ impl PackedAuthorizeState {
             code_challenge: params.code_challenge,
             code_challenge_method: params.code_challenge_method,
             nonce: params.nonce,
-            lang: params.lang.unwrap_or_default(),
             prompt: params.prompt.unwrap_or_default(),
 
             user_id: None,
@@ -193,7 +191,6 @@ pub struct AuthorizeFirstParams {
     pub response_type: ResponseType,
     pub redirect_uri: RedirectUri,
     pub state: State,
-    pub lang: Option<Lang>,
     pub prompt: Option<Prompt>,
     pub perms: Option<PermMask>,
     pub nonce: Option<Nonce>,

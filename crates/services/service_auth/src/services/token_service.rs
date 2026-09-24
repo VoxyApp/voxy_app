@@ -22,6 +22,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use lib_crypto::secret::Secret32;
 use lib_protocol::{
     Flags, PermMask, Region, TrustLevel,
     identifiers::{ClientId, IdUuid, SessionId, TenantId, TokenId, UserId},
@@ -35,6 +36,7 @@ use lib_token::{
 use crate::config::service_config;
 use crate::consts::key_id;
 use crate::error::{Error, Result};
+use crate::oauth2::SessionSecret;
 
 // ---------------------------------------------------------------------------
 // Service
@@ -77,7 +79,7 @@ impl TokenService {
         client_id: ClientId,
         session_id: SessionId,
         tenant_id: TenantId,
-        refresh_secret: [u8; 32],
+        refresh_secret: &SessionSecret,
     ) -> Result<String> {
         let ttl = service_config().REFRESH_TOKEN_DURATION_SEC as i64;
 
@@ -87,7 +89,7 @@ impl TokenService {
             session_id,
             client_id,
             tenant_id,
-            refresh_secret,
+            refresh_secret.as_bytes(),
         );
 
         self.sign(key_id::REFRESH, payload)

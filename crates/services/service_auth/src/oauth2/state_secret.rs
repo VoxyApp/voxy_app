@@ -27,7 +27,15 @@ impl StateSecret {
         Ok(Self(Secret32::try_rand()?))
     }
 
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    pub fn as_secret(&self) -> Secret32 {
+        self.0.clone()
+    }
+
+    pub const fn as_bytes(&self) -> [u8; 32] {
+        self.0.as_bytes()
+    }
+
+    pub const fn as_ref(&self) -> &[u8; 32] {
         self.0.as_ref()
     }
 
