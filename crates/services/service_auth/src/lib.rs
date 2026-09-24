@@ -2,7 +2,6 @@ pub mod consts;
 pub mod ctx;
 pub mod db;
 pub mod demo;
-pub mod domain;
 pub mod oauth2;
 pub mod services;
 pub mod state;

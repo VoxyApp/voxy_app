@@ -6,7 +6,7 @@ use lib_sqlx::macros::Repo;
 use lib_token::keystore::{KeyFile, KeyStore, KeyStoreConfig};
 use service_auth::db::models::{role::DbRole, tenant::DbTenant, user::DbUser};
 use service_auth::state::{AppState, Hashers};
-use service_auth::{Error, Result, db, demo, domain, web};
+use service_auth::{Error, Result, db, demo, web};
 use service_auth::{ServiceConfig, service_config};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;

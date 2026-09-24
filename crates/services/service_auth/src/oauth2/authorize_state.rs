@@ -1,0 +1,209 @@
+//! `PackedAuthorizeState` — состояние OAuth2 authorize-flow.
+//!
+//! Живёт между запросами в URL как `packed=<base64url(encrypted)>`.
+//! Stateless: никаких БД-записей. Целостность защищена:
+//! - `StateCrypto` шифрует MessagePack-представление (AES-GCM / ChaCha20).
+//! - `cookie_hash` связывает state с cookie `auth_secret`, которая
+//!   генерируется на первом `/authorize` и живёт 10 минут.
+//! - `rnd_nonce` делает каждый packed-блоб уникальным.
+
+use lib_auth::{
+    CodeChallenge, CodeChallengeMethod, Nonce, Prompt, RedirectUri, ResponseType, State,
+};
+use lib_crypto::{hash::Sha256Hash, random::TryRandom, sym::StateCrypto};
+use lib_protocol::{
+    Lang, PermMask,
+    identifiers::{ClientId, UserId},
+};
+use lib_token::Attributes;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::oauth2::StateSecret;
+
+// =============================================================
+// PackedAuthorizeState
+// =============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackedAuthorizeState {
+    // ============ ПАРАМЕТРЫ ЗАПРОСА (от клиента) ============
+    pub client_id: ClientId,
+    pub redirect_uri: RedirectUri,
+    pub original_state: State,
+    pub perms: Option<PermMask>,
+    pub response_type: ResponseType,
+    pub code_challenge: CodeChallenge,
+    pub code_challenge_method: CodeChallengeMethod,
+    pub nonce: Option<Nonce>,
+    pub lang: Lang,
+    pub prompt: Prompt,
+
+    // ============ ДАННЫЕ ПОЛЬЗОВАТЕЛЯ ============
+    pub user_id: Option<UserId>,
+    pub granted_perms: PermMask,
+    pub attributes: Attributes,
+    pub is_confirmed: bool,
+
+    // ============ БЕЗОПАСНОСТЬ ============
+    pub exp: i64,
+    pub cookie_hash: Sha256Hash,
+    pub rnd_nonce: Nonce,
+}
+
+impl PackedAuthorizeState {
+    /// Создать новое состояние на `/authorize`.
+    pub fn new(params: AuthorizeFirstParams, secret: &StateSecret) -> Result<Self> {
+        let exp = chrono::Utc::now().timestamp() + crate::consts::oauth2::AUTHORIZE_STATE_TTL_SEC;
+
+        Ok(Self {
+            client_id: params.client_id,
+            redirect_uri: params.redirect_uri,
+            original_state: params.state,
+            perms: params.perms,
+            response_type: params.response_type,
+            code_challenge: params.code_challenge,
+            code_challenge_method: params.code_challenge_method,
+            nonce: params.nonce,
+            lang: params.lang.unwrap_or_default(),
+            prompt: params.prompt.unwrap_or_default(),
+
+            user_id: None,
+            granted_perms: PermMask::none(),
+            attributes: Attributes::default(),
+            is_confirmed: false,
+
+            exp,
+            cookie_hash: secret.hash(),
+            rnd_nonce: Nonce::try_rand()?,
+        })
+    }
+
+    /// Привязать пользователя. `granted_perms` — пересечение запрошенных
+    /// клиентом perms и perms пользователя.
+    pub fn with_user(
+        mut self,
+        user_id: UserId,
+        user_perms: PermMask,
+        attributes: Attributes,
+    ) -> Self {
+        self.user_id = Some(user_id);
+        self.attributes = attributes;
+
+        self.granted_perms = match self.perms {
+            Some(requested) => requested & user_perms,
+            None => user_perms,
+        };
+
+        self
+    }
+
+    /// Отметить согласие пользователя. Урезает `granted_perms` до
+    /// выбранного пользователем подмножества.
+    pub fn with_consent(mut self, approved: PermMask) -> Self {
+        self.granted_perms = self.granted_perms & approved;
+        self.is_confirmed = true;
+        self
+    }
+
+    /// Проверить state без пользователя: срок + cookie.
+    pub fn check(&self, secret: &StateSecret) -> Result<()> {
+        if self.is_expired() {
+            return Err(Error::Auth(
+                lib_auth::errors::AuthorizeError::StateExpired.into(),
+            ));
+        }
+        if !self.verify_secret(secret) {
+            return Err(Error::Auth(
+                lib_auth::errors::FormatError::InvalidAuthSecret.into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Проверить state + совпадение user_id.
+    pub fn check_with_user(&self, secret: &StateSecret, expected: UserId) -> Result<()> {
+        self.check(secret)?;
+        if self.user_id != Some(expected) {
+            return Err(Error::Auth(
+                lib_auth::errors::MatchingError::UserIdNotMatching.into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn verify_secret(&self, secret: &StateSecret) -> bool {
+        secret.hash().ct_eq(&self.cookie_hash)
+    }
+
+    pub fn is_expired(&self) -> bool {
+        self.exp < chrono::Utc::now().timestamp()
+    }
+
+    /// Упаковать в строку. Шифруется через `StateCrypto`.
+    pub fn pack(&self, crypto: &StateCrypto) -> Result<String> {
+        crypto.pack(self).map_err(|e| Error::Crypto(e))
+    }
+
+    /// Распаковать из строки.
+    pub fn unpack(s: &str, crypto: &StateCrypto) -> Result<Self> {
+        crypto.unpack(s).map_err(|e| Error::Crypto(e))
+    }
+
+    // --- Getters ---
+
+    pub fn client_id(&self) -> ClientId {
+        self.client_id
+    }
+
+    pub fn tenant_id(&self) -> lib_protocol::identifiers::TenantId {
+        self.attributes.tenant_id
+    }
+
+    pub fn redirect_uri_bytes(&self) -> &[u8] {
+        self.redirect_uri.as_bytes()
+    }
+
+    pub fn redirect_uri_str(&self) -> Result<&str> {
+        self.redirect_uri.as_str().map_err(Error::from)
+    }
+
+    pub fn user_id(&self) -> Option<UserId> {
+        self.user_id
+    }
+
+    pub fn original_state(&self) -> State {
+        self.original_state.clone()
+    }
+
+    pub fn is_confirmed(&self) -> bool {
+        self.is_confirmed
+    }
+}
+
+// =============================================================
+// Входные параметры
+// =============================================================
+
+/// `GET /authorize` — первичный запрос. Все параметры обязательны,
+/// валидируются на этапе HTTP.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthorizeFirstParams {
+    pub client_id: ClientId,
+    pub response_type: ResponseType,
+    pub redirect_uri: RedirectUri,
+    pub state: State,
+    pub lang: Option<Lang>,
+    pub prompt: Option<Prompt>,
+    pub perms: Option<PermMask>,
+    pub nonce: Option<Nonce>,
+    pub code_challenge: CodeChallenge,
+    pub code_challenge_method: CodeChallengeMethod,
+}
+
+/// `GET /authorize/continue` — возврат после логина.
+/// Содержит только `packed` state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthorizeContinueParams {
+    pub packed: String,
+}

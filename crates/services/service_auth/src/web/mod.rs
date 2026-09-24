@@ -4,6 +4,12 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
 
+pub mod allowed_clients;
+pub mod cookie;
+pub mod handlers;
+pub mod middleware;
+pub mod tenants;
+
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))

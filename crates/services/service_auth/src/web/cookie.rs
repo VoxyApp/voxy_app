@@ -1,0 +1,147 @@
+//! Cookie helpers for access/refresh tokens and the OAuth2 CSRF secret.
+
+use std::time::Duration as StdDuration;
+
+use crate::consts::oauth2;
+use crate::oauth2::StateSecret;
+use crate::{Error, Result};
+use axum::http::HeaderName;
+use tower_cookies::Cookies;
+use tower_cookies::cookie::{Cookie, CookieJar, SameSite};
+
+// =========================================================================
+// Constants
+// =========================================================================
+
+pub const ACCESS_TOKEN: &str = "access_token";
+pub const REFRESH_TOKEN: &str = "refresh_token";
+
+pub const AUTH_HEADER: HeaderName = HeaderName::from_static("authorization");
+pub const BEARER_PREFIX: &str = "Bearer ";
+pub const AUTH_SECRET_COOKIE: &str = "auth_secret";
+
+pub const MINUTE: StdDuration = StdDuration::from_secs(60);
+pub const HOUR: StdDuration = StdDuration::from_secs(3600);
+pub const DAY: StdDuration = StdDuration::from_secs(86400);
+
+// =========================================================================
+// Internals
+// =========================================================================
+
+#[inline(always)]
+fn to_time_duration(d: StdDuration) -> tower_cookies::cookie::time::Duration {
+    tower_cookies::cookie::time::Duration::seconds(d.as_secs() as i64)
+        + tower_cookies::cookie::time::Duration::nanoseconds(d.subsec_nanos() as i64)
+}
+
+#[inline(always)]
+fn build_cookie(
+    key: &'static str,
+    value: String,
+    path: &'static str,
+    max_age: StdDuration,
+    same_site: SameSite,
+) -> Cookie<'static> {
+    Cookie::build((key, value))
+        .http_only(true)
+        .secure(true)
+        .same_site(same_site)
+        .path(path)
+        .max_age(to_time_duration(max_age))
+        .build()
+}
+
+// =========================================================================
+// Access token
+// =========================================================================
+
+#[inline(always)]
+pub fn get_access_token<'a>(cookies: &'a Cookies) -> Option<Cookie<'a>> {
+    cookies.get(ACCESS_TOKEN)
+}
+
+#[inline(always)]
+pub fn set_access_token(cookies: &Cookies, token: String, secs: u64) {
+    cookies.add(build_cookie(
+        ACCESS_TOKEN,
+        token,
+        "/",
+        StdDuration::from_secs(secs),
+        SameSite::Lax,
+    ));
+}
+
+#[inline(always)]
+pub fn remove_access_token(cookies: &Cookies) {
+    cookies.remove(Cookie::build(ACCESS_TOKEN).path("/").build());
+}
+
+// =========================================================================
+// Refresh token
+// =========================================================================
+
+#[inline(always)]
+pub fn get_refresh_token<'a>(cookies: &'a Cookies) -> Option<Cookie<'a>> {
+    cookies.get(REFRESH_TOKEN)
+}
+
+#[inline(always)]
+pub fn set_refresh_token(cookies: &Cookies, token: String, secs: u64) {
+    cookies.add(build_cookie(
+        REFRESH_TOKEN,
+        token,
+        "/token",
+        StdDuration::from_secs(secs),
+        SameSite::Lax,
+    ));
+}
+
+#[inline(always)]
+pub fn remove_refresh_token(cookies: &Cookies) {
+    cookies.remove(Cookie::build(REFRESH_TOKEN).path("/token").build());
+}
+
+// =========================================================================
+// Bearer header
+// =========================================================================
+
+/// Extract `Bearer <token>` from the `Authorization` header, if present.
+#[inline(always)]
+pub fn extract_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(AUTH_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix(BEARER_PREFIX))
+        .map(str::trim)
+}
+
+// =========================================================================
+// auth_secret (CSRF)
+// =========================================================================
+
+/// Установить `auth_secret` cookie. HttpOnly, Strict, живёт `oauth2::AUTH_SECRET_TTL_SEC`.
+pub fn set_auth_secret(cookies: &mut CookieJar, secret: &StateSecret) {
+    let cookie = Cookie::build((AUTH_SECRET_COOKIE, secret.to_base64()))
+        .http_only(true)
+        .secure(true)
+        .same_site(SameSite::Lax)
+        .path("/")
+        .max_age(tower_cookies::cookie::time::Duration::seconds(
+            oauth2::AUTH_SECRET_TTL_SEC as i64,
+        ))
+        .build();
+
+    cookies.add(cookie);
+}
+
+pub fn get_auth_secret(cookies: &Cookies) -> Result<StateSecret> {
+    let cookie = cookies
+        .get(AUTH_SECRET_COOKIE)
+        .ok_or_else(|| Error::Auth(lib_auth::errors::FormatError::MissingAuthSecret.into()))?;
+
+    StateSecret::from_base64(cookie.value())
+}
+
+pub fn remove_auth_secret(cookies: &mut CookieJar) {
+    cookies.remove(Cookie::from(AUTH_SECRET_COOKIE));
+}

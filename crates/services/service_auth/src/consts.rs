@@ -37,3 +37,14 @@ pub mod session {
     /// Абсолютный потолок жизни сессии, считается от `created_at`.
     pub const MAX_SESSION_LIFETIME_SEC: i64 = 365 * 24 * 3600;
 }
+
+pub mod oauth2 {
+    /// TTL для packed authorize state (секунды).
+    pub const AUTHORIZE_STATE_TTL_SEC: i64 = 300;
+
+    /// TTL для cookie `auth_secret` (секунды).
+    pub const AUTH_SECRET_TTL_SEC: u64 = 600;
+
+    /// TTL для `TokenSecret` в Redis (секунды).
+    pub const CODE_TTL_SEC: u64 = 60;
+}
