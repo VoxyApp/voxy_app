@@ -41,7 +41,7 @@ macro_rules! define_binary_type {
                 where
                     W: ?Sized + redis::RedisWrite,
                 {
-                    out.write_arg(self.0.as_bytes())
+                    out.write_arg(self.0.as_ref())
                 }
             }
 
@@ -76,7 +76,7 @@ macro_rules! define_binary_type {
                     if serializer.is_human_readable() {
                         serializer.serialize_str(&self.to_base64())
                     } else {
-                        serializer.serialize_bytes(self.0.as_bytes())
+                        serializer.serialize_bytes(self.0.as_ref())
                     }
                 }
             }
@@ -168,7 +168,11 @@ macro_rules! define_binary_type {
                     Ok($name(Secret::from_bytes(arr)))
                 }
 
-                pub fn as_bytes(&self) -> &[u8] {
+                pub const fn as_ref(&self) -> &[u8] {
+                    self.0.as_ref()
+                }
+
+                pub const fn as_bytes(&self) -> [u8; $size] {
                     self.0.as_bytes()
                 }
 
@@ -237,7 +241,7 @@ impl From<Sha256Hash> for CodeChallenge {
 
 impl From<CodeChallenge> for Sha256Hash {
     fn from(challenge: CodeChallenge) -> Self {
-        Sha256Hash::from_bytes(challenge.0.as_bytes())
+        Sha256Hash::from_bytes(challenge.0.as_ref())
     }
 }
 
@@ -426,7 +430,7 @@ impl CodeVerifier {
 
 impl CodeChallenge {
     pub fn to_sha256(&self) -> Sha256Hash {
-        Sha256Hash::from_bytes(&self.0.as_bytes())
+        Sha256Hash::from_bytes(&self.0.as_ref())
     }
 
     pub fn from_sha256(hash: Sha256Hash) -> Self {
@@ -440,7 +444,7 @@ impl CodeChallenge {
 
     pub fn verify(&self, verifier: &CodeVerifier) -> bool {
         let expected = Sha256Hash::from_secret(&verifier.0);
-        expected.ct_eq_bytes(self.0.as_bytes())
+        expected.ct_eq_bytes(self.0.as_ref())
     }
 }
 

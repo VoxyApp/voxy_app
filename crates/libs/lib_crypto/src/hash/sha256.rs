@@ -159,7 +159,7 @@ impl Sha256Hash {
     /// Создает хэш из секрета (non-const версия)
     pub fn from_secret(secret: &Secret32) -> Self {
         use sha2::{Digest, Sha256};
-        let hash: [u8; Self::LEN] = Sha256::digest(secret.as_bytes()).into();
+        let hash: [u8; Self::LEN] = Sha256::digest(secret.as_ref()).into();
         Self::from_bytes(&hash)
     }
 
@@ -168,7 +168,7 @@ impl Sha256Hash {
         use sha2::{Digest, Sha256};
         use subtle::ConstantTimeEq;
 
-        let computed: [u8; Self::LEN] = Sha256::digest(secret.as_bytes()).into();
+        let computed: [u8; Self::LEN] = Sha256::digest(secret.as_ref()).into();
         let self_bytes = self.as_bytes();
 
         self_bytes.ct_eq(&computed).into()

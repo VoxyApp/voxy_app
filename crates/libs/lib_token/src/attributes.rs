@@ -1,4 +1,4 @@
-use lib_protocol::{identifiers::TenantId, Flags, Region, TrustLevel};
+use lib_protocol::{Flags, Region, TrustLevel, identifiers::TenantId};
 use serde::{Deserialize, Serialize};
 use std::mem;
 

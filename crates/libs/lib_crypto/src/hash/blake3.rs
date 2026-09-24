@@ -158,13 +158,13 @@ impl Blake3Hash {
 
     /// Создает хэш из секрета (non-const версия)
     pub fn from_secret(secret: &Secret32) -> Self {
-        let hash = blake3::hash(secret.as_bytes());
+        let hash = blake3::hash(secret.as_ref());
         Self::from_bytes(hash.as_bytes())
     }
 
     /// Проверяет секрет против хэша
     pub fn verify(&self, secret: &Secret32) -> bool {
-        let computed = blake3::hash(secret.as_bytes());
+        let computed = blake3::hash(secret.as_ref());
 
         use subtle::ConstantTimeEq;
 

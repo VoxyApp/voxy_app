@@ -24,14 +24,14 @@ services:
       networks:
         - my_network
 
-  # valkey:
-  #   image: valkey/valkey:latest
-  #   container_name: valkey
-  #   restart: unless-stopped
-  #   ports:
-  #     - "127.0.0.1:6379:6379"
-  #   networks:
-  #     - my_network
+  valkey:
+    image: valkey/valkey:latest
+    container_name: valkey
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - my_network
 
   # scylla:
   #   image: scylladb/scylla:latest

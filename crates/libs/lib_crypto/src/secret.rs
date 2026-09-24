@@ -49,7 +49,11 @@ impl<const N: usize> Secret<N> {
         Ok(secret)
     }
 
-    pub const fn as_bytes(&self) -> &[u8; N] {
+    pub const fn as_bytes(&self) -> [u8; N] {
+        self.0
+    }
+
+    pub const fn as_ref(&self) -> &[u8; N] {
         &self.0
     }
 }

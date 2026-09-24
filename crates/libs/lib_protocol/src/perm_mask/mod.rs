@@ -180,26 +180,26 @@ impl PermMask {
     }
 
     /// Проверяет, есть ли хотя бы один из указанных битов
-    pub fn has_any(&self, bits: u128) -> bool {
+    pub const fn has_any(&self, bits: u128) -> bool {
         (self.0 & bits) != 0
     }
 
     /// Проверяет, есть ли все указанные биты
-    pub fn has_all(&self, bits: u128) -> bool {
+    pub const fn has_all(&self, bits: u128) -> bool {
         (self.0 & bits) == bits
     }
 
-    pub fn count_bits(&self) -> u32 {
+    pub const fn count_bits(&self) -> u32 {
         self.0.count_ones()
     }
 
     /// Проверяет, есть ли хотя бы один из битов в маске
-    pub fn has_any_mask(&self, mask: PermMask) -> bool {
+    pub const fn has_any_mask(&self, mask: PermMask) -> bool {
         (self.0 & mask.0) != 0
     }
 
     /// Проверяет, есть ли все биты из маски
-    pub fn has_all_mask(&self, mask: PermMask) -> bool {
+    pub const fn has_all_mask(&self, mask: PermMask) -> bool {
         (self.0 & mask.0) == mask.0
     }
 }

@@ -31,7 +31,7 @@ impl SymKey {
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
-        self.0.as_bytes()
+        self.0.as_ref()
     }
 }
 
