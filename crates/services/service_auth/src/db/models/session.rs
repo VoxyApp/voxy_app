@@ -84,9 +84,20 @@ pub struct DbSessionRefreshUpdate {
 pub struct DbSessionRevoke {
     pub tenant_id: i64,
     pub id: uuid::Uuid,
-    #[index]
-    pub user_id: Option<uuid::Uuid>,
     pub is_revoked: bool,
     #[sqlx_type("[u8; 32]")]
     pub refresh_hash: [u8; 32],
+}
+
+// query-by-user
+#[derive(Debug, Clone, sqlx::FromRow, Repo)]
+#[table("sessions")]
+#[repo(partial)]
+#[pk(tenant_id, id)]
+pub struct DbSessionByUser {
+    pub tenant_id: i64,
+    pub id: uuid::Uuid,
+    #[index]
+    pub user_id: Option<uuid::Uuid>,
+    pub is_revoked: bool,
 }

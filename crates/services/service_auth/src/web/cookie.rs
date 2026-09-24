@@ -7,7 +7,7 @@ use crate::oauth2::StateSecret;
 use crate::{Error, Result};
 use axum::http::HeaderName;
 use tower_cookies::Cookies;
-use tower_cookies::cookie::{Cookie, CookieJar, SameSite};
+use tower_cookies::cookie::{Cookie, SameSite};
 
 // =========================================================================
 // Constants
@@ -120,7 +120,7 @@ pub fn extract_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
 // =========================================================================
 
 /// Установить `auth_secret` cookie. HttpOnly, Strict, живёт `oauth2::AUTH_SECRET_TTL_SEC`.
-pub fn set_auth_secret(cookies: &mut CookieJar, secret: &StateSecret) {
+pub fn set_auth_secret(cookies: &Cookies, secret: &StateSecret) {
     let cookie = Cookie::build((AUTH_SECRET_COOKIE, secret.to_base64()))
         .http_only(true)
         .secure(true)
@@ -142,6 +142,6 @@ pub fn get_auth_secret(cookies: &Cookies) -> Result<StateSecret> {
     StateSecret::from_base64(cookie.value())
 }
 
-pub fn remove_auth_secret(cookies: &mut CookieJar) {
+pub fn remove_auth_secret(cookies: &Cookies) {
     cookies.remove(Cookie::from(AUTH_SECRET_COOKIE));
 }

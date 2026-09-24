@@ -13,7 +13,7 @@ use lib_auth::State;
 use lib_crypto::random::TryRandom;
 use lib_crypto::{hash::Sha256Hash, secret::Secret32};
 use tower_cookies::Cookies;
-use tower_cookies::cookie::{Cookie, CookieJar, SameSite};
+use tower_cookies::cookie::{Cookie, SameSite};
 
 // =============================================================
 // StateSecret
@@ -28,7 +28,7 @@ impl StateSecret {
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
-        self.0.as_bytes()
+        self.0.as_ref()
     }
 
     pub fn hash(&self) -> Sha256Hash {
@@ -36,7 +36,7 @@ impl StateSecret {
     }
 
     pub fn to_base64(&self) -> String {
-        b64u::encode(self.0.as_bytes())
+        b64u::encode(self.0.as_ref())
     }
 
     pub fn from_base64(s: &str) -> Result<Self> {

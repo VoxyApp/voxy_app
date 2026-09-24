@@ -1,6 +1,6 @@
 //! `TokenSecret` — одноразовый секрет для `PackedTokenState` (code).
 //!
-//! Хранится в Redis по ключу `nonce`, TTL `CODE_TTL_SEC`. На `/token`
+//! Хранится в Redis по ключу `oauth2:code:<nonce>`, TTL `CODE_TTL_SEC`. На `/token`
 //! извлекается через `GETDEL`, чтобы code был одноразовым. Если Redis
 //! недоступен — code невалиден (fail-closed).
 
@@ -11,6 +11,11 @@ use lib_crypto::{hash::Sha256Hash, random::TryRandom, secret::Secret32};
 use crate::consts::oauth2;
 use crate::error::{Error, Result};
 
+const KEY_PREFIX: &[u8] = b"oauth2:code:";
+const KEY_PREFIX_LEN: usize = KEY_PREFIX.len();
+const NONCE_LEN: usize = 16;
+const KEY_LEN: usize = KEY_PREFIX_LEN + NONCE_LEN;
+
 #[repr(transparent)]
 #[derive(Clone, PartialEq, Eq)]
 pub struct TokenSecret(pub Secret32);
@@ -20,8 +25,12 @@ impl TokenSecret {
         Ok(Self(Secret32::try_rand()?))
     }
 
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    pub const fn as_bytes(&self) -> [u8; 32] {
         self.0.as_bytes()
+    }
+
+    pub const fn as_ref(&self) -> &[u8; 32] {
+        self.0.as_ref()
     }
 
     pub fn hash(&self) -> Sha256Hash {
@@ -39,8 +48,14 @@ impl std::fmt::Debug for TokenSecret {
 // Redis helpers
 // =============================================================
 
-fn key(nonce: &Nonce) -> Vec<u8> {
-    nonce.as_bytes().to_vec()
+/// Бинарный ключ Redis: `[b"oauth2:code:"][nonce; 16]`.
+/// Стек, без аллокаций.
+#[inline(always)]
+fn redis_key(nonce: &Nonce) -> [u8; KEY_LEN] {
+    let mut key = [0u8; KEY_LEN];
+    key[..KEY_PREFIX_LEN].copy_from_slice(KEY_PREFIX);
+    key[KEY_PREFIX_LEN..].copy_from_slice(nonce.as_ref());
+    key
 }
 
 pub async fn store_token_secret(
@@ -48,24 +63,21 @@ pub async fn store_token_secret(
     nonce: &Nonce,
     secret: &TokenSecret,
 ) -> Result<()> {
-    let mut conn = redis.connection().await?;
-    let _: () = conn
-        .set_ex(key(nonce), secret.as_bytes().to_vec(), oauth2::CODE_TTL_SEC)
-        .await
-        .map_err(|e| Error::Redis(e.into()))?;
+    let key = redis_key(nonce);
+
+    redis
+        .set_ex(&(&key, secret.as_ref()), oauth2::CODE_TTL_SEC)
+        .await?;
+
     Ok(())
 }
 
 pub async fn take_token_secret(redis: &RedisClient, nonce: &Nonce) -> Result<Option<TokenSecret>> {
-    let mut conn = redis.connection().await?;
-    let bytes: Option<Vec<u8>> = conn
-        .get_del(key(nonce))
-        .await
-        .map_err(|e| Error::Redis(e.into()))?;
+    let key = redis_key(nonce);
 
-    match bytes {
+    match redis.get_del::<[u8; 32], _>(&key).await? {
         Some(b) => {
-            let secret = TokenSecret(Secret32::from_slice(&b)?);
+            let secret = TokenSecret(Secret32::from_bytes(b));
             Ok(Some(secret))
         }
         None => Ok(None),

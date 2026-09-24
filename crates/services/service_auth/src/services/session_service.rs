@@ -9,7 +9,7 @@ use lib_auth::errors::SessionError;
 use crate::config::service_config;
 use crate::consts::session as session_consts;
 use crate::db::models::session::{
-    DbSession, DbSessionRefreshCheck, DbSessionRefreshUpdate, DbSessionRevoke,
+    DbSession, DbSessionByUser, DbSessionRefreshCheck, DbSessionRefreshUpdate, DbSessionRevoke,
 };
 use crate::error::{Error, Result};
 use crate::oauth2::SessionSecret;
@@ -150,16 +150,11 @@ impl SessionService {
 
     /// Отозвать конкретную сессию.
     pub async fn revoke_by_pk(&self, tenant_id: i64, id: uuid::Uuid) -> Result<()> {
-        let user_id = DbSessionRevoke::find_by_pk(&self.pool, tenant_id, id)
-            .await?
-            .and_then(|r| r.user_id);
-
         DbSessionRevoke::update(
             &self.pool,
             &DbSessionRevoke {
                 tenant_id,
                 id,
-                user_id,
                 is_revoked: true,
                 refresh_hash: [0u8; 32],
             },
@@ -175,7 +170,7 @@ impl SessionService {
         user_id: UserId,
         keep: SessionId,
     ) -> Result<usize> {
-        let rows = DbSessionRevoke::find_all_by_user_id(
+        let rows = DbSessionByUser::find_all_by_user_id(
             &self.pool,
             tenant_id.as_u32() as i64,
             Some(user_id.as_uuid()),
@@ -192,7 +187,6 @@ impl SessionService {
                 &DbSessionRevoke {
                     tenant_id: row.tenant_id,
                     id: row.id,
-                    user_id: row.user_id,
                     is_revoked: true,
                     refresh_hash: [0u8; 32],
                 },
