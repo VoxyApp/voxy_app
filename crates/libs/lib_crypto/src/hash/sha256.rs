@@ -1,6 +1,9 @@
 use rand::{TryRng, rngs::SysRng};
 
-use crate::random::{Random, TryRandom};
+use crate::{
+    random::{Random, TryRandom},
+    secret::Secret32,
+};
 
 /// Структура фиксированного размера
 /// Для хранения и валидации `Sha256` хэша
@@ -154,18 +157,18 @@ impl Sha256Hash {
     }
 
     /// Создает хэш из секрета (non-const версия)
-    pub fn from_secret(secret: &[u8; Self::LEN]) -> Self {
+    pub fn from_secret(secret: &Secret32) -> Self {
         use sha2::{Digest, Sha256};
-        let hash: [u8; Self::LEN] = Sha256::digest(secret).into();
+        let hash: [u8; Self::LEN] = Sha256::digest(secret.as_bytes()).into();
         Self::from_bytes(&hash)
     }
 
     /// Проверяет секрет против хэша
-    pub fn verify(&self, secret: &[u8; Self::LEN]) -> bool {
+    pub fn verify(&self, secret: &Secret32) -> bool {
         use sha2::{Digest, Sha256};
         use subtle::ConstantTimeEq;
 
-        let computed: [u8; Self::LEN] = Sha256::digest(secret).into();
+        let computed: [u8; Self::LEN] = Sha256::digest(secret.as_bytes()).into();
         let self_bytes = self.as_bytes();
 
         self_bytes.ct_eq(&computed).into()
@@ -347,18 +350,21 @@ mod tests {
 
     #[test]
     fn test_from_secret_and_verify() {
-        let secret = [42u8; 32];
+        let secret = Secret32::from_bytes([42u8; 32]);
+
         let hash = Sha256Hash::from_secret(&secret);
 
         assert!(hash.verify(&secret));
 
-        let wrong_secret = [43u8; 32];
+        let wrong_secret = Secret32::from_bytes([43u8; 32]);
+
         assert!(!hash.verify(&wrong_secret));
     }
 
     #[test]
     fn test_serde_json() {
-        let hash = Sha256Hash::from_secret(&[1u8; 32]);
+        let secret = Secret32::from_bytes([1u8; 32]);
+        let hash = Sha256Hash::from_secret(&secret);
         let json = serde_json::to_string(&hash).unwrap();
         let deserialized: Sha256Hash = serde_json::from_str(&json).unwrap();
 

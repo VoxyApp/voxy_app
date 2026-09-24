@@ -3,37 +3,35 @@
 use rand::Rng;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    random::TryRandom,
+    secret::Secret32,
+};
 
 /// A 32-byte symmetric key.
 ///
 /// Zeroed on drop to reduce the window where the key sits in memory.
 /// Cloning is allowed but each clone is a separate copy that must be
 /// zeroed independently.
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
-pub struct SymKey(pub(crate) [u8; 32]);
+#[derive(Clone, PartialEq, Eq)]
+pub struct SymKey(pub(crate) Secret32);
 
 impl SymKey {
-    /// Generate a fresh random key from the OS RNG.
     pub fn random() -> Self {
-        let mut bytes = [0u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        Self(bytes)
+        Self(Secret32::try_rand().expect("OS RNG failed"))
     }
 
-    /// Build from an explicit 32-byte slice.
+    pub fn try_random() -> crate::Result<Self> {
+        Ok(Self(Secret32::try_rand()?))
+    }
+
     pub fn from_slice(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() != 32 {
-            return Err(Error::InvalidSymKeyLength(bytes.len()));
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(bytes);
-        Ok(Self(key))
+        Ok(Self(Secret32::from_slice(bytes)?))
     }
 
-    /// Borrow raw bytes.
     pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+        self.0.as_bytes()
     }
 }
 

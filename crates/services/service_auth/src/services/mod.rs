@@ -1,6 +1,9 @@
-pub mod client_service;
-pub mod token_service;
-pub mod user_service;
+mod client_service;
+mod session_service;
+mod token_service;
+mod user_service;
 
 pub use client_service::ClientService;
+pub use session_service::SessionService;
+pub use token_service::TokenService;
 pub use user_service::{UserService, ValidatedUser};

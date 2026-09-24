@@ -25,6 +25,7 @@ pub enum MissingError {
 #[derive(Debug, Serialize, From, strum_macros::AsRefStr)]
 #[allow(unused)]
 pub enum SessionError {
+    NotFound,
     Expired,
     Revoked,
     Invalidated,

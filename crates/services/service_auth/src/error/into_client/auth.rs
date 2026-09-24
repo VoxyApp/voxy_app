@@ -180,6 +180,7 @@ impl IntoClientError for MatchingError {
 impl IntoClientError for SessionError {
     fn client_status_and_error(&self) -> (StatusCode, ClientError) {
         match self {
+            SessionError::NotFound => (StatusCode::FORBIDDEN, ClientError::SESSION_NOT_FOUND),
             SessionError::Expired => (StatusCode::FORBIDDEN, ClientError::SESSION_EXPIRED),
             SessionError::Revoked => (StatusCode::FORBIDDEN, ClientError::SESSION_REVOKED),
             SessionError::Invalidated => (StatusCode::FORBIDDEN, ClientError::SESSION_INVALIDATED),

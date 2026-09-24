@@ -39,6 +39,7 @@ impl IntoClientError for Error {
             | Error::EncryptFailed
             | Error::DecryptFailed
             | Error::Serialization(_)
+            | Error::Crypto(_)
             | Error::Io(_)
             | Error::Deserialization(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,

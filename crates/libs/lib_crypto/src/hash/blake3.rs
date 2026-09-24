@@ -1,6 +1,9 @@
 use rand::{TryRng, rngs::SysRng};
 
-use crate::random::{Random, TryRandom};
+use crate::{
+    random::{Random, TryRandom},
+    secret::Secret32,
+};
 
 /// Структура фиксированного размера
 /// Для хранения и валидации `Sha256` хэша
@@ -154,14 +157,14 @@ impl Blake3Hash {
     }
 
     /// Создает хэш из секрета (non-const версия)
-    pub fn from_secret(secret: &[u8; Self::LEN]) -> Self {
-        let hash = blake3::hash(secret);
+    pub fn from_secret(secret: &Secret32) -> Self {
+        let hash = blake3::hash(secret.as_bytes());
         Self::from_bytes(hash.as_bytes())
     }
 
     /// Проверяет секрет против хэша
-    pub fn verify(&self, secret: &[u8; Self::LEN]) -> bool {
-        let computed = blake3::hash(secret);
+    pub fn verify(&self, secret: &Secret32) -> bool {
+        let computed = blake3::hash(secret.as_bytes());
 
         use subtle::ConstantTimeEq;
 
@@ -345,18 +348,21 @@ mod tests {
 
     #[test]
     fn test_from_secret_and_verify() {
-        let secret = [42u8; 32];
+        let secret = Secret32::from_bytes([42u8; 32]);
+
         let hash = Blake3Hash::from_secret(&secret);
 
         assert!(hash.verify(&secret));
 
-        let wrong_secret = [43u8; 32];
+        let wrong_secret = Secret32::from_bytes([43u8; 32]);
+
         assert!(!hash.verify(&wrong_secret));
     }
 
     #[test]
     fn test_serde_json() {
-        let hash = Blake3Hash::from_secret(&[1u8; 32]);
+        let secret = Secret32::from_bytes([1u8; 32]);
+        let hash = Blake3Hash::from_secret(&secret);
         let json = serde_json::to_string(&hash).unwrap();
         let deserialized: Blake3Hash = serde_json::from_str(&json).unwrap();
 

@@ -46,6 +46,10 @@ pub enum Error {
     MissingCodeParameter,
 
     #[from]
+    #[serde(serialize_with = "serialize_crypto_error")]
+    Crypro(lib_crypto::Error),
+
+    #[from]
     #[serde(serialize_with = "serialize_reqwest_error")]
     Reqwest(reqwest::Error),
 
@@ -67,6 +71,16 @@ impl axum_core::response::IntoResponse for Error {
 
         response
     }
+}
+
+fn serialize_crypto_error<S>(
+    error: &lib_crypto::Error,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&error.to_string())
 }
 
 fn serialize_reqwest_error<S>(

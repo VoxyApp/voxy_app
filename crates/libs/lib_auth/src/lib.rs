@@ -1,5 +1,8 @@
 use grapple_utils::b64u;
-use lib_crypto::{hash::Sha256Hash, random::Random};
+use lib_crypto::{
+    hash::Sha256Hash,
+    random::{Random, TryRandom},
+};
 use lib_protocol::bytes::Bytes;
 use paste::paste;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -23,13 +26,14 @@ pub mod utils {
 use grapple_db::redis;
 
 pub use error::{Error, Result};
+use lib_crypto::secret::Secret;
 
 macro_rules! define_binary_type {
     ($name:ident, $size:expr) => {
         paste! {
             #[repr(transparent)]
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-            pub struct $name(pub [u8; $size]);
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub struct $name(pub Secret<$size>);
 
             #[cfg(feature = "redis")]
             impl redis::ToRedisArgs for $name {
@@ -37,7 +41,7 @@ macro_rules! define_binary_type {
                 where
                     W: ?Sized + redis::RedisWrite,
                 {
-                    out.write_arg(&self.0)
+                    out.write_arg(self.0.as_bytes())
                 }
             }
 
@@ -47,8 +51,8 @@ macro_rules! define_binary_type {
                     match v {
                         redis::Value::BulkString(bytes) if bytes.len() == $size => {
                             let mut arr = [0u8; $size];
-                            arr.copy_from_slice(&bytes);
-                            Ok($name(arr))
+                            arr.copy_from_slice(bytes);
+                            Ok($name(Secret::from_bytes(arr)))
                         }
                         redis::Value::BulkString(bytes) => Err(redis::RedisError::from((
                             redis::ErrorKind::TypeError,
@@ -72,7 +76,7 @@ macro_rules! define_binary_type {
                     if serializer.is_human_readable() {
                         serializer.serialize_str(&self.to_base64())
                     } else {
-                        serializer.serialize_bytes(&self.0)
+                        serializer.serialize_bytes(self.0.as_bytes())
                     }
                 }
             }
@@ -105,7 +109,7 @@ macro_rules! define_binary_type {
                             }
                             let mut arr = [0u8; $size];
                             arr.copy_from_slice(&bytes);
-                            Ok($name(arr))
+                            Ok($name(Secret::from_bytes(arr)))
                         }
 
                         fn visit_bytes<E: serde::de::Error>(
@@ -121,7 +125,7 @@ macro_rules! define_binary_type {
                             }
                             let mut arr = [0u8; $size];
                             arr.copy_from_slice(v);
-                            Ok($name(arr))
+                            Ok($name(Secret::from_bytes(arr)))
                         }
                     }
 
@@ -135,7 +139,7 @@ macro_rules! define_binary_type {
 
             impl $name {
                 pub fn to_base64(&self) -> String {
-                    b64u::encode(&self.0)
+                    b64u::encode(self.0.as_bytes())
                 }
 
                 pub fn from_base64(s: &str) -> Result<Self> {
@@ -146,11 +150,11 @@ macro_rules! define_binary_type {
                     }
                     let mut arr = [0u8; $size];
                     arr.copy_from_slice(&bytes);
-                    Ok($name(arr))
+                    Ok($name(Secret::from_bytes(arr)))
                 }
 
                 pub fn to_hex(&self) -> String {
-                    lib_crypto::hex::encode(self.0)
+                    lib_crypto::hex::encode(self.0.as_bytes())
                 }
 
                 pub fn from_hex(s: &str) -> Result<Self> {
@@ -161,25 +165,21 @@ macro_rules! define_binary_type {
                     }
                     let mut arr = [0u8; $size];
                     arr.copy_from_slice(&bytes);
-                    Ok($name(arr))
+                    Ok($name(Secret::from_bytes(arr)))
                 }
 
                 pub fn as_bytes(&self) -> &[u8] {
-                    &self.0
+                    self.0.as_bytes()
                 }
 
                 pub fn constant_time_eq(&self, other: &Self) -> bool {
-                    use subtle::ConstantTimeEq;
-                    self.0.ct_eq(&other.0).into()
+                    self.0.ct_eq(&other.0)
                 }
             }
 
-            impl lib_crypto::random::Random for $name {
-                fn rand() -> Self {
-                    use lib_crypto::random::Rng;
-                    let mut bytes = [0u8; $size];
-                    lib_crypto::random::rng().fill_bytes(&mut bytes);
-                    $name(bytes)
+            impl lib_crypto::random::TryRandom for $name {
+                fn try_rand() -> lib_crypto::Result<Self> {
+                    Secret::<$size>::try_rand().map($name)
                 }
             }
         }
@@ -209,12 +209,12 @@ impl CodeChallengeMethod {
     }
 
     /// Returns (code_verifier, code_challenge)
-    pub fn generate(&self) -> (CodeVerifier, CodeChallenge) {
+    pub fn generate(&self) -> Result<(CodeVerifier, CodeChallenge)> {
         match self {
             CodeChallengeMethod::S256 => {
-                let verifier = CodeVerifier::rand();
+                let verifier = CodeVerifier::try_rand()?;
                 let challenge = CodeChallenge::from_verifier(&verifier);
-                (verifier, challenge)
+                Ok((verifier, challenge))
             }
         }
     }
@@ -231,13 +231,13 @@ impl CodeChallengeMethod {
 
 impl From<Sha256Hash> for CodeChallenge {
     fn from(hash: Sha256Hash) -> Self {
-        CodeChallenge(hash.as_bytes_array())
+        CodeChallenge(Secret::from_bytes(hash.as_bytes_array()))
     }
 }
 
 impl From<CodeChallenge> for Sha256Hash {
     fn from(challenge: CodeChallenge) -> Self {
-        Sha256Hash::from_bytes(&challenge.0)
+        Sha256Hash::from_bytes(challenge.0.as_bytes())
     }
 }
 
@@ -426,11 +426,11 @@ impl CodeVerifier {
 
 impl CodeChallenge {
     pub fn to_sha256(&self) -> Sha256Hash {
-        Sha256Hash::from_bytes(&self.0)
+        Sha256Hash::from_bytes(&self.0.as_bytes())
     }
 
     pub fn from_sha256(hash: Sha256Hash) -> Self {
-        CodeChallenge(hash.as_bytes_array())
+        CodeChallenge(Secret::from_bytes(hash.as_bytes_array()))
     }
 
     pub fn from_verifier(verifier: &CodeVerifier) -> Self {
@@ -440,7 +440,7 @@ impl CodeChallenge {
 
     pub fn verify(&self, verifier: &CodeVerifier) -> bool {
         let expected = Sha256Hash::from_secret(&verifier.0);
-        expected.ct_eq_bytes(&self.0)
+        expected.ct_eq_bytes(self.0.as_bytes())
     }
 }
 
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn test_state_serialization_json() {
-        let original = State::rand();
+        let original = State::try_rand().unwrap();
 
         // JSON как base64
         let json = serde_json::to_string(&original).unwrap();
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn test_state_serialization_messagepack() {
-        let original = State::rand();
+        let original = State::try_rand().unwrap();
 
         let bytes = to_vec(&original).unwrap();
         println!("State MessagePack bytes: {:02x?}", bytes);
@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn test_code_serialization_json() {
-        let original = Code::rand();
+        let original = Code::try_rand().unwrap();
 
         // Code как base64
         let json = serde_json::to_string(&original).unwrap();
@@ -497,7 +497,7 @@ mod tests {
 
     #[test]
     fn test_nonce_serialization_json() {
-        let original = Nonce::rand();
+        let original = Nonce::try_rand().unwrap();
 
         // Nonce как base64
         let json = serde_json::to_string(&original).unwrap();
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn test_verifier_serialization_json() {
-        let original = CodeVerifier::rand();
+        let original = CodeVerifier::try_rand().unwrap();
 
         let json = serde_json::to_string(&original).unwrap();
         println!("CodeVerifier JSON: {}", json);
@@ -527,12 +527,12 @@ mod tests {
 
     #[test]
     fn test_serde_roundtrip_all_types() {
-        let state = State::rand();
-        let code = Code::rand();
-        let nonce = Nonce::rand();
-        let verifier = CodeVerifier::rand();
-        let challenge = CodeChallenge::rand();
-        let secret = ClientSecret::rand();
+        let state = State::try_rand().unwrap();
+        let code = Code::try_rand().unwrap();
+        let nonce = Nonce::try_rand().unwrap();
+        let verifier = CodeVerifier::try_rand().unwrap();
+        let challenge = CodeChallenge::try_rand().unwrap();
+        let secret = ClientSecret::try_rand().unwrap();
 
         // JSON roundtrip
         let state_json = serde_json::to_string(&state).unwrap();

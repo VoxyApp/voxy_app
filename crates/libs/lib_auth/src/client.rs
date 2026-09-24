@@ -4,7 +4,7 @@ use crate::utils::UriBuilder;
 use crate::{ClientSecret, CodeChallengeMethod, CodeVerifier, Prompt, ResponseType, State};
 use crate::{Error, Result};
 use grapple_utils::b64u;
-use lib_crypto::random::Random;
+use lib_crypto::random::{Random, TryRandom};
 use lib_protocol::Lang;
 use reqwest::Client as HttpClient;
 use serde_json::Value;
@@ -45,8 +45,8 @@ impl AuthClient {
     }
 
     pub fn authorize_url(&self, perms_hex: Option<&str>, prompt: Prompt) -> Result<AuthorizeUrl> {
-        let state = State::rand();
-        let verifier = CodeVerifier::rand();
+        let state = State::try_rand()?;
+        let verifier = CodeVerifier::try_rand()?;
         let challenge = verifier.to_challenge();
 
         let client_id = self.client_id.to_string();
@@ -80,7 +80,7 @@ impl AuthClient {
     ) -> Result<TokenResponse> {
         let client_id = self.client_id.to_string();
         let verifier = verifier.to_base64();
-        let client_secret = self.client_secret.map(|v| v.to_base64());
+        let client_secret = self.client_secret.clone().map(|v| v.to_base64());
 
         let mut params = HashMap::new();
         params.insert("grant_type", "authorization_code");
@@ -113,7 +113,7 @@ impl AuthClient {
 
     pub async fn refresh_token(&self, refresh_token: &str) -> Result<TokenResponse> {
         let client_id = self.client_id.to_string();
-        let client_secret = self.client_secret.map(|v| v.to_base64());
+        let client_secret = self.client_secret.clone().map(|v| v.to_base64());
 
         let mut params = HashMap::new();
         params.insert("grant_type", "refresh_token");

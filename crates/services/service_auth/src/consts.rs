@@ -29,3 +29,11 @@ pub mod key_id {
     pub const CSRF: KeyId = KeyId(CSRF_TOKEN_KEY_ID);
     pub const TMP: KeyId = KeyId(TMP_TOKEN_KEY_ID);
 }
+
+pub mod session {
+    /// Продление сессии при refresh, если до истечения осталось меньше этого.
+    pub const REFRESH_THRESHOLD_SEC: i64 = 7 * 24 * 3600;
+
+    /// Абсолютный потолок жизни сессии, считается от `created_at`.
+    pub const MAX_SESSION_LIFETIME_SEC: i64 = 365 * 24 * 3600;
+}

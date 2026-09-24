@@ -25,6 +25,9 @@ pub enum Error {
     Token(lib_token::Error),
 
     #[from]
+    Crypto(lib_crypto::Error),
+
+    #[from]
     Pwd(grapple_pwd::Error),
 
     #[from]

@@ -52,6 +52,9 @@ pub enum Error {
     #[error("invalid blake3 hash length")]
     InvalidBlake3HashLength,
 
+    #[error("invalid secret length: expected {expected}, got {got}")]
+    InvalidSecretLength { expected: usize, got: usize },
+
     #[error("error with system rng: {0}")]
     SysRng(#[from] rand::rngs::SysError),
 }

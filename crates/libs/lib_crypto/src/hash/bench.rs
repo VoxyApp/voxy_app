@@ -1,6 +1,9 @@
 #[cfg(test)]
 mod benchmarks {
-    use crate::hash::{Blake3Hash, Sha256Hash};
+    use crate::{
+        hash::{Blake3Hash, Sha256Hash},
+        secret::Secret32,
+    };
 
     use super::*;
     use std::time::{Duration, Instant};
@@ -65,7 +68,7 @@ mod benchmarks {
     fn bench_small_data() {
         println!("\n🔬 ТЕСТ 1: МАЛЕНЬКИЕ ДАННЫЕ (32 байта - refresh secret)");
 
-        let secret = [42u8; 32];
+        let secret = Secret32::from_bytes([42u8; 32]);
         let iterations = 1_000_000;
 
         // SHA256
@@ -186,8 +189,8 @@ mod benchmarks {
     fn bench_verify() {
         println!("\n🔬 ТЕСТ 4: VERIFY (сравнение двух хэшей)");
 
-        let secret = [42u8; 32];
-        let wrong = [43u8; 32];
+        let secret = Secret32::from_bytes([42u8; 32]);
+        let wrong = Secret32::from_bytes([43u8; 32]);
 
         let sha_hash = Sha256Hash::from_secret(&secret);
         let blake_hash = Blake3Hash::from_secret(&secret);
@@ -231,7 +234,7 @@ mod benchmarks {
     fn bench_ct_eq() {
         println!("\n🔬 ТЕСТ 5: CONSTANT-TIME COMPARISON");
 
-        let secret = [42u8; 32];
+        let secret = Secret32::from_bytes([42u8; 32]);
         let sha_hash = Sha256Hash::from_secret(&secret);
         let blake_hash = Blake3Hash::from_secret(&secret);
         let iterations = 10_000_000;
@@ -277,7 +280,7 @@ mod benchmarks {
 
         // Тест 1: from_secret (32 байта)
         {
-            let secret = [42u8; 32];
+            let secret = Secret32::from_bytes([42u8; 32]);
             let iterations = 1_000_000;
 
             let start = Instant::now();
@@ -304,8 +307,8 @@ mod benchmarks {
 
         // Тест 2: verify (32 байта)
         {
-            let secret = [42u8; 32];
-            let wrong = [43u8; 32];
+            let secret = Secret32::from_bytes([42u8; 32]);
+            let wrong = Secret32::from_bytes([43u8; 32]);
             let sha_hash = Sha256Hash::from_secret(&secret);
             let blake_hash = Blake3Hash::from_secret(&secret);
             let iterations = 1_000_000;
@@ -336,7 +339,7 @@ mod benchmarks {
 
         // Тест 3: as_bytes() (zero-copy)
         {
-            let secret = [42u8; 32];
+            let secret = Secret32::from_bytes([42u8; 32]);
             let sha_hash = Sha256Hash::from_secret(&secret);
             let blake_hash = Blake3Hash::from_secret(&secret);
             let iterations = 10_000_000;

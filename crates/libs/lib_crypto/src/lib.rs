@@ -33,6 +33,7 @@
 pub mod asym;
 pub mod hash;
 pub mod random;
+pub mod secret;
 pub mod sym;
 
 mod detect;
