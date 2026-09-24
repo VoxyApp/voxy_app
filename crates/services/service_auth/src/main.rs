@@ -1,11 +1,13 @@
 use grapple_pwd::Hasher;
 use grapple_utils::envs;
+use lib_crypto::StateCrypto;
 use lib_protocol::identifiers::{IdUuid, KeyId, TenantId, UserId};
 use lib_protocol::{Flags, Region, TrustLevel, uuid};
 use lib_sqlx::macros::Repo;
 use lib_token::keystore::{KeyFile, KeyStore, KeyStoreConfig};
 use service_auth::db::models::{role::DbRole, tenant::DbTenant, user::DbUser};
 use service_auth::state::{AppState, Hashers};
+use service_auth::web::init;
 use service_auth::{Error, Result, db, demo, web};
 use service_auth::{ServiceConfig, service_config};
 use sqlx::PgPool;
@@ -25,27 +27,31 @@ async fn main() -> Result<()> {
     let config = service_config();
     tracing::info!("configuration loaded: {:#?}", config);
 
+    // ---- DB ----
     let pool = db::build_pool(&config).await?;
-
-    // ⚠️  Optional dev reset. Drops everything if RESET_DB is set.
     db::reset::reset_if_requested(&pool).await?;
-
     db::run_migrations(&pool).await?;
 
-    // return demo::run(&pool).await;
+    // ---- Redis ----
+    let redis = Arc::new(grapple_db::redis::Client::default().await?);
+    tracing::info!("✅ Redis ready");
 
-    if std::env::var("RUN_DB_BENCH").is_ok() {
-        // db::bench::run(&pool).await?;
-        return Ok(());
-    }
-
-    let ks = Arc::new(init_keystore().await?);
+    // ---- KeyStore ----
+    let ks = Arc::new(init::init_keystore().await?);
     tracing::info!("🔑 KeyStore ready");
 
-    let hashers = Hashers::from_config()?;
-    hashers.log();
+    // ---- Caches ----
+    let tenants = init::init_tenants(&pool).await?;
+    let allowed_clients = init::init_clients(&pool, &redis).await?;
 
-    let state = AppState::new(pool, hashers);
+    // ---- Crypto ----
+    let crypto = StateCrypto::random();
+    tracing::info!(engine = crypto.engine_name(), "🔒 StateCrypto ready");
+
+    // ---- AppState ----
+    let state = AppState::new(pool, redis, ks, crypto, tenants, allowed_clients)?;
+
+    // ---- Server ----
     let app = web::build_router(state);
 
     let listener = TcpListener::bind(&config.BIND_ADDRESS).await?;
