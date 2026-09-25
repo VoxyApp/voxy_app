@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use grapple_db::redis::Client as RedisClient;
 use lib_auth::{
-    ClientSecret, CodeVerifier, TokenType,
+    ClientSecret, CodeVerifier, RedirectUri, TokenType,
     errors::{MatchingError, TokenError},
     token::TokenResponse,
 };
@@ -24,11 +24,24 @@ use lib_protocol::{
     identifiers::{ClientId, IdUuid, SessionId, TenantId},
 };
 use lib_token::Attributes;
+use tower_cookies::Cookies;
 
-use crate::config::service_config;
-use crate::error::{Error, Result};
-use crate::oauth2::{PackedTokenState, SessionSecret, take_token_secret};
-use crate::services::{ClientService, SessionService, TokenService, UserService, ValidatedUser};
+use crate::{
+    config::service_config,
+    oauth2::{PackedAuthorizeState, TokenSecret, store_token_secret},
+};
+use crate::{
+    ctx::Ctx,
+    oauth2::{AuthorizeFirstParams, PackedTokenState, SessionSecret, take_token_secret},
+};
+use crate::{
+    error::{Error, Result},
+    web::cookie,
+};
+use crate::{
+    oauth2::StateSecret,
+    services::{ClientService, SessionService, TokenService, UserService, ValidatedUser},
+};
 
 // =============================================================
 // Service
@@ -329,6 +342,229 @@ impl OAuth2Service {
 
     pub fn crypto(&self) -> &StateCrypto {
         &self.crypto
+    }
+}
+
+// =============================================================
+// handle_authorize_first
+// =============================================================
+
+/// Результат первого вызова `/authorize`.
+pub enum AuthorizeOutcome {
+    RedirectToLogin { packed: String },
+    RedirectToContinue { packed: String },
+}
+
+impl OAuth2Service {
+    /// `/authorize` — первый вызов.
+    ///
+    /// 1. Проверяет клиента.
+    /// 2. Создаёт `PackedAuthorizeState` + `auth_secret` cookie.
+    /// 3. Решает: нужен ли `/login`, или можно сразу в `/authorize/continue`.
+    pub async fn handle_authorize_first(
+        &self,
+        params: AuthorizeFirstParams,
+        tenant_id: TenantId,
+        ctx: Option<Ctx>,
+        cookies: &Cookies,
+    ) -> Result<AuthorizeOutcome> {
+        // 1. Валидируем клиента (tenant + redirect_uri)
+        let redirect_uri_str = params.redirect_uri.as_str()?;
+        let client = self
+            .clients
+            .validate_for_authorize(params.client_id, tenant_id, redirect_uri_str)
+            .await?;
+
+        // 2. Генерируем StateSecret + PackedAuthorizeState
+        let secret = StateSecret::try_rand()?;
+
+        let attrs = Attributes {
+            tenant_id,
+            region: Region::Unknown,
+            trust_level: TrustLevel::User,
+            flags: Flags(0),
+            _reserved: 0,
+        };
+
+        let mut auth_state = PackedAuthorizeState::new(params, &secret)?;
+
+        // 3. Решаем по prompt
+        let prompt = auth_state.prompt;
+
+        match prompt {
+            // prompt=none: запрещено показывать UI
+            lib_auth::Prompt::None => {
+                let Some(ctx) = ctx else {
+                    return Err(Error::Auth(lib_auth::errors::MissingError::Cookie.into()));
+                };
+                let Some(user_id) = ctx.user_id() else {
+                    return Err(Error::Auth(lib_auth::errors::MissingError::UserId.into()));
+                };
+
+                let user = self
+                    .users
+                    .validate_by_id(user_id, tenant_id, auth_state.perms)
+                    .await?;
+
+                auth_state = auth_state.with_user(user.id, user.perms, user.attributes, &secret)?;
+            }
+
+            // prompt=login: принудительный логин
+            lib_auth::Prompt::Login => {
+                cookie::set_auth_secret(cookies, &secret);
+                let packed = auth_state.pack(&self.crypto)?;
+                return Ok(AuthorizeOutcome::RedirectToLogin { packed });
+            }
+
+            // prompt=submit или не задан: если есть сессия — используем
+            lib_auth::Prompt::Submit => {
+                if let Some(ctx) = ctx {
+                    if let Some(user_id) = ctx.user_id() {
+                        let user = self
+                            .users
+                            .validate_by_id(user_id, tenant_id, auth_state.perms)
+                            .await?;
+
+                        auth_state =
+                            auth_state.with_user(user.id, user.perms, user.attributes, &secret)?;
+                    }
+                }
+            }
+        }
+
+        // 4. Устанавливаем cookie + packed
+        cookie::set_auth_secret(cookies, &secret);
+        let packed = auth_state.pack(&self.crypto)?;
+
+        // 5. Если user_id нет — на /login
+        if auth_state.user_id().is_none() {
+            return Ok(AuthorizeOutcome::RedirectToLogin { packed });
+        }
+
+        // 6. Если require_consent и не confirmed — на /authorize/continue
+        //    (решение о consent принимает /authorize/continue)
+        Ok(AuthorizeOutcome::RedirectToContinue { packed })
+    }
+}
+
+// =============================================================
+// handle_continue
+// =============================================================
+
+pub enum ContinueOutcome {
+    RedirectToLogin {
+        packed: String,
+    },
+    RedirectToConfirm {
+        packed: String,
+    },
+    RedirectToClient {
+        redirect_uri: lib_auth::RedirectUri,
+        code: String,
+        state: String,
+    },
+}
+
+impl OAuth2Service {
+    /// `/authorize/continue` — финализатор flow.
+    ///
+    /// Сюда возвращаются все промежуточные шаги (login, confirm, totp).
+    /// Проверяет состояние и решает: нужен ли ещё шаг, или пора выдавать код.
+    pub async fn handle_continue(
+        &self,
+        packed: &str,
+        cookies: &Cookies,
+    ) -> Result<ContinueOutcome> {
+        // 1. Unpack + verify secret
+        let auth_state = PackedAuthorizeState::unpack(packed, &self.crypto)?;
+        let secret = cookie::get_auth_secret(cookies)?;
+        auth_state.check(&secret)?;
+
+        // 2. user_id обязателен
+        let Some(user_id) = auth_state.user_id() else {
+            // Нет user_id — вернуть на login
+            return Ok(ContinueOutcome::RedirectToLogin {
+                packed: packed.to_string(),
+            });
+        };
+
+        auth_state.check_with_user(&secret, user_id)?;
+
+        // 3. Проверяем клиента (повторно, для безопасности)
+        let client = self
+            .clients
+            .validate_for_authorize(
+                auth_state.client_id(),
+                auth_state.tenant_id(),
+                auth_state.redirect_uri_str()?,
+            )
+            .await?;
+
+        // 4. require_consent
+        if client.require_consent && !auth_state.is_confirmed() {
+            return Ok(ContinueOutcome::RedirectToConfirm {
+                packed: packed.to_string(),
+            });
+        }
+
+        // 5. Всё ок — выдаём код
+        let issued = self.issue_code(auth_state).await?;
+
+        Ok(ContinueOutcome::RedirectToClient {
+            redirect_uri: issued.redirect_uri,
+            code: issued.code,
+            state: issued.state,
+        })
+    }
+}
+
+// =============================================================
+// issue_code
+// =============================================================
+
+pub struct IssuedCode {
+    pub redirect_uri: lib_auth::RedirectUri,
+    pub code: String,
+    pub state: String,
+}
+
+impl OAuth2Service {
+    /// Создаёт authorization code.
+    ///
+    /// 1. Генерирует `TokenSecret` (одноразовый, хранится в Redis).
+    /// 2. Создаёт `PackedTokenState` с `code_challenge` для PKCE.
+    /// 3. Упаковывает в `code`.
+    ///
+    /// `redirect_uri` возвращается как `RedirectUri` (Bytes),
+    /// чтобы избежать лишней аллокации при склейке URL.
+    pub async fn issue_code(&self, auth_state: PackedAuthorizeState) -> Result<IssuedCode> {
+        let user_id = auth_state
+            .user_id()
+            .ok_or_else(|| Error::Auth(lib_auth::errors::MissingError::UserId.into()))?;
+
+        // 1. Одноразовый TokenSecret
+        let token_secret = TokenSecret::try_rand()?;
+
+        // 2. PackedTokenState
+        let token_state = PackedTokenState::new(
+            auth_state.client_id,
+            user_id,
+            auth_state.redirect_uri.clone(), // Bytes::clone — refcount
+            auth_state.granted_perms,
+            auth_state.code_challenge.clone(),
+            auth_state.attributes,
+            &token_secret,
+        )?;
+
+        // 3. Pack + store
+        let code = token_state.pack(&self.crypto)?;
+        store_token_secret(&self.redis, &token_state.nonce, &token_secret).await?;
+
+        Ok(IssuedCode {
+            redirect_uri: auth_state.redirect_uri,
+            code,
+            state: auth_state.original_state.to_base64(),
+        })
     }
 }
 

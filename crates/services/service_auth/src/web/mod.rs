@@ -6,10 +6,10 @@ use serde_json::json;
 
 pub mod allowed_clients;
 pub mod cookie;
-pub mod handlers;
 pub mod init;
 pub mod log;
 pub mod middleware;
+pub mod oauth2;
 pub mod passwords;
 pub mod router;
 pub mod routes_static;

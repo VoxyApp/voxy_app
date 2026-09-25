@@ -10,7 +10,7 @@ POSTGRES_DATABASE_URL = "postgres://app_user:dev_only_pwd@127.0.0.1:5434/app_db"
 DATABASE_URL = "postgres://app_user:dev_only_pwd@127.0.0.1:5434/app_db"
 
 # ==================== FILE SYSTEM PATHS ====================
-WEB_FOLDER = "web-folder/"
+WEB_FOLDER = "./crates/services/service_auth/web-folder/"
 PWD_COMMON_FILENAME = "./common_passwords.txt"
 KEYS_FOLDER = "./keys"
 

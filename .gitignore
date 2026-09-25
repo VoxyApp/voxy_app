@@ -20,6 +20,7 @@ crates/libs/vibraudio
 crates/old/
 audio/
 keys/
+rustc-ice-*
 
 # -- Safety net
 dist/

@@ -281,9 +281,9 @@ impl ResponseType {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 pub enum Prompt {
-    #[default]
     #[serde(rename = "none")]
     None,
+    #[default]
     #[serde(rename = "submit")]
     Submit,
     #[serde(rename = "login")]

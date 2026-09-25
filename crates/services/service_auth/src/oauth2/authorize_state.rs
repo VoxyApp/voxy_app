@@ -77,31 +77,42 @@ impl PackedAuthorizeState {
         })
     }
 
-    /// Привязать пользователя. `granted_perms` — пересечение запрошенных
-    /// клиентом perms и perms пользователя.
+    /// Обновляет `user_id`, `attributes`, `granted_perms`.
+    /// Ротирует `cookie_hash`, `rnd_nonce`, `exp` через `rotate_secret`.
     pub fn with_user(
         mut self,
         user_id: UserId,
         user_perms: PermMask,
-        attributes: Attributes,
-    ) -> Self {
+        attrs: Attributes,
+        new_secret: &StateSecret,
+    ) -> Result<Self> {
         self.user_id = Some(user_id);
-        self.attributes = attributes;
+        self.attributes = attrs;
 
         self.granted_perms = match self.perms {
             Some(requested) => requested & user_perms,
             None => user_perms,
         };
 
-        self
+        self.rotate_secret(new_secret)?;
+
+        Ok(self)
     }
 
-    /// Отметить согласие пользователя. Урезает `granted_perms` до
-    /// выбранного пользователем подмножества.
-    pub fn with_consent(mut self, approved: PermMask) -> Self {
+    /// Отмечает согласие пользователя.
+    pub fn with_consent(mut self, approved: PermMask, new_secret: &StateSecret) -> Result<Self> {
         self.granted_perms = self.granted_perms & approved;
         self.is_confirmed = true;
-        self
+        self.rotate_secret(new_secret)?;
+        Ok(self)
+    }
+
+    /// Ротация секрета: обновляет cookie_hash, rnd_nonce, exp.
+    fn rotate_secret(&mut self, secret: &StateSecret) -> Result<()> {
+        self.cookie_hash = secret.hash();
+        self.rnd_nonce = Nonce::try_rand()?;
+        self.exp = chrono::Utc::now().timestamp() + crate::consts::oauth2::AUTHORIZE_STATE_TTL_SEC;
+        Ok(())
     }
 
     /// Проверить state без пользователя: срок + cookie.

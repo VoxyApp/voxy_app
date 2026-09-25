@@ -9,21 +9,21 @@ use tower_http::cors::CorsLayer;
 use crate::service_config;
 use crate::state::AppState;
 use crate::web::middleware::{mw_ctx_resolver, mw_req_stamp_resolver, mw_response_map, mw_tenant};
-use crate::web::routes_static;
+use crate::web::{oauth2, routes_static};
 
 pub fn build_router(state: AppState) -> Router {
     let tenants = state.tenants.clone();
     let cfg = service_config();
+    let cors = CorsLayer::permissive();
 
     let service_routes = Router::new()
         .route("/me", get(me))
         .route("/health", get(health))
         .with_state(state.clone());
 
-    let cors = CorsLayer::permissive();
-
     Router::new()
         .merge(service_routes)
+        .merge(oauth2::routes(state.clone()))
         .layer(middleware::map_response(mw_response_map))
         .layer(middleware::from_fn_with_state(state, mw_ctx_resolver))
         .layer(middleware::from_fn_with_state(tenants, mw_tenant))
