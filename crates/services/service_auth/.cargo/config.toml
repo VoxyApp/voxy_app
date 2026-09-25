@@ -1,0 +1,43 @@
+# Cargo config file.
+# See: https://doc.rust-lang.org/cargo/reference/config.html
+
+[env]
+# ==================== LOGGING CONFIGURATION ====================
+RUST_LOG = "service_auth=debug,lib_token=debug,lib_protocol=debug,lib_auth=debug,sqlx=warn"
+
+# ==================== DB CONFIGURATION ====================
+POSTGRES_DATABASE_URL = "postgres://app_user:dev_only_pwd@127.0.0.1:5434/app_db"
+DATABASE_URL = "postgres://app_user:dev_only_pwd@127.0.0.1:5434/app_db"
+
+# ==================== FILE SYSTEM PATHS ====================
+WEB_FOLDER = "web-folder/"
+PWD_COMMON_FILENAME = "./../../../common_passwords.txt"
+KEYS_FOLDER = "./../../../keys"
+
+# ==================== PASSWORD & SECRET SECURITY ====================
+PWD_HASH_SCHEME = "argon2id"
+CLIENT_SECRET_HASH_SCHEME = "hmac-sha256"
+
+# ==================== CRYPTOGRAPHIC KEYS ====================
+HASHER_KEYS = "pwd:ZyNaprlTBPu1Fe07KyNEgGawsgtjswOPCp8ERskS9aUBe_RmSwL3y-eUrx6m8eT8wkCRAnCcdz0N7ZeaIsJqfw,client_secret:9lIFEFCMv51wxkAs2i43ay6SUvLHlEF9dAHYjAmXO37SNEFrSe7ma8RV5XV0QFmVc1ohAeNSPWW-cz6A9vpLuw"
+INIT_PRIVATE_KEYS = "true"
+KEY_IDS = "id:id_token,refresh:refresh_token,access:access_token,tmp:tmp_token"
+
+# ==================== SESSION ====================
+SESSION_EXP_DURATION_SEC = "1296000"
+
+# ==================== OAUTH2 IDENTITY ====================
+ISSUER_URL = "http://localhost:8001"
+ISSUER_UUID = "00000000-0000-0000-0000-000000000001"
+
+# ==================== TOKEN LIFETIME ====================
+ACCESS_TOKEN_DURATION_SEC = "600"
+ID_TOKEN_DURATION_SEC = "600"
+REFRESH_TOKEN_DURATION_SEC = "1296000"
+CODE_DURATION_SEC = "60"
+
+# ==================== SERVER ====================
+BIND_ADDRESS = "127.0.0.1:8001"
+DB_MAX_CONNECTIONS = "20"
+DB_MIN_CONNECTIONS = "5"
+DB_ACQUIRE_TIMEOUT_SEC = "3"

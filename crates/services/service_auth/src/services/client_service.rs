@@ -134,7 +134,7 @@ mod tests {
     };
     use rand::RngExt;
 
-    use crate::{oauth2::SessionSecret, services::TokenService};
+    use crate::{oauth2::SessionSecret, service_config, services::TokenService};
 
     fn attrs() -> Attributes {
         Attributes {
@@ -152,39 +152,32 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
 
         let mut keys = Vec::new();
-        for (id, name) in [
-            (crate::consts::key_id::ACCESS, "access_token"),
-            (crate::consts::key_id::REFRESH, "refresh_token"),
-            (crate::consts::key_id::ID, "id_token"),
-            (crate::consts::key_id::CSRF, "csrf_token"),
-            (crate::consts::key_id::TMP, "tmp_token"),
+        for id in [
+            crate::consts::key_id::ACCESS,
+            crate::consts::key_id::REFRESH,
+            crate::consts::key_id::ID,
+            crate::consts::key_id::CSRF,
+            crate::consts::key_id::TMP,
         ] {
             let mut seed = [0u8; 32];
             lib_crypto::random::rng().fill(&mut seed);
             let signing_key = SigningKey::from_bytes(&seed);
             let pub_key = signing_key.verifying_key();
 
-            let priv_path = tmp.path().join(format!("{name}.key"));
-            let pub_path = tmp.path().join(format!("{name}.pub"));
-
-            std::fs::write(&priv_path, signing_key.to_bytes()).unwrap();
-            std::fs::write(&pub_path, pub_key.to_bytes()).unwrap();
-
             keys.push((
                 id,
                 KeyFile::new()
-                    .with_private_raw(Box::leak(
-                        priv_path.to_string_lossy().into_owned().into_boxed_str(),
-                    ))
-                    .with_public_raw(Box::leak(
-                        pub_path.to_string_lossy().into_owned().into_boxed_str(),
-                    )),
+                    .with_public_loaded(pub_key.to_bytes())
+                    .with_private_loaded(signing_key.to_bytes()),
             ));
         }
 
-        let ks = KeyStore::from_config(KeyStoreConfig { keys })
-            .await
-            .unwrap();
+        let ks = KeyStore::from_config(KeyStoreConfig {
+            keys_dir: tmp.path().into(),
+            keys,
+        })
+        .await
+        .unwrap();
         TokenService::new(Arc::new(ks))
     }
 

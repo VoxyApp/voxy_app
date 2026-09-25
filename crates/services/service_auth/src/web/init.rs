@@ -11,42 +11,57 @@ use lib_protocol::{
 };
 use lib_sqlx::sqlx::PgPool;
 use lib_token::keystore::{KeyFile, KeyStore, KeyStoreConfig};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::consts::key_id;
 use crate::db::models::tenant::DbTenant;
 use crate::error::{Error, Result};
 use crate::web::{AllowedClients, TenantCache};
 
+pub fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new("service_auth=debug,lib_token=debug,lib_protocol=debug,sqlx=warn")
+    });
+
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_target(true))
+        .init();
+}
+
 // =============================================================
 // KeyStore
 // =============================================================
 
-pub async fn init_keystore() -> Result<KeyStore> {
+pub async fn init_keystore(keys_dir: &'static str) -> Result<KeyStore> {
     let ks_config = KeyStoreConfig {
+        keys_dir: keys_dir.into(),
         keys: vec![
             (
                 key_id::ACCESS,
                 KeyFile::new()
-                    .with_private_raw("keys/access_token.key")
-                    .with_public_raw("keys/access_token.pub"),
+                    .with_private_raw("access_token.key")
+                    .with_public_raw("access_token.pub"),
             ),
             (
                 key_id::REFRESH,
                 KeyFile::new()
-                    .with_private_raw("keys/refresh_token.key")
-                    .with_public_raw("keys/refresh_token.pub"),
+                    .with_private_raw("refresh_token.key")
+                    .with_public_raw("refresh_token.pub"),
             ),
             (
                 key_id::ID,
                 KeyFile::new()
-                    .with_private_raw("keys/id_token.key")
-                    .with_public_raw("keys/id_token.pub"),
+                    .with_private_raw("id_token.key")
+                    .with_public_raw("id_token.pub"),
             ),
             (
                 key_id::TMP,
                 KeyFile::new()
-                    .with_private_raw("keys/tmp_token.key")
-                    .with_public_raw("keys/tmp_token.pub"),
+                    .with_private_raw("tmp_token.key")
+                    .with_public_raw("tmp_token.pub"),
             ),
         ],
     };

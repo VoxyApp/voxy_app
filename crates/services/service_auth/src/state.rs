@@ -1,7 +1,15 @@
 //! Shared application state.
+//!
+//! Паттерн 1-в-1 со старого `lib_web/src/state.rs`:
+//! - трейт `AppState` — базовый интерфейс (mm / ks / tenants)
+//! - `FromRef<AppState>` для каждого под-сервиса, чтобы можно было
+//!   писать `State<UserService>`, `State<Arc<KeyStore>>`, etc.
+//!   в хендлерах и middleware.
+//! - сам `AppState` (структура) реализует трейт `AppState`.
 
 use std::sync::Arc;
 
+use axum::extract::FromRef;
 use grapple_db::redis::Client as RedisClient;
 use grapple_pwd::Hasher;
 use lib_crypto::sym::StateCrypto;
@@ -45,7 +53,20 @@ impl Hashers {
 }
 
 // =============================================================
-// AppState
+// AppState trait — базовый интерфейс, 1-в-1 как старый
+// =============================================================
+
+/// Базовый трейт состояния. Всё, что реализует — обязано уметь отдать
+/// `Arc<KeyStore>`, `TenantCache` и `PgPool` (в старом был `ModelManager`).
+pub trait AppStateTrait: Clone + Send + Sync + 'static {
+    fn key_store(&self) -> &Arc<KeyStore>;
+    fn tenants_cache(&self) -> &TenantCache;
+    fn db(&self) -> &PgPool;
+    fn redis(&self) -> &Arc<RedisClient>;
+}
+
+// =============================================================
+// AppState — конкретная структура
 // =============================================================
 
 #[derive(Clone)]
@@ -105,5 +126,94 @@ impl AppState {
             tokens,
             oauth2,
         })
+    }
+}
+
+impl AppStateTrait for AppState {
+    fn key_store(&self) -> &Arc<KeyStore> {
+        &self.ks
+    }
+
+    fn tenants_cache(&self) -> &TenantCache {
+        &self.tenants
+    }
+
+    fn db(&self) -> &PgPool {
+        &self.db
+    }
+
+    fn redis(&self) -> &Arc<RedisClient> {
+        &self.redis
+    }
+}
+
+// =============================================================
+// FromRef<AppState> для под-сервисов
+//
+// Это позволяет в хендлерах и middleware писать:
+//   State(ks): State<Arc<KeyStore>>
+//   State(tenants): State<TenantCache>
+//   State(users): State<Arc<UserService>>
+//   ...
+// с S = AppState.
+// =============================================================
+
+impl FromRef<AppState> for Arc<KeyStore> {
+    fn from_ref(state: &AppState) -> Self {
+        state.ks.clone()
+    }
+}
+
+impl FromRef<AppState> for TenantCache {
+    fn from_ref(state: &AppState) -> Self {
+        state.tenants.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<RedisClient> {
+    fn from_ref(state: &AppState) -> Self {
+        state.redis.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<StateCrypto> {
+    fn from_ref(state: &AppState) -> Self {
+        state.crypto.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<AllowedClients> {
+    fn from_ref(state: &AppState) -> Self {
+        state.allowed_clients.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<UserService> {
+    fn from_ref(state: &AppState) -> Self {
+        state.users.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<ClientService> {
+    fn from_ref(state: &AppState) -> Self {
+        state.clients.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<SessionService> {
+    fn from_ref(state: &AppState) -> Self {
+        state.sessions.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<TokenService> {
+    fn from_ref(state: &AppState) -> Self {
+        state.tokens.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<OAuth2Service> {
+    fn from_ref(state: &AppState) -> Self {
+        state.oauth2.clone()
     }
 }

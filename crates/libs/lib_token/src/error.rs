@@ -33,6 +33,9 @@ pub enum Error {
     #[error("Invalid key")]
     InvalidKey,
 
+    #[error("Key path not set")]
+    KeyPathNotSet,
+
     #[error("Invalid payload")]
     InvalidPayload,
 

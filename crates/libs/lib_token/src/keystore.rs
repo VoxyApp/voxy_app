@@ -1,13 +1,14 @@
 use crate::payload::Payload;
-use crate::{token::Token, Error, Result};
+use crate::{Error, Result, token::Token};
 use bytes::Bytes;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use lib_protocol::identifiers::KeyId;
 use lib_utils::file;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use tracing::{debug, info, instrument, warn};
 
-use crate::{payload::PayloadTrait, TokenBuilder};
+use crate::{TokenBuilder, payload::PayloadTrait};
 
 #[derive(Debug, Clone)]
 pub enum KeyFormat {
@@ -19,11 +20,15 @@ pub enum KeyFormat {
     PrivateDer,
     /// Der encoded public key (44 bytes)
     PublicDer,
+    /// 32 bytes of raw key
+    PrivateRawLoaded([u8; 32]),
+    /// 32 bytes of raw key
+    PublicRawLoaded([u8; 32]),
 }
 
 #[derive(Debug, Clone)]
 pub struct KeyKind {
-    pub path: &'static str,
+    pub path: Option<PathBuf>,
     pub format: KeyFormat,
 }
 
@@ -38,37 +43,61 @@ impl KeyFile {
         Self::default()
     }
 
-    pub fn with_private_der(mut self, path: &'static str) -> Self {
-        debug!(path, "Adding private DER key");
+    pub fn with_private_der(mut self, name: impl Into<PathBuf>) -> Self {
+        let name = name.into();
+
+        debug!("Adding private DER key {:?}", name.to_str());
         self.private_key = Some(KeyKind {
-            path,
+            path: Some(name),
             format: KeyFormat::PrivateDer,
         });
         self
     }
 
-    pub fn with_public_der(mut self, path: &'static str) -> Self {
-        debug!(path, "Adding public DER key");
+    pub fn with_public_der(mut self, name: impl Into<PathBuf>) -> Self {
+        let name = name.into();
+
+        debug!("Adding public DER key {:?}", name.to_str());
         self.public_key = Some(KeyKind {
-            path,
+            path: Some(name),
             format: KeyFormat::PublicDer,
         });
         self
     }
 
-    pub fn with_private_raw(mut self, path: &'static str) -> Self {
-        debug!(path, "Adding private RAW key");
+    pub fn with_private_loaded(mut self, bytes: [u8; 32]) -> Self {
         self.private_key = Some(KeyKind {
-            path,
+            path: None,
+            format: KeyFormat::PrivateRawLoaded(bytes),
+        });
+        self
+    }
+
+    pub fn with_public_loaded(mut self, bytes: [u8; 32]) -> Self {
+        self.public_key = Some(KeyKind {
+            path: None,
+            format: KeyFormat::PublicRawLoaded(bytes),
+        });
+        self
+    }
+
+    pub fn with_private_raw(mut self, name: impl Into<PathBuf>) -> Self {
+        let name = name.into();
+
+        debug!("Adding private RAW key {:?}", name.to_str());
+        self.private_key = Some(KeyKind {
+            path: Some(name),
             format: KeyFormat::PrivateRaw,
         });
         self
     }
 
-    pub fn with_public_raw(mut self, path: &'static str) -> Self {
-        debug!(path, "Adding public RAW key");
+    pub fn with_public_raw(mut self, name: impl Into<PathBuf>) -> Self {
+        let name = name.into();
+
+        debug!("Adding public RAW key {:?}", name.to_str());
         self.public_key = Some(KeyKind {
-            path,
+            path: Some(name),
             format: KeyFormat::PublicRaw,
         });
         self
@@ -78,6 +107,7 @@ impl KeyFile {
 #[derive(Debug, Clone)]
 pub struct KeyStoreConfig {
     pub keys: Vec<(KeyId, KeyFile)>,
+    pub keys_dir: PathBuf,
 }
 
 #[derive(Debug)]
@@ -106,7 +136,7 @@ impl KeyStore {
 
             let private_raw = if let Some(private) = key_file.private_key {
                 debug!(?key_id, format = ?private.format, "Loading private key");
-                Some(load_key_exact(&private).await?)
+                Some(load_key_exact(&config.keys_dir, &private).await?)
             } else {
                 debug!(?key_id, "No private key provided");
                 None
@@ -115,7 +145,7 @@ impl KeyStore {
             let public_raw = match &key_file.public_key {
                 Some(public) => {
                     debug!(?key_id, format = ?public.format, "Loading public key");
-                    Some(load_key_exact(public).await?)
+                    Some(load_key_exact(&config.keys_dir, public).await?)
                 }
                 None => {
                     warn!(?key_id, "No public key provided, skipping");
@@ -218,25 +248,41 @@ impl KeyStore {
     }
 }
 
+fn path_from_kind(dir: &PathBuf, kind: &KeyKind) -> Result<PathBuf> {
+    let Some(path) = &kind.path else {
+        return Err(Error::KeyPathNotSet);
+    };
+
+    Ok(dir.join(path))
+}
+
 /// Загружает ключ с точным размером согласно формату
 #[instrument(skip(kind))]
-async fn load_key_exact(kind: &KeyKind) -> Result<[u8; 32]> {
-    debug!(path = kind.path, format = ?kind.format, "Loading key file");
-
+async fn load_key_exact(dir: &PathBuf, kind: &KeyKind) -> Result<[u8; 32]> {
     match kind.format {
+        KeyFormat::PrivateRawLoaded(bytes) | KeyFormat::PublicRawLoaded(bytes) => {
+            debug!("Setting RAW loaded key (32 bytes)");
+            Ok(bytes)
+        }
         KeyFormat::PublicRaw | KeyFormat::PrivateRaw => {
+            let path = path_from_kind(dir, kind)?;
+
             debug!("Reading RAW key (32 bytes)");
-            let bytes: [u8; 32] = file::read_bytes_exact(kind.path).await?;
+            let bytes: [u8; 32] = file::read_bytes_exact(path).await?;
             Ok(bytes)
         }
         KeyFormat::PrivateDer => {
+            let path = path_from_kind(dir, kind)?;
+
             debug!("Reading private DER key (48 bytes)");
-            let der: [u8; 48] = file::read_bytes_exact(kind.path).await?;
+            let der: [u8; 48] = file::read_bytes_exact(path).await?;
             KeyStore::extract_private_key(&der)
         }
         KeyFormat::PublicDer => {
+            let path = path_from_kind(dir, kind)?;
+
             debug!("Reading public DER key (44 bytes)");
-            let der: [u8; 44] = file::read_bytes_exact(kind.path).await?;
+            let der: [u8; 44] = file::read_bytes_exact(path).await?;
             KeyStore::extract_public_key(&der)
         }
     }

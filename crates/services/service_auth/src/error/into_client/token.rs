@@ -22,6 +22,7 @@ impl IntoClientError for Error {
             Error::KeysInitializationFailed
             | Error::SigningKeyRequired
             | Error::KeyNotFound
+            | Error::KeyPathNotSet
             | Error::SerializePayload
             | Error::InvalidSignatureLength
             | Error::InvalidDerPublicKeyLength

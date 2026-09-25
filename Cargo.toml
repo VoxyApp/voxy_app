@@ -117,6 +117,7 @@ hmac = "0.12.1"
 axum = "0.8"
 axum-core = "0.5"
 axum-valid = "0.24"
+askama = "0.16.1"
 tower-cookies = "0.11"
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-br"] }
 validator = { version = "0.20", features = ["derive"] }

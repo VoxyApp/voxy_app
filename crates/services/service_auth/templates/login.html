@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Login</title>
+    <link rel="stylesheet" href="/checkbox.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="icon" href="/favicon.ico" type="image/x-icon" />
+    <script src="/htmx.min.js" defer></script>
+</head>
+<body>
+    <h1>Login</h1>
+
+    <form
+        id="loginForm"
+        hx-post="/login"
+        hx-target="#error-message"
+        hx-swap="innerHTML"
+        hx-disabled-elt="button[type=submit]"
+    >
+        <input type="hidden" name="packed" value="{{ packed }}" />
+
+        <label for="username">Username:</label>
+        <input
+            type="text"
+            id="username"
+            name="username"
+            required
+            autocomplete="username"
+            {% if let Some(username) = username %}value="{{ username }}"{% endif %}
+        />
+
+        <label for="password">Password:</label>
+        <input
+            type="password"
+            id="password"
+            name="password"
+            required
+            autocomplete="current-password"
+        />
+
+        <div class="button-container">
+            <button type="submit">Login</button>
+        </div>
+
+        <div id="error-message" style="color: red"></div>
+    </form>
+</body>
+</html>

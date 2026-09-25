@@ -1,13 +1,16 @@
 use lib_protocol::{
-    identifiers::{ClientId, IdUuid, KeyId, SessionId, TokenId, UserId},
     PermMask,
+    identifiers::{ClientId, IdUuid, KeyId, SessionId, TokenId, UserId},
 };
 use lib_token::{
+    Attributes, Token,
     keystore::{KeyFile, KeyStore, KeyStoreConfig},
     payload::AccessPayload,
-    Attributes, Token,
 };
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
 pub type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -24,11 +27,12 @@ async fn main() -> Result<()> {
     let key_id = KeyId(1);
 
     let ks_config = KeyStoreConfig {
+        keys_dir: PathBuf::from("./keys"),
         keys: vec![(
             key_id,
             KeyFile::new()
-                .with_private_raw("keys/access_token.key")
-                .with_public_raw("keys/access_token.pub"),
+                .with_private_raw("access_token.key")
+                .with_public_raw("access_token.pub"),
         )],
     };
 

@@ -327,9 +327,8 @@ impl OAuth2Service {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn crypto_for_tests(&self) -> Arc<StateCrypto> {
-        self.crypto.clone()
+    pub fn crypto(&self) -> &StateCrypto {
+        &self.crypto
     }
 }
 
@@ -357,14 +356,17 @@ mod tests {
         keystore::{KeyFile, KeyStore, KeyStoreConfig},
     };
 
-    use crate::db::models::{
-        client::DbClient, role::DbRole, tenant::DbTenant, user::DbUser, user_roles::DbUserRole,
-    };
     use crate::oauth2::{PackedTokenState, TokenSecret, store_token_secret};
     use crate::services::{
         ClientService, OAuth2Service, SessionService, TokenService, UserService,
     };
     use crate::state::Hashers;
+    use crate::{
+        db::models::{
+            client::DbClient, role::DbRole, tenant::DbTenant, user::DbUser, user_roles::DbUserRole,
+        },
+        service_config,
+    };
 
     // =============================================================
     // Helpers
@@ -498,40 +500,33 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
 
         let mut keys = Vec::new();
-        for (id, name) in [
-            (crate::consts::key_id::ACCESS, "access_token"),
-            (crate::consts::key_id::REFRESH, "refresh_token"),
-            (crate::consts::key_id::ID, "id_token"),
-            (crate::consts::key_id::CSRF, "csrf_token"),
-            (crate::consts::key_id::TMP, "tmp_token"),
+        for id in [
+            crate::consts::key_id::ACCESS,
+            crate::consts::key_id::REFRESH,
+            crate::consts::key_id::ID,
+            crate::consts::key_id::CSRF,
+            crate::consts::key_id::TMP,
         ] {
             let mut seed = [0u8; 32];
             lib_crypto::random::rng().fill(&mut seed);
             let signing_key = SigningKey::from_bytes(&seed);
             let pub_key = signing_key.verifying_key();
 
-            let priv_path = tmp.path().join(format!("{name}.key"));
-            let pub_path = tmp.path().join(format!("{name}.pub"));
-
-            std::fs::write(&priv_path, signing_key.to_bytes()).unwrap();
-            std::fs::write(&pub_path, pub_key.to_bytes()).unwrap();
-
             keys.push((
                 id,
                 KeyFile::new()
-                    .with_private_raw(Box::leak(
-                        priv_path.to_string_lossy().into_owned().into_boxed_str(),
-                    ))
-                    .with_public_raw(Box::leak(
-                        pub_path.to_string_lossy().into_owned().into_boxed_str(),
-                    )),
+                    .with_public_loaded(pub_key.to_bytes())
+                    .with_private_loaded(signing_key.to_bytes()),
             ));
         }
 
         let ks = Arc::new(
-            KeyStore::from_config(KeyStoreConfig { keys })
-                .await
-                .unwrap(),
+            KeyStore::from_config(KeyStoreConfig {
+                keys_dir: tmp.path().into(),
+                keys,
+            })
+            .await
+            .unwrap(),
         );
 
         let hashers = Hashers::from_config().unwrap();
@@ -583,7 +578,7 @@ mod tests {
         )
         .unwrap();
 
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -628,7 +623,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -675,7 +670,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -722,7 +717,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -776,7 +771,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -826,7 +821,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -869,7 +864,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -930,7 +925,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -981,7 +976,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -1041,7 +1036,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -1094,7 +1089,7 @@ mod tests {
             &token_secret,
         )
         .unwrap();
-        let code = state.pack(&svc_crypto(&svc)).unwrap();
+        let code = state.pack(svc.crypto()).unwrap();
         store_token_secret(&redis, &state.nonce, &token_secret)
             .await
             .unwrap();
@@ -1229,20 +1224,5 @@ mod tests {
                 lib_auth::errors::TokenError::ClientSecretNotSet
             ))
         ));
-    }
-
-    // =============================================================
-    // Utility — access crypto from service
-    // =============================================================
-
-    /// Small helper: pull `Arc<StateCrypto>` out of the service for
-    /// `PackedTokenState::pack`. We can't access it directly because the
-    /// field is private; instead rebuild a fresh StateCrypto here. Since
-    /// pack/unpack use the same instance inside the service, tests must
-    /// pack with the SAME `StateCrypto` the service holds.
-    ///
-    /// → We expose a test-only accessor on `OAuth2Service` below.
-    fn svc_crypto(svc: &OAuth2Service) -> Arc<StateCrypto> {
-        svc.crypto_for_tests()
     }
 }

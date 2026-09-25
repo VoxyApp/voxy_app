@@ -22,7 +22,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    init_tracing();
+    init::init_tracing();
 
     let config = service_config();
     tracing::info!("configuration loaded: {:#?}", config);
@@ -36,8 +36,13 @@ async fn main() -> Result<()> {
     let redis = Arc::new(grapple_db::redis::Client::default().await?);
     tracing::info!("✅ Redis ready");
 
+    // ---- Common passwords ----
+    let common_passwords =
+        web::passwords::load_common_passwords(&config.PWD_COMMON_FILENAME).await?;
+    web::passwords::init_common_passwords(common_passwords);
+
     // ---- KeyStore ----
-    let ks = Arc::new(init::init_keystore().await?);
+    let ks = Arc::new(init::init_keystore(&config.KEYS_FOLDER).await?);
     tracing::info!("🔑 KeyStore ready");
 
     // ---- Caches ----
@@ -65,50 +70,6 @@ async fn main() -> Result<()> {
     tracing::info!("👋 shutdown complete");
 
     Ok(())
-}
-
-pub async fn init_keystore() -> Result<KeyStore> {
-    let ks_config = KeyStoreConfig {
-        keys: vec![
-            (
-                service_auth::consts::key_id::ACCESS,
-                KeyFile::new()
-                    .with_private_raw("keys/access_token.key")
-                    .with_public_raw("keys/access_token.pub"),
-            ),
-            (
-                service_auth::consts::key_id::REFRESH,
-                KeyFile::new()
-                    .with_private_raw("keys/refresh_token.key")
-                    .with_public_raw("keys/refresh_token.pub"),
-            ),
-            (
-                service_auth::consts::key_id::ID,
-                KeyFile::new()
-                    .with_private_raw("keys/id_token.key")
-                    .with_public_raw("keys/id_token.pub"),
-            ),
-            (
-                service_auth::consts::key_id::TMP,
-                KeyFile::new()
-                    .with_private_raw("keys/tmp_token.key")
-                    .with_public_raw("keys/tmp_token.pub"),
-            ),
-        ],
-    };
-
-    Ok(KeyStore::from_config(ks_config).await?)
-}
-
-fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        EnvFilter::new("service_auth=debug,lib_token=debug,lib_protocol=debug,sqlx=warn")
-    });
-
-    tracing_subscriber::registry()
-        .with(filter)
-        .with(tracing_subscriber::fmt::layer().with_target(true))
-        .init();
 }
 
 async fn shutdown_signal() {
