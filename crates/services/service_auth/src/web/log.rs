@@ -123,3 +123,95 @@ struct RequestLogLine {
     error_type: Option<String>,
     error_debug: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::OAuth2Error;
+    use crate::web::middleware::ReqStamp;
+    use axum::http::Uri;
+    use grapple_utils::time::now_utc;
+    use lib_protocol::identifiers::{IdUuid, RequestId};
+
+    #[test]
+    fn internal_error_payload_has_all_fields() {
+        let req_uuid = RequestId::new_v4();
+        let method = Method::POST;
+        let uri: Uri = "/token".parse().unwrap();
+        let err = Error::OAuth2(OAuth2Error::InvalidClient);
+
+        let payload = InternalErrorPayload::from_request(req_uuid, &method, &uri, None, &err);
+
+        assert_eq!(payload.req_uuid, req_uuid);
+        assert_eq!(payload.http_method, "POST");
+        assert_eq!(payload.http_path, "/token");
+        assert_eq!(payload.error_type, "OAuth2");
+        assert!(payload.error_debug.contains("InvalidClient"));
+        assert!(payload.user_id.is_none());
+    }
+
+    #[test]
+    fn internal_error_payload_with_user() {
+        use crate::ctx::Ctx;
+        use lib_protocol::{
+            Flags, PermMask, Region, TrustLevel,
+            identifiers::{ClientId, SessionId, TenantId, UserId},
+        };
+        use lib_token::Attributes;
+
+        let user_id = UserId::now_v7();
+        let ctx = Ctx {
+            user_id: Some(user_id),
+            client_id: ClientId::now_v7(),
+            session_id: SessionId::now_v7(),
+            attributes: Attributes {
+                tenant_id: TenantId::new(1),
+                region: Region::Europe,
+                trust_level: TrustLevel::User,
+                flags: Flags(0),
+                _reserved: 0,
+            },
+            perms: PermMask::none(),
+        };
+
+        let payload = InternalErrorPayload::from_request(
+            RequestId::new_v4(),
+            &Method::GET,
+            &"/me".parse().unwrap(),
+            Some(ctx),
+            &Error::Internal("boom".into()),
+        );
+
+        assert_eq!(payload.user_id, Some(user_id));
+    }
+
+    #[tokio::test]
+    async fn log_request_does_not_panic() {
+        let req_stamp = ReqStamp {
+            uuid: RequestId::new_v4(),
+            time_in: now_utc(),
+        };
+        let uri: Uri = "/test".parse().unwrap();
+        let method = Method::GET;
+
+        let _ = log_request(
+            method.clone(),
+            uri.clone(),
+            req_stamp.clone(),
+            None,
+            None,
+            None,
+        )
+        .await;
+
+        let _ = log_request(
+            method,
+            uri,
+            req_stamp,
+            None,
+            None,
+            Some(ClientError::NO_AUTH),
+        )
+        .await;
+    }
+}

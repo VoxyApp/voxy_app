@@ -145,3 +145,56 @@ pub fn get_auth_secret(cookies: &Cookies) -> Result<StateSecret> {
 pub fn remove_auth_secret(cookies: &Cookies) {
     cookies.remove(Cookie::from(AUTH_SECRET_COOKIE));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oauth2::StateSecret;
+    use lib_crypto::random::TryRandom;
+    use tower_cookies::Cookies;
+
+    #[test]
+    fn access_token_roundtrip() {
+        let cookies = Cookies::default();
+        set_access_token(&cookies, "abc".into(), 3600);
+        assert_eq!(get_access_token(&cookies).unwrap().value(), "abc");
+    }
+
+    #[test]
+    fn refresh_token_roundtrip() {
+        let cookies = Cookies::default();
+        set_refresh_token(&cookies, "xyz".into(), 7200);
+        assert_eq!(get_refresh_token(&cookies).unwrap().value(), "xyz");
+    }
+
+    #[test]
+    fn auth_secret_roundtrip() {
+        let cookies = Cookies::default();
+        let secret = StateSecret::try_rand().unwrap();
+        set_auth_secret(&cookies, &secret);
+        let got = get_auth_secret(&cookies).unwrap();
+        assert_eq!(secret.as_bytes(), got.as_bytes());
+    }
+
+    #[test]
+    fn get_auth_secret_errors_when_missing() {
+        let cookies = Cookies::default();
+        assert!(get_auth_secret(&cookies).is_err());
+    }
+
+    #[test]
+    fn extract_bearer_ok() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            AUTH_HEADER,
+            axum::http::HeaderValue::from_static("Bearer abc123"),
+        );
+        assert_eq!(extract_bearer(&headers), Some("abc123"));
+    }
+
+    #[test]
+    fn extract_bearer_missing() {
+        let headers = axum::http::HeaderMap::new();
+        assert!(extract_bearer(&headers).is_none());
+    }
+}

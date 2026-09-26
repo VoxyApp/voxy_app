@@ -215,3 +215,155 @@ pub struct AuthorizeFirstParams {
 pub struct AuthorizeContinueParams {
     pub packed: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lib_auth::{CodeChallengeMethod, Prompt, RedirectUri, ResponseType, State};
+    use lib_protocol::{
+        Flags, PermMask, Region, TrustLevel,
+        identifiers::{ClientId, IdUuid, TenantId, UserId},
+    };
+
+    fn attrs() -> Attributes {
+        Attributes {
+            tenant_id: TenantId::new(7),
+            region: Region::Europe,
+            trust_level: TrustLevel::User,
+            flags: Flags(0),
+            _reserved: 0,
+        }
+    }
+
+    fn params(client: ClientId, prompt: Prompt) -> AuthorizeFirstParams {
+        let (_, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+        AuthorizeFirstParams {
+            client_id: client,
+            response_type: ResponseType::Code,
+            redirect_uri: RedirectUri::from_str("https://example.com/cb"),
+            state: State::try_rand().unwrap(),
+            prompt: Some(prompt),
+            perms: None,
+            nonce: None,
+            code_challenge: challenge,
+            code_challenge_method: CodeChallengeMethod::S256,
+        }
+    }
+
+    #[test]
+    fn pack_unpack_roundtrip() {
+        let crypto = StateCrypto::random();
+        let secret = StateSecret::try_rand().unwrap();
+        let client = ClientId::now_v7();
+
+        let state = PackedAuthorizeState::new(params(client, Prompt::Submit), &secret).unwrap();
+
+        let packed = state.pack(&crypto).unwrap();
+        let unpacked = PackedAuthorizeState::unpack(&packed, &crypto).unwrap();
+
+        assert_eq!(unpacked.client_id, client);
+        assert_eq!(unpacked.prompt, Prompt::Submit);
+        assert!(unpacked.user_id.is_none());
+        assert!(!unpacked.is_confirmed());
+        assert!(unpacked.verify_secret(&secret));
+    }
+
+    #[test]
+    fn with_user_sets_fields_and_rotates_secret() {
+        let secret1 = StateSecret::try_rand().unwrap();
+        let secret2 = StateSecret::try_rand().unwrap();
+        let client = ClientId::now_v7();
+        let user_id = UserId::now_v7();
+
+        let state = PackedAuthorizeState::new(params(client, Prompt::Submit), &secret1).unwrap();
+
+        let original_hash = state.cookie_hash;
+        let original_nonce = state.rnd_nonce.clone();
+
+        let updated = state
+            .with_user(user_id, PermMask::from_bits(0b0011), attrs(), &secret2)
+            .unwrap();
+
+        assert_eq!(updated.user_id, Some(user_id));
+        assert_eq!(updated.granted_perms.to_bits(), 0b0011);
+        assert_ne!(updated.cookie_hash.as_bytes(), original_hash.as_bytes());
+        assert_ne!(updated.rnd_nonce.as_bytes(), original_nonce.as_bytes());
+        assert!(updated.verify_secret(&secret2));
+        assert!(!updated.verify_secret(&secret1));
+    }
+
+    #[test]
+    fn with_user_intersects_requested_perms() {
+        let secret = StateSecret::try_rand().unwrap();
+        let client = ClientId::now_v7();
+        let user_id = UserId::now_v7();
+
+        let mut p = params(client, Prompt::Submit);
+        p.perms = Some(PermMask::from_bits(0b1111));
+
+        let state = PackedAuthorizeState::new(p, &secret).unwrap();
+        let updated = state
+            .with_user(user_id, PermMask::from_bits(0b0011), attrs(), &secret)
+            .unwrap();
+
+        assert_eq!(updated.granted_perms.to_bits(), 0b0011);
+    }
+
+    #[test]
+    fn with_consent_sets_flag_and_rotates() {
+        let secret1 = StateSecret::try_rand().unwrap();
+        let secret2 = StateSecret::try_rand().unwrap();
+        let client = ClientId::now_v7();
+        let user_id = UserId::now_v7();
+
+        let state = PackedAuthorizeState::new(params(client, Prompt::Submit), &secret1)
+            .unwrap()
+            .with_user(user_id, PermMask::from_bits(0b1111), attrs(), &secret1)
+            .unwrap();
+
+        let updated = state
+            .with_consent(PermMask::from_bits(0b0011), &secret2)
+            .unwrap();
+
+        assert!(updated.is_confirmed());
+        assert_eq!(updated.granted_perms.to_bits(), 0b0011);
+        assert!(updated.verify_secret(&secret2));
+        assert!(!updated.verify_secret(&secret1));
+    }
+
+    #[test]
+    fn check_rejects_expired() {
+        let secret = StateSecret::try_rand().unwrap();
+        let mut state =
+            PackedAuthorizeState::new(params(ClientId::now_v7(), Prompt::Submit), &secret).unwrap();
+        state.exp = chrono::Utc::now().timestamp() - 1;
+
+        assert!(state.check(&secret).is_err());
+    }
+
+    #[test]
+    fn check_rejects_wrong_secret() {
+        let secret1 = StateSecret::try_rand().unwrap();
+        let secret2 = StateSecret::try_rand().unwrap();
+        let state = PackedAuthorizeState::new(params(ClientId::now_v7(), Prompt::Submit), &secret1)
+            .unwrap();
+
+        assert!(state.check(&secret1).is_ok());
+        assert!(state.check(&secret2).is_err());
+    }
+
+    #[test]
+    fn check_with_user_rejects_mismatch() {
+        let secret = StateSecret::try_rand().unwrap();
+        let user_a = UserId::now_v7();
+        let user_b = UserId::now_v7();
+
+        let state = PackedAuthorizeState::new(params(ClientId::now_v7(), Prompt::Submit), &secret)
+            .unwrap()
+            .with_user(user_a, PermMask::none(), attrs(), &secret)
+            .unwrap();
+
+        assert!(state.check_with_user(&secret, user_a).is_ok());
+        assert!(state.check_with_user(&secret, user_b).is_err());
+    }
+}

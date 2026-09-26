@@ -45,6 +45,7 @@ pub struct DbSessionRefreshCheck {
     pub tenant_id: i64,
     pub id: uuid::Uuid,
     pub user_id: Option<uuid::Uuid>,
+    #[index]
     pub client_id: uuid::Uuid,
     #[sqlx_type("[u8; 32]")]
     pub refresh_hash: [u8; 32],
@@ -68,6 +69,8 @@ pub struct DbSessionRefreshUpdate {
     pub id: uuid::Uuid,
     #[sqlx_type("[u8; 32]")]
     pub refresh_hash: [u8; 32],
+    #[sqlx_type("[u8; 16]")]
+    pub perms: [u8; 16],
     pub rotation_count: i32,
     pub expires_at: chrono::DateTime<chrono::Utc>,
     pub last_activity: chrono::DateTime<chrono::Utc>,

@@ -55,6 +55,8 @@ pub enum NotFoundError {
 #[derive(Debug, Serialize, From, strum_macros::AsRefStr)]
 #[allow(unused)]
 pub enum AuthorizeError {
+    LoginRequired,
+    ConsentRequired,
     ClientIsDeactivated,
     RedirectUriNotAllowed,
     StateAlreadyExists,

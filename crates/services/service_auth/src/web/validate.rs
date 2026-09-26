@@ -529,4 +529,90 @@ mod tests {
         username(&mut e, "1alice");
         assert!(has(&e, "username"));
     }
+
+    // --- client_id ---
+
+    #[test]
+    fn client_id_valid_uuid_ok() {
+        let mut e = ValidationErrors::new();
+        let uuid = lib_protocol::uuid::Uuid::now_v7().to_string();
+        client_id(&mut e, &uuid);
+        assert!(ok(&e));
+    }
+
+    #[test]
+    fn client_id_invalid_rejected() {
+        let mut e = ValidationErrors::new();
+        client_id(&mut e, "not-a-uuid");
+        assert!(has(&e, "client_id"));
+    }
+
+    // --- nonce ---
+
+    #[test]
+    fn nonce_ok() {
+        let mut e = ValidationErrors::new();
+        nonce(&mut e, "0123456789012345678901234567890123456789");
+        assert!(ok(&e));
+    }
+
+    #[test]
+    fn nonce_too_short() {
+        let mut e = ValidationErrors::new();
+        nonce(&mut e, "short");
+        assert!(has(&e, "nonce"));
+    }
+
+    #[test]
+    fn nonce_too_long() {
+        let mut e = ValidationErrors::new();
+        nonce(&mut e, &"a".repeat(129));
+        assert!(has(&e, "nonce"));
+    }
+
+    // --- code ---
+
+    #[test]
+    fn code_ok() {
+        let mut e = ValidationErrors::new();
+        code(&mut e, "some-base64url-code");
+        assert!(ok(&e));
+    }
+
+    #[test]
+    fn code_empty_rejected() {
+        let mut e = ValidationErrors::new();
+        code(&mut e, "");
+        assert!(has(&e, "code"));
+    }
+
+    #[test]
+    fn code_too_long_rejected() {
+        let mut e = ValidationErrors::new();
+        code(&mut e, &"a".repeat(2049));
+        assert!(has(&e, "code"));
+    }
+
+    // --- client_secret ---
+
+    #[test]
+    fn client_secret_ok() {
+        let mut e = ValidationErrors::new();
+        client_secret(&mut e, &"A1".repeat(20));
+        assert!(ok(&e));
+    }
+
+    #[test]
+    fn client_secret_too_short() {
+        let mut e = ValidationErrors::new();
+        client_secret(&mut e, "short");
+        assert!(has(&e, "client_secret"));
+    }
+
+    #[test]
+    fn client_secret_bad_chars_rejected() {
+        let mut e = ValidationErrors::new();
+        client_secret(&mut e, "has space in it 1234567890123");
+        assert!(has(&e, "client_secret"));
+    }
 }

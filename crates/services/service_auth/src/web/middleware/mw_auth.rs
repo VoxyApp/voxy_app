@@ -135,3 +135,180 @@ impl<S: Send + Sync> FromRequestParts<S> for CtxW {
 }
 
 type CtxExtResult = core::result::Result<CtxW, CtxError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::*;
+    use lib_protocol::{
+        PermMask,
+        identifiers::{ClientId, IdUuid, SessionId, TenantId},
+    };
+    use lib_token::payload::{AccessPayload, RefreshPayload};
+    use std::sync::Arc;
+
+    async fn access_token(ks: &KeyStore, client_id: ClientId, tenant_id: TenantId) -> String {
+        let payload = AccessPayload::now(
+            3600,
+            None,
+            SessionId::now_v7(),
+            client_id,
+            PermMask::none(),
+            attrs(tenant_id),
+        );
+        ks.sign_token(crate::consts::key_id::ACCESS, payload)
+            .unwrap()
+            .to_base64()
+    }
+
+    fn allowed_with(clients: impl IntoIterator<Item = ClientId>) -> Arc<AllowedClients> {
+        Arc::new(AllowedClients::new(clients.into_iter().collect()))
+    }
+
+    fn tenants_with(ids: impl IntoIterator<Item = TenantId>) -> TenantCache {
+        let cache = TenantCache::new();
+        for id in ids {
+            cache.insert(format!("t{}", id.as_u32()), id);
+        }
+        cache
+    }
+
+    #[tokio::test]
+    async fn valid_token_resolves_ctx() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        let token = access_token(&ks, client_id, TenantId::SERVICE).await;
+
+        let allowed = allowed_with([client_id]);
+        let tenants = TenantCache::new();
+
+        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+            .await
+            .unwrap();
+        assert_eq!(ctx.0.client_id(), client_id);
+    }
+
+    #[tokio::test]
+    async fn malformed_token_returns_invalid() {
+        let ks = make_keystore().await;
+        let allowed = allowed_with([]);
+        let tenants = TenantCache::new();
+
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, "not-a-token")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CtxError::InvalidToken));
+    }
+
+    #[tokio::test]
+    async fn token_for_unknown_client_rejected() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        let token = access_token(&ks, client_id, TenantId::SERVICE).await;
+
+        let allowed = allowed_with([]);
+        let tenants = TenantCache::new();
+
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CtxError::ClientNotAllowed));
+    }
+
+    #[tokio::test]
+    async fn token_with_unknown_tenant_rejected() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        let tenant_id = TenantId::new(42);
+        let token = access_token(&ks, client_id, tenant_id).await;
+
+        let allowed = allowed_with([client_id]);
+        let tenants = TenantCache::new();
+
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CtxError::TenantNotFound));
+    }
+
+    #[tokio::test]
+    async fn token_with_known_tenant_resolves() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        let tenant_id = TenantId::new(42);
+        let token = access_token(&ks, client_id, tenant_id).await;
+
+        let allowed = allowed_with([client_id]);
+        let tenants = tenants_with([tenant_id]);
+
+        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+            .await
+            .unwrap();
+        assert_eq!(ctx.0.tenant_id(), tenant_id);
+    }
+
+    #[tokio::test]
+    async fn token_with_tampered_signature_rejected() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        let token = access_token(&ks, client_id, TenantId::SERVICE).await;
+
+        let mut chars: Vec<char> = token.chars().collect();
+        let last = chars.len() - 1;
+        chars[last] = if chars[last] == 'A' { 'B' } else { 'A' };
+        let tampered: String = chars.into_iter().collect();
+
+        let allowed = allowed_with([client_id]);
+        let tenants = TenantCache::new();
+
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &tampered)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CtxError::InvalidToken));
+    }
+
+    #[tokio::test]
+    async fn refresh_token_not_accepted_as_access() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        let session_id = SessionId::now_v7();
+        let secret = make_session_secret();
+
+        let payload = RefreshPayload::new(
+            3600,
+            None,
+            session_id,
+            client_id,
+            TenantId::SERVICE,
+            secret.as_bytes(),
+        );
+        let token = ks
+            .sign_token(crate::consts::key_id::REFRESH, payload)
+            .unwrap()
+            .to_base64();
+
+        let allowed = allowed_with([client_id]);
+        let tenants = TenantCache::new();
+
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CtxError::InvalidToken));
+    }
+
+    #[tokio::test]
+    async fn service_tenant_bypasses_cache_check() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        // TenantId::SERVICE == 0 — всегда разрешён, даже если кэш пуст
+        let token = access_token(&ks, client_id, TenantId::SERVICE).await;
+
+        let allowed = allowed_with([client_id]);
+        let tenants = TenantCache::new(); // пустой
+
+        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+            .await
+            .unwrap();
+        assert_eq!(ctx.0.tenant_id(), TenantId::SERVICE);
+    }
+}

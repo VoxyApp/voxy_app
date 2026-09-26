@@ -87,6 +87,7 @@ mod tests {
     use super::*;
     use lib_protocol::identifiers::TenantId;
 
+    #[test]
     fn insert_and_lookup() {
         let cache = TenantCache::new();
         cache.insert("acme".into(), TenantId::new(1));
@@ -103,6 +104,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn remove_clears_both_directions() {
         let cache = TenantCache::new();
         cache.insert("acme".into(), TenantId::new(1));
@@ -112,6 +114,7 @@ mod tests {
         assert!(!cache.contains_id(&TenantId::new(1)));
     }
 
+    #[test]
     fn from_prebuilt_maps() {
         let mut by_sub = DashMap::new();
         let mut by_id = DashMap::new();
@@ -121,5 +124,20 @@ mod tests {
         let cache = TenantCache::from(by_sub, by_id);
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.get_by_subdomain("acme"), Some(TenantId::new(1)));
+    }
+
+    #[test]
+    fn empty_cache() {
+        let cache = TenantCache::new();
+        assert!(cache.is_empty());
+        assert_eq!(cache.len(), 0);
+        assert!(cache.get_by_subdomain("x").is_none());
+    }
+
+    #[test]
+    fn missing_lookups_return_none() {
+        let cache = TenantCache::new();
+        assert!(cache.get_by_subdomain("nope").is_none());
+        assert!(cache.get_by_id(&TenantId::new(42)).is_none());
     }
 }

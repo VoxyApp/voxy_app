@@ -58,3 +58,34 @@ impl std::fmt::Debug for StateSecret {
         write!(f, "StateSecret(<redacted>)")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_roundtrip() {
+        let secret = StateSecret::try_rand().unwrap();
+        let encoded = secret.to_base64();
+        let decoded = StateSecret::from_base64(&encoded).unwrap();
+        assert_eq!(secret.as_bytes(), decoded.as_bytes());
+    }
+
+    #[test]
+    fn from_base64_rejects_wrong_length() {
+        use grapple_utils::b64u;
+        let short = b64u::encode(&[0u8; 16]);
+        assert!(StateSecret::from_base64(&short).is_err());
+    }
+
+    #[test]
+    fn from_base64_rejects_invalid_b64() {
+        assert!(StateSecret::from_base64("not!valid!b64!").is_err());
+    }
+
+    #[test]
+    fn hash_is_stable() {
+        let secret = StateSecret::try_rand().unwrap();
+        assert_eq!(secret.hash().as_bytes(), secret.hash().as_bytes());
+    }
+}

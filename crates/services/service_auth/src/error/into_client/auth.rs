@@ -33,6 +33,12 @@ impl IntoClientError for NotFoundError {
 impl IntoClientError for AuthorizeError {
     fn client_status_and_error(&self) -> (StatusCode, ClientError) {
         match self {
+            AuthorizeError::LoginRequired => {
+                (StatusCode::UNAUTHORIZED, ClientError::LOGIN_REQUIRED)
+            }
+            AuthorizeError::ConsentRequired => {
+                (StatusCode::FORBIDDEN, ClientError::CONSENT_REQUIRED)
+            }
             AuthorizeError::ClientIsDeactivated => {
                 (StatusCode::FORBIDDEN, ClientError::CLIENT_DEACTIVATED)
             }
@@ -115,12 +121,9 @@ impl IntoClientError for TokenError {
             TokenError::ClientNotPrivate => {
                 (StatusCode::FORBIDDEN, ClientError::CLIENT_NOT_PRIVATE)
             }
-            TokenError::ClientSecretNotSet => (
-                StatusCode::FORBIDDEN,
-                ClientError::CLIENT_NOT_INITIALIZED {
-                    field: "client_secret",
-                },
-            ),
+            TokenError::ClientSecretNotSet => {
+                (StatusCode::UNAUTHORIZED, ClientError::CLIENT_SECRET_MISSING)
+            }
             TokenError::InvalidCode => (StatusCode::BAD_REQUEST, ClientError::INVALID_CODE),
             TokenError::CodeExpired => (StatusCode::BAD_REQUEST, ClientError::CODE_EXPIRED),
             TokenError::InvalidCodeVerifier => {

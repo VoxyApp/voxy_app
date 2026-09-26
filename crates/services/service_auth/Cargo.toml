@@ -71,3 +71,4 @@ anyhow = { workspace = true }
 tempfile = "3"
 ed25519-dalek = { workspace = true }
 rand = { workspace = true }
+tower = { version = "0.5", features = ["util"] }

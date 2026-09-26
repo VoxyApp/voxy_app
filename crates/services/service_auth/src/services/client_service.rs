@@ -121,208 +121,261 @@ impl ClientService {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use lib_crypto::random::{Rng, TryRandom};
+    use lib_auth::errors::{AuthorizeError, TokenError};
     use lib_protocol::{
-        Flags, PermMask, Region, TrustLevel,
-        identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId},
+        PermMask,
+        identifiers::{ClientId, IdUuid},
     };
-    use lib_token::{
-        Attributes,
-        keystore::{KeyFile, KeyStore, KeyStoreConfig},
-    };
-    use rand::RngExt;
 
-    use crate::{oauth2::SessionSecret, service_config, services::TokenService};
+    use super::ClientService;
+    use crate::test_utils::*;
 
-    fn attrs() -> Attributes {
-        Attributes {
-            tenant_id: TenantId::new(1),
-            region: Region::Russia,
-            trust_level: TrustLevel::User,
-            flags: Flags::EMAIL_VERIFIED,
-            _reserved: 0,
-        }
-    }
+    // =============================================================
+    // validate_for_authorize
+    // =============================================================
 
-    async fn make_service() -> TokenService {
-        use ed25519_dalek::SigningKey;
+    #[sqlx::test]
+    async fn validate_for_authorize_ok(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client_with_perms(&pool, tenant, PermMask::from_bits(0b0011)).await;
 
-        let tmp = tempfile::tempdir().unwrap();
-
-        let mut keys = Vec::new();
-        for id in [
-            crate::consts::key_id::ACCESS,
-            crate::consts::key_id::REFRESH,
-            crate::consts::key_id::ID,
-            crate::consts::key_id::CSRF,
-            crate::consts::key_id::TMP,
-        ] {
-            let mut seed = [0u8; 32];
-            lib_crypto::random::rng().fill(&mut seed);
-            let signing_key = SigningKey::from_bytes(&seed);
-            let pub_key = signing_key.verifying_key();
-
-            keys.push((
-                id,
-                KeyFile::new()
-                    .with_public_loaded(pub_key.to_bytes())
-                    .with_private_loaded(signing_key.to_bytes()),
-            ));
-        }
-
-        let ks = KeyStore::from_config(KeyStoreConfig {
-            keys_dir: tmp.path().into(),
-            keys,
-        })
-        .await
-        .unwrap();
-        TokenService::new(Arc::new(ks))
-    }
-
-    #[tokio::test]
-    async fn access_roundtrip() {
-        let svc = make_service().await;
-        let user_id = UserId::now_v7();
-        let client_id = ClientId::now_v7();
-        let session_id = SessionId::now_v7();
-
-        let token = svc
-            .generate_access(
-                Some(user_id),
-                client_id,
-                session_id,
-                PermMask::from_bits(0b11),
-                attrs(),
-            )
+        let svc = make_client_service(pool);
+        let found = svc
+            .validate_for_authorize(client, tenant, "https://example.com/cb")
+            .await
             .unwrap();
 
-        let payload = svc.verify_access(&token).unwrap();
-        assert_eq!(payload.user_id, Some(user_id));
-        assert_eq!(payload.client_id, client_id);
-        assert_eq!(payload.session_id, session_id);
-        assert_eq!(payload.perm_mask.to_bits(), 0b11);
-        assert_eq!(payload.attributes.tenant_id, TenantId::new(1));
+        assert_eq!(found.id, client.as_uuid());
+        assert!(PermMask::from_bytes(found.perms).has_all_mask(PermMask::from_bits(0b0011)));
     }
 
-    #[tokio::test]
-    async fn access_wrong_type() {
-        let svc = make_service().await;
-        let secret = SessionSecret::try_rand().unwrap();
-        let token = svc
-            .generate_refresh(
-                Some(UserId::now_v7()),
-                ClientId::now_v7(),
-                SessionId::now_v7(),
-                TenantId::new(1),
-                &secret,
-            )
+    #[sqlx::test]
+    async fn validate_for_authorize_not_found(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let svc = make_client_service(pool);
+
+        let err = svc
+            .validate_for_authorize(ClientId::now_v7(), tenant, "https://example.com/cb")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::NotFound(_))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn validate_for_authorize_inactive(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+
+        sqlx::query("UPDATE clients SET is_active = false WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant.as_u32() as i64)
+            .bind(client.as_uuid())
+            .execute(&pool)
+            .await
             .unwrap();
 
-        assert!(svc.verify_access(&token).is_err());
+        let svc = make_client_service(pool);
+        let err = svc
+            .validate_for_authorize(client, tenant, "https://example.com/cb")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Authorize(
+                AuthorizeError::ClientIsDeactivated
+            ))
+        ));
     }
 
-    #[tokio::test]
-    async fn refresh_roundtrip() {
-        let svc = make_service().await;
-        let user_id = UserId::now_v7();
-        let client_id = ClientId::now_v7();
-        let session_id = SessionId::now_v7();
-        let secret = SessionSecret::try_rand().unwrap();
+    #[sqlx::test]
+    async fn validate_for_authorize_redirect_not_allowed(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
 
-        let token = svc
-            .generate_refresh(
-                Some(user_id),
-                client_id,
-                session_id,
-                TenantId::new(1),
-                &secret,
-            )
+        let svc = make_client_service(pool);
+        let err = svc
+            .validate_for_authorize(client, tenant, "https://evil.com/cb")
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Authorize(
+                AuthorizeError::RedirectUriNotAllowed
+            ))
+        ));
+    }
+
+    // =============================================================
+    // validate_for_token
+    // =============================================================
+
+    #[sqlx::test]
+    async fn validate_for_token_public_ok(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await; // is_private = false
+
+        let svc = make_client_service(pool);
+        let found = svc.validate_for_token(client, tenant, None).await.unwrap();
+
+        assert_eq!(found.id, client.as_uuid());
+    }
+
+    #[sqlx::test]
+    async fn validate_for_token_not_found(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let svc = make_client_service(pool);
+
+        let err = svc
+            .validate_for_token(ClientId::now_v7(), tenant, None)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::NotFound(_))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn validate_for_token_inactive(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+
+        sqlx::query("UPDATE clients SET is_active = false WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant.as_u32() as i64)
+            .bind(client.as_uuid())
+            .execute(&pool)
+            .await
             .unwrap();
 
-        let payload = svc.verify_refresh(&token).unwrap();
-        assert_eq!(payload.user_id, Some(user_id));
-        assert_eq!(payload.session_id, session_id);
-        assert_eq!(payload.client_id, client_id);
-        assert_eq!(&payload.secret, secret.as_ref());
-        assert_eq!(payload.tenant_id, TenantId::new(1));
+        let svc = make_client_service(pool);
+        let err = svc
+            .validate_for_token(client, tenant, None)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Token(TokenError::ClientDeactivated))
+        ));
     }
 
-    #[tokio::test]
-    async fn id_roundtrip() {
-        let svc = make_service().await;
-        let user_id = UserId::now_v7();
-        let client_id = ClientId::now_v7();
-        let session_id = SessionId::now_v7();
+    #[sqlx::test]
+    async fn validate_for_token_private_no_secret_provided(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let (hash, salt) = hash_client_secret(b"a-secret-of-at-least-20").await;
+        let client = make_private_client(&pool, tenant, hash, salt).await;
 
-        let token = svc
-            .generate_id(user_id, client_id, session_id, attrs(), Some(12345))
+        let svc = make_client_service(pool);
+        let err = svc
+            .validate_for_token(client, tenant, None)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Token(TokenError::ClientSecretNotSet))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn validate_for_token_public_secret_provided(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await; // public
+
+        let svc = make_client_service(pool);
+        let err = svc
+            .validate_for_token(client, tenant, Some(b"some-secret-1234567890"))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Token(TokenError::ClientNotPrivate))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn validate_for_token_private_no_secret_hash_in_db(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        // private, но secret_hash = None
+        let client = make_client_full(
+            &pool,
+            tenant,
+            PermMask::all(),
+            true,
+            false,
+            vec!["https://example.com/cb".into()],
+            None,
+            None,
+        )
+        .await;
+
+        let svc = make_client_service(pool);
+        let err = svc
+            .validate_for_token(client, tenant, Some(b"some-secret-1234567890"))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Token(TokenError::ClientSecretNotSet))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn validate_for_token_private_correct_secret(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let secret = b"this-is-a-strong-secret-of-20+";
+        let (hash, salt) = hash_client_secret(secret).await;
+        let client = make_private_client(&pool, tenant, hash, salt).await;
+
+        let svc = make_client_service(pool);
+        let found = svc
+            .validate_for_token(client, tenant, Some(secret))
+            .await
             .unwrap();
 
-        let payload = svc.verify_id(&token).unwrap();
-        assert_eq!(payload.user_id, user_id);
-        assert_eq!(payload.nonce, Some(12345));
+        assert_eq!(found.id, client.as_uuid());
     }
 
-    #[tokio::test]
-    async fn csrf_no_session() {
-        let svc = make_service().await;
-        let token = svc.generate_csrf(None).unwrap();
+    #[sqlx::test]
+    async fn validate_for_token_private_wrong_secret(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let (hash, salt) = hash_client_secret(b"correct-secret-1234567").await;
+        let client = make_private_client(&pool, tenant, hash, salt).await;
 
-        let payload = svc.verify(&token).unwrap();
-        assert!(matches!(payload, lib_token::payload::Payload::Csrf(_)));
+        let svc = make_client_service(pool);
+        let err = svc
+            .validate_for_token(client, tenant, Some(b"wrong-secret-123456789"))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Token(TokenError::ClientSecretNotSet))
+        ));
     }
 
-    #[tokio::test]
-    async fn csrf_with_session() {
-        let svc = make_service().await;
-        let session_id = SessionId::now_v7();
-        let token = svc.generate_csrf(Some(session_id)).unwrap();
+    // =============================================================
+    // hash_new_secret
+    // =============================================================
 
-        match svc.verify(&token).unwrap() {
-            lib_token::payload::Payload::Csrf(p) => {
-                assert_eq!(p.session_id, Some(session_id));
-            }
-            _ => panic!("expected csrf"),
-        }
-    }
+    #[sqlx::test]
+    async fn hash_new_secret_produces_hash_and_salt(pool: sqlx::PgPool) {
+        let _ = make_tenant(&pool, "t1").await;
+        let svc = make_client_service(pool);
 
-    #[tokio::test]
-    async fn tampered_token_rejected() {
-        let svc = make_service().await;
-        let token = svc
-            .generate_access(
-                Some(UserId::now_v7()),
-                ClientId::now_v7(),
-                SessionId::now_v7(),
-                PermMask::none(),
-                attrs(),
-            )
+        let (hash, salt) = svc
+            .hash_new_secret(b"some-secret-1234567890")
+            .await
             .unwrap();
-
-        let mut chars: Vec<char> = token.chars().collect();
-        let last = chars.len() - 1;
-        chars[last] = if chars[last] == 'A' { 'B' } else { 'A' };
-        let tampered: String = chars.into_iter().collect();
-
-        assert!(svc.verify_access(&tampered).is_err());
-    }
-
-    #[test]
-    fn key_ids_are_distinct() {
-        let ids = vec![
-            crate::consts::key_id::ACCESS.0,
-            crate::consts::key_id::REFRESH.0,
-            crate::consts::key_id::ID.0,
-            crate::consts::key_id::CSRF.0,
-            crate::consts::key_id::TMP.0,
-        ];
-        let ids_len = ids.len();
-
-        let mut sorted = ids;
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), ids_len, "KeyIds must be unique");
+        assert!(!hash.is_empty());
+        assert!(salt.is_some());
     }
 }

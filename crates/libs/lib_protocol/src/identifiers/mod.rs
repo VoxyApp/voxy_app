@@ -329,7 +329,7 @@ impl fmt::Display for TenantId {
 pub struct ConnectionId(pub usize);
 
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct KeyId(pub u8);
 
 #[cfg(test)]

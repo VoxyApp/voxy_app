@@ -4,7 +4,7 @@ use lib_protocol::{PermMask, uuid};
 use lib_token::Attributes;
 use sqlx::PgPool;
 
-use lib_auth::errors::SessionError;
+use lib_auth::errors::{MatchingError, SessionError};
 
 use crate::config::service_config;
 use crate::consts::session as session_consts;
@@ -81,7 +81,12 @@ impl SessionService {
         &self,
         session: &DbSessionRefreshCheck,
         old_secret: &SessionSecret,
+        new_perms: PermMask,
+        expected_client_id: ClientId,
     ) -> Result<SessionSecret> {
+        if session.client_id != expected_client_id.as_uuid() {
+            return Err(Error::Auth(MatchingError::ClientIdNotMatching.into()));
+        }
         if session.is_revoked {
             return Err(Error::Auth(SessionError::Revoked.into()));
         }
@@ -141,6 +146,7 @@ impl SessionService {
                 rotation_count: new_rotation,
                 expires_at,
                 last_activity: now,
+                perms: new_perms.to_bytes(),
             },
         )
         .await?;
@@ -239,131 +245,33 @@ impl SessionService {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, Utc};
+    use lib_auth::errors::{MatchingError, SessionError};
     use lib_protocol::{
-        Flags, PermMask, Region, TrustLevel,
-        identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId},
-        uuid,
-    };
-    use lib_sqlx::sqlx::PgPool;
-    use lib_token::Attributes;
-
-    use crate::{
-        db::models::{client::DbClient, tenant::DbTenant, user::DbUser},
-        oauth2::SessionSecret,
-        services::{SessionService, ValidatedUser},
+        PermMask,
+        identifiers::{IdUuid, SessionId},
     };
 
-    // =============================================================
-    // Helpers
-    // =============================================================
-
-    async fn make_tenant(pool: &PgPool, subdomain: &str) -> TenantId {
-        let id = DbTenant::insert(
-            pool,
-            DbTenant {
-                id: 0,
-                subdomain: subdomain.into(),
-                name: subdomain.into(),
-                owner_id: None,
-                is_deleted: false,
-                created_at: Utc::now(),
-                updated_at: None,
-            },
-        )
-        .await
-        .unwrap();
-        TenantId::new(id as u32)
-    }
-
-    async fn make_client(pool: &PgPool, tenant: TenantId) -> ClientId {
-        let id = DbClient::insert(
-            pool,
-            DbClient {
-                tenant_id: tenant.as_u32() as i64,
-                id: uuid::Uuid::nil(),
-                perms: PermMask::none().to_bytes(),
-                is_private: false,
-                require_consent: false,
-                is_active: true,
-                app_name: "test".into(),
-                description: None,
-                base_url: None,
-                website_url: None,
-                redirect_uris: vec![],
-                allowed_subdomains: vec![],
-                developer_id: None,
-                secret_hash: None,
-                secret_salt: None,
-                created_at: Utc::now(),
-                created_by: uuid::Uuid::nil(),
-                updated_at: None,
-                updated_by: None,
-            },
-        )
-        .await
-        .unwrap();
-        ClientId::from_uuid(id)
-    }
-
-    async fn make_user(pool: &PgPool, tenant: TenantId) -> UserId {
-        let id = DbUser::insert(
-            pool,
-            DbUser {
-                tenant_id: tenant.as_u32() as i64,
-                id: uuid::Uuid::nil(),
-                username: "alice".into(),
-                emails: vec![],
-                region: Region::Europe as i16,
-                trust_level: TrustLevel::User as i16,
-                flags: 0,
-                is_active: true,
-                is_deleted: false,
-                pwd_hash: None,
-                pwd_salt: None,
-                created_at: Utc::now(),
-                updated_at: None,
-                deleted_at: None,
-                deleted_by: None,
-            },
-        )
-        .await
-        .unwrap();
-        UserId::from_uuid(id)
-    }
-
-    fn attrs(tenant: TenantId) -> Attributes {
-        Attributes {
-            tenant_id: tenant,
-            region: Region::Europe,
-            trust_level: TrustLevel::User,
-            flags: Flags(0),
-            _reserved: 0,
-        }
-    }
-
-    fn validated(user_id: UserId, tenant: TenantId) -> ValidatedUser {
-        ValidatedUser {
-            id: user_id,
-            username: "alice".into(),
-            perms: PermMask::from_bits(0b1111),
-            attributes: attrs(tenant),
-        }
-    }
+    use super::SessionService;
+    use crate::test_utils::*;
 
     // =============================================================
     // create
     // =============================================================
 
     #[sqlx::test]
-    async fn create_returns_session_and_secret(pool: PgPool) {
+    async fn create_returns_session_and_secret(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
 
-        let svc = SessionService::new(pool.clone());
+        let svc = make_session_service(pool.clone());
         let (session, secret) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
@@ -373,14 +281,15 @@ mod tests {
         assert!(!session.is_revoked);
         assert_eq!(session.rotation_count, 0);
         assert_eq!(session.refresh_hash, secret.hash().as_bytes_array());
+        assert_eq!(PermMask::from_bytes(session.perms), DEFAULT_SESSION_PERMS);
     }
 
     #[sqlx::test]
-    async fn create_for_client_no_user(pool: PgPool) {
+    async fn create_for_client_no_user(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
 
-        let svc = SessionService::new(pool.clone());
+        let svc = make_session_service(pool.clone());
         let (session, _secret) = svc
             .create_for_client(client, attrs(tenant), PermMask::none(), None, None)
             .await
@@ -388,21 +297,85 @@ mod tests {
 
         assert_eq!(session.user_id, None);
         assert_eq!(session.client_id, client.as_uuid());
+        assert_eq!(PermMask::from_bytes(session.perms).to_bits(), 0);
     }
 
     // =============================================================
-    // refresh
+    // find_*
     // =============================================================
 
     #[sqlx::test]
-    async fn refresh_rotates_secret(pool: PgPool) {
+    async fn find_by_id_ok(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
 
-        let svc = SessionService::new(pool.clone());
+        let svc = make_session_service(pool.clone());
+        let (session, _) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let found = svc
+            .find_by_id(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+        assert_eq!(found.id, session.id);
+    }
+
+    #[sqlx::test]
+    async fn find_by_id_not_found(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let svc = make_session_service(pool);
+
+        let err = svc
+            .find_by_id(tenant, SessionId::now_v7())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Session(SessionError::NotFound))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn find_for_refresh_not_found(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let svc = make_session_service(pool);
+
+        let err = svc
+            .find_for_refresh(tenant, SessionId::now_v7())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Session(SessionError::NotFound))
+        ));
+    }
+
+    // =============================================================
+    // refresh — happy path
+    // =============================================================
+
+    #[sqlx::test]
+    async fn refresh_rotates_secret_and_rotation(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+        let user_id = make_user(&pool, tenant).await;
+
+        let svc = make_session_service(pool.clone());
         let (session, old_secret) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
@@ -411,32 +384,40 @@ mod tests {
             .await
             .unwrap();
 
-        let new_secret = svc.refresh(&check, &old_secret).await.unwrap();
+        let new_secret = svc
+            .refresh(&check, &old_secret, DEFAULT_SESSION_PERMS, client)
+            .await
+            .unwrap();
 
-        // Секрет изменился
         assert_ne!(
             old_secret.hash().as_bytes_array(),
             new_secret.hash().as_bytes_array()
         );
 
-        // В БД — новый hash
         let after = svc
-            .find_for_refresh(tenant, SessionId::from_uuid(session.id))
+            .find_by_id(tenant, SessionId::from_uuid(session.id))
             .await
             .unwrap();
         assert_eq!(after.refresh_hash, new_secret.hash().as_bytes_array());
         assert_eq!(after.rotation_count, 1);
+        assert_eq!(PermMask::from_bytes(after.perms), DEFAULT_SESSION_PERMS);
     }
 
     #[sqlx::test]
-    async fn refresh_with_old_secret_is_compromised(pool: PgPool) {
+    async fn refresh_rejects_wrong_client_id(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
-        let client = make_client(&pool, tenant).await;
+        let client_a = make_client(&pool, tenant).await;
+        let client_b = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
 
-        let svc = SessionService::new(pool.clone());
-        let (session, old_secret) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+        let svc = make_session_service(pool.clone());
+        let (session, secret) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client_a,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
@@ -445,24 +426,139 @@ mod tests {
             .await
             .unwrap();
 
-        // Первый refresh — ок
-        let _ = svc.refresh(&check, &old_secret).await.unwrap();
+        let err = svc
+            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client_b)
+            .await
+            .unwrap_err();
 
-        // Второй refresh с тем же старым секретом — compromised
-        let check2 = svc
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Matching(
+                MatchingError::ClientIdNotMatching
+            ))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn refresh_updates_perms(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+        let user_id = make_user(&pool, tenant).await;
+
+        let svc = make_session_service(pool.clone());
+        let (session, old_secret) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(PermMask::from_bytes(session.perms).to_bits(), 0b1111);
+
+        let check = svc
             .find_for_refresh(tenant, SessionId::from_uuid(session.id))
             .await
             .unwrap();
 
-        let err = svc.refresh(&check2, &old_secret).await.unwrap_err();
+        let new_perms = PermMask::from_bits(0b0001);
+        let _ = svc
+            .refresh(&check, &old_secret, new_perms, client)
+            .await
+            .unwrap();
+
+        let after = svc
+            .find_by_id(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+        assert_eq!(PermMask::from_bytes(after.perms), new_perms);
+    }
+
+    #[sqlx::test]
+    async fn refresh_preserves_ip_ua_ids(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+        let user_id = make_user(&pool, tenant).await;
+
+        let svc = make_session_service(pool.clone());
+        let (session, secret) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                Some("10.0.0.1".into()),
+                Some("Agent/1.0".into()),
+            )
+            .await
+            .unwrap();
+
+        let check = svc
+            .find_for_refresh(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+        let _ = svc
+            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
+            .await
+            .unwrap();
+
+        let after = svc
+            .find_by_id(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+        assert_eq!(after.ip_address.as_deref(), Some("10.0.0.1"));
+        assert_eq!(after.user_agent.as_deref(), Some("Agent/1.0"));
+        assert_eq!(after.client_id, session.client_id);
+        assert_eq!(after.tenant_id, session.tenant_id);
+        assert_eq!(after.user_id, session.user_id);
+    }
+
+    // =============================================================
+    // refresh — error paths
+    // =============================================================
+
+    #[sqlx::test]
+    async fn refresh_old_secret_compromised(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+        let user_id = make_user(&pool, tenant).await;
+
+        let svc = make_session_service(pool.clone());
+        let (session, old_secret) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // first refresh
+        let check = svc
+            .find_for_refresh(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+        let _ = svc
+            .refresh(&check, &old_secret, DEFAULT_SESSION_PERMS, client)
+            .await
+            .unwrap();
+
+        // replay old
+        let check2 = svc
+            .find_for_refresh(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+        let err = svc
+            .refresh(&check2, &old_secret, DEFAULT_SESSION_PERMS, client)
+            .await
+            .unwrap_err();
+
         assert!(matches!(
             err,
-            crate::Error::Auth(lib_auth::Error::Session(
-                lib_auth::errors::SessionError::Compromised
-            ))
+            crate::Error::Auth(lib_auth::Error::Session(SessionError::Compromised))
         ));
 
-        // Сессия отозвана
         let after = svc
             .find_by_id(tenant, SessionId::from_uuid(session.id))
             .await
@@ -471,14 +567,19 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn refresh_with_wrong_secret_is_compromised(pool: PgPool) {
+    async fn refresh_wrong_secret_compromised(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
 
-        let svc = SessionService::new(pool.clone());
+        let svc = make_session_service(pool.clone());
         let (session, _) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
@@ -487,26 +588,32 @@ mod tests {
             .await
             .unwrap();
 
-        let wrong = SessionSecret::try_rand().unwrap();
-        let err = svc.refresh(&check, &wrong).await.unwrap_err();
+        let wrong = make_session_secret();
+        let err = svc
+            .refresh(&check, &wrong, DEFAULT_SESSION_PERMS, client)
+            .await
+            .unwrap_err();
 
         assert!(matches!(
             err,
-            crate::Error::Auth(lib_auth::Error::Session(
-                lib_auth::errors::SessionError::Compromised
-            ))
+            crate::Error::Auth(lib_auth::Error::Session(SessionError::Compromised))
         ));
     }
 
     #[sqlx::test]
-    async fn refresh_revoked_session(pool: PgPool) {
+    async fn refresh_revoked(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
 
-        let svc = SessionService::new(pool.clone());
+        let svc = make_session_service(pool.clone());
         let (session, secret) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
@@ -518,14 +625,132 @@ mod tests {
             .find_for_refresh(tenant, SessionId::from_uuid(session.id))
             .await
             .unwrap();
+        let err = svc
+            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
+            .await
+            .unwrap_err();
 
-        let err = svc.refresh(&check, &secret).await.unwrap_err();
         assert!(matches!(
             err,
-            crate::Error::Auth(lib_auth::Error::Session(
-                lib_auth::errors::SessionError::Revoked
-            ))
+            crate::Error::Auth(lib_auth::Error::Session(SessionError::Revoked))
         ));
+    }
+
+    #[sqlx::test]
+    async fn refresh_expired(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+        let user_id = make_user(&pool, tenant).await;
+
+        let svc = make_session_service(pool.clone());
+        let (session, secret) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // форсим expires_at в прошлое
+        sqlx::query(
+            "UPDATE sessions SET expires_at = now() - interval '1 hour'
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant.as_u32() as i64)
+        .bind(session.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let check = svc
+            .find_for_refresh(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+        let err = svc
+            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Session(SessionError::Expired))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn refresh_revokes_when_max_lifetime_reached(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+        let user_id = make_user(&pool, tenant).await;
+
+        let svc = make_session_service(pool.clone());
+        let (session, secret) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // `sessions_protect_created_at` — BEFORE UPDATE триггер, который
+        // откатывает `NEW.created_at = OLD.created_at`. Чтобы тест мог
+        // сдвинуть created_at в прошлое (за hard cap), временно его снимаем.
+        sqlx::query("ALTER TABLE sessions DISABLE TRIGGER sessions_protect_created_at")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let res = sqlx::query(
+            "UPDATE sessions
+             SET created_at = now() - interval '2 years',
+                 expires_at = now() + interval '1 hour'
+             WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant.as_u32() as i64)
+        .bind(session.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query("ALTER TABLE sessions ENABLE TRIGGER sessions_protect_created_at")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(res.rows_affected(), 1, "UPDATE must affect the session");
+
+        let check = svc
+            .find_for_refresh(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+
+        // Sanity check: created_at реально сдвинулся в прошлое.
+        assert!(
+            check.created_at < chrono::Utc::now() - chrono::Duration::days(700),
+            "trigger disable failed: created_at = {}, expected < {}",
+            check.created_at,
+            chrono::Utc::now() - chrono::Duration::days(700)
+        );
+
+        let err = svc
+            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Session(SessionError::Expired))
+        ));
+
+        let after = svc
+            .find_by_id(tenant, SessionId::from_uuid(session.id))
+            .await
+            .unwrap();
+        assert!(after.is_revoked);
     }
 
     // =============================================================
@@ -533,14 +758,19 @@ mod tests {
     // =============================================================
 
     #[sqlx::test]
-    async fn revoke_by_pk_marks_revoked(pool: PgPool) {
+    async fn revoke_by_pk_marks_revoked_and_clears_hash(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
 
-        let svc = SessionService::new(pool.clone());
+        let svc = make_session_service(pool.clone());
         let (session, _) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
@@ -557,23 +787,38 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn revoke_all_except_keeps_current(pool: PgPool) {
+    async fn revoke_all_except_keeps_current(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
 
-        let svc = SessionService::new(pool.clone());
+        let svc = make_session_service(pool.clone());
 
         let (s1, _) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
             .await
             .unwrap();
         let (s2, _) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
             .await
             .unwrap();
         let (s3, _) = svc
-            .create(&validated(user_id, tenant), client, None, None)
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
             .await
             .unwrap();
 
@@ -582,78 +827,115 @@ mod tests {
             .revoke_all_except(tenant, user_id, current)
             .await
             .unwrap();
-
         assert_eq!(revoked, 2);
 
-        let after1 = svc
-            .find_by_id(tenant, SessionId::from_uuid(s1.id))
-            .await
-            .unwrap();
-        let after2 = svc
-            .find_by_id(tenant, SessionId::from_uuid(s2.id))
-            .await
-            .unwrap();
-        let after3 = svc
-            .find_by_id(tenant, SessionId::from_uuid(s3.id))
-            .await
-            .unwrap();
-
-        assert!(after1.is_revoked);
-        assert!(!after2.is_revoked, "current session must be kept");
-        assert!(after3.is_revoked);
+        assert!(
+            svc.find_by_id(tenant, SessionId::from_uuid(s1.id))
+                .await
+                .unwrap()
+                .is_revoked
+        );
+        assert!(
+            !svc.find_by_id(tenant, SessionId::from_uuid(s2.id))
+                .await
+                .unwrap()
+                .is_revoked
+        );
+        assert!(
+            svc.find_by_id(tenant, SessionId::from_uuid(s3.id))
+                .await
+                .unwrap()
+                .is_revoked
+        );
     }
 
     #[sqlx::test]
-    async fn session_isolated_between_tenants(pool: PgPool) {
+    async fn revoke_all_except_zero_when_no_other_sessions(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+        let user_id = make_user(&pool, tenant).await;
+
+        let svc = make_session_service(pool.clone());
+        let (s, _) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let revoked = svc
+            .revoke_all_except(tenant, user_id, SessionId::from_uuid(s.id))
+            .await
+            .unwrap();
+        assert_eq!(revoked, 0);
+    }
+
+    #[sqlx::test]
+    async fn revoke_all_except_skips_already_revoked(pool: sqlx::PgPool) {
+        let tenant = make_tenant(&pool, "t1").await;
+        let client = make_client(&pool, tenant).await;
+        let user_id = make_user(&pool, tenant).await;
+
+        let svc = make_session_service(pool.clone());
+
+        let (s1, _) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let (s2, _) = svc
+            .create(
+                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
+                client,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        // already revoked
+        svc.revoke_by_pk(s1.tenant_id, s1.id).await.unwrap();
+
+        // s2 — current
+        let revoked = svc
+            .revoke_all_except(tenant, user_id, SessionId::from_uuid(s2.id))
+            .await
+            .unwrap();
+
+        // s1 уже был revoked — не считаем
+        assert_eq!(revoked, 0);
+    }
+
+    // =============================================================
+    // tenant isolation
+    // =============================================================
+
+    #[sqlx::test]
+    async fn session_isolated_between_tenants(pool: sqlx::PgPool) {
         let ta = make_tenant(&pool, "a").await;
         let tb = make_tenant(&pool, "b").await;
         let ca = make_client(&pool, ta).await;
         let ua = make_user(&pool, ta).await;
 
-        let svc = SessionService::new(pool.clone());
+        let svc = make_session_service(pool.clone());
         let (s, _) = svc
-            .create(&validated(ua, ta), ca, None, None)
+            .create(&validated(ua, ta, DEFAULT_SESSION_PERMS), ca, None, None)
             .await
             .unwrap();
 
-        // Пытаемся найти сессию через другой тенант — пусто
         let r = svc.find_by_id(tb, SessionId::from_uuid(s.id)).await;
         assert!(matches!(
             r,
             Err(crate::Error::Auth(lib_auth::Error::Session(
-                lib_auth::errors::SessionError::NotFound
+                SessionError::NotFound
             )))
         ));
-    }
-
-    #[sqlx::test]
-    async fn refresh_preserves_ip_and_ua(pool: PgPool) {
-        let tenant = make_tenant(&pool, "t1").await;
-        let client = make_client(&pool, tenant).await;
-        let user_id = make_user(&pool, tenant).await;
-
-        let svc = SessionService::new(pool.clone());
-        let (session, secret) = svc
-            .create(
-                &validated(user_id, tenant),
-                client,
-                Some("1.2.3.4".into()),
-                Some("UA".into()),
-            )
-            .await
-            .unwrap();
-
-        let check = svc
-            .find_for_refresh(tenant, SessionId::from_uuid(session.id))
-            .await
-            .unwrap();
-        let _ = svc.refresh(&check, &secret).await.unwrap();
-
-        let after = svc
-            .find_by_id(tenant, SessionId::from_uuid(session.id))
-            .await
-            .unwrap();
-        assert_eq!(after.ip_address.as_deref(), Some("1.2.3.4"));
-        assert_eq!(after.user_agent.as_deref(), Some("UA"));
     }
 }

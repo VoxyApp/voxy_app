@@ -279,7 +279,7 @@ impl ResponseType {
 
 // region:    --- Prompt
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Prompt {
     #[serde(rename = "none")]
     None,

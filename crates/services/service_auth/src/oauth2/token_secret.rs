@@ -87,3 +87,44 @@ pub async fn take_token_secret(redis: &RedisClient, nonce: &Nonce) -> Result<Opt
         None => Ok(None),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn redis() -> grapple_db::redis::Client {
+        grapple_db::redis::Client::default().await.expect("redis")
+    }
+
+    #[tokio::test]
+    async fn store_and_take_roundtrip() {
+        let redis = redis().await;
+        let nonce = Nonce::try_rand().unwrap();
+        let secret = TokenSecret::try_rand().unwrap();
+
+        store_token_secret(&redis, &nonce, &secret).await.unwrap();
+
+        let taken = take_token_secret(&redis, &nonce).await.unwrap();
+        assert!(taken.is_some());
+        assert_eq!(taken.unwrap().as_bytes(), secret.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn take_is_one_shot() {
+        let redis = redis().await;
+        let nonce = Nonce::try_rand().unwrap();
+        let secret = TokenSecret::try_rand().unwrap();
+
+        store_token_secret(&redis, &nonce, &secret).await.unwrap();
+
+        assert!(take_token_secret(&redis, &nonce).await.unwrap().is_some());
+        assert!(take_token_secret(&redis, &nonce).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn take_unknown_nonce_returns_none() {
+        let redis = redis().await;
+        let nonce = Nonce::try_rand().unwrap();
+        assert!(take_token_secret(&redis, &nonce).await.unwrap().is_none());
+    }
+}

@@ -66,3 +66,68 @@ pub async fn load_common_passwords(path: &str) -> crate::Result<HashSet<String>>
 
     Ok(set)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[tokio::test]
+    async fn load_parses_lines() {
+        let mut f = NamedTempFile::new().unwrap();
+        writeln!(f, "password").unwrap();
+        writeln!(f, "  spaces  ").unwrap();
+        writeln!(f, "# comment").unwrap();
+        writeln!(f).unwrap();
+        writeln!(f, "PASSWORD").unwrap();
+        f.flush().unwrap();
+
+        let set = load_common_passwords(f.path().to_str().unwrap())
+            .await
+            .unwrap();
+
+        assert!(set.contains("password"));
+        assert!(set.contains("spaces"));
+        assert!(!set.contains("comment"));
+        assert_eq!(
+            set.len(),
+            2,
+            "PASSWORD и password — один и тот же после lowercase"
+        );
+    }
+
+    #[tokio::test]
+    async fn load_empty_file_errors() {
+        let f = NamedTempFile::new().unwrap();
+        let err = load_common_passwords(f.path().to_str().unwrap())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, crate::Error::Internal(_)));
+    }
+
+    #[tokio::test]
+    async fn load_missing_file_errors() {
+        let err = load_common_passwords("/tmp/nonexistent_xyz_12345")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, crate::Error::Io(_)));
+    }
+
+    #[tokio::test]
+    async fn load_skips_comments_and_empty_lines() {
+        let mut f = NamedTempFile::new().unwrap();
+        writeln!(f, "# header").unwrap();
+        writeln!(f).unwrap();
+        writeln!(f, "  # indented comment").unwrap();
+        writeln!(f, "realpassword").unwrap();
+        f.flush().unwrap();
+
+        let set = load_common_passwords(f.path().to_str().unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(set.len(), 1);
+        assert!(set.contains("realpassword"));
+    }
+}

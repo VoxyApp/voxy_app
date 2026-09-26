@@ -60,14 +60,6 @@ pub async fn first_authorize(
 ) -> Result<impl IntoResponse> {
     debug!(?params, "first_authorize");
 
-    // Валидация параметров
-    let uri = params.redirect_uri.as_str()?;
-    let mut errors = validator::ValidationErrors::new();
-    validate::redirect_uri(&mut errors, uri);
-    if !errors.is_empty() {
-        return Err(Error::Validation(errors));
-    }
-
     let ctx_opt = ctx.ok().map(|c| c.0);
     let outcome = oauth2_service
         .handle_authorize_first(params, tenant_id, ctx_opt, &cookies)

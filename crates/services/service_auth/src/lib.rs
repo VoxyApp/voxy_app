@@ -10,5 +10,8 @@ pub mod web;
 mod config;
 mod error;
 
+#[cfg(test)]
+mod test_utils;
+
 pub use config::{ServiceConfig, service_config};
 pub use error::{Error, Result};

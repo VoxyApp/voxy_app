@@ -33,6 +33,8 @@ pub enum ClientError {
     USER_NOT_FOUND,
 
     // ==================== /authorize ====================
+    LOGIN_REQUIRED,
+    CONSENT_REQUIRED,
     CLIENT_DEACTIVATED,
     CLIENT_NOT_FOUND,
     STATE_NOT_FOUND,
