@@ -26,13 +26,9 @@ impl ClientService {
         tenant_id: TenantId,
         redirect_uri: &str,
     ) -> Result<DbClientAuthorize> {
-        let client = DbClientAuthorize::find_by_pk(
-            &self.pool,
-            tenant_id.as_u32() as i64,
-            client_id.as_uuid(),
-        )
-        .await?
-        .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
+        let client = DbClientAuthorize::find_by_pk(&self.pool, tenant_id, client_id)
+            .await?
+            .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
 
         if !client.is_active {
             return Err(Error::Auth(AuthorizeError::ClientIsDeactivated.into()));
@@ -51,10 +47,9 @@ impl ClientService {
         tenant_id: TenantId,
         client_secret: Option<&[u8]>,
     ) -> Result<DbClientToken> {
-        let mut client =
-            DbClientToken::find_by_pk(&self.pool, tenant_id.as_u32() as i64, client_id.as_uuid())
-                .await?
-                .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
+        let mut client = DbClientToken::find_by_pk(&self.pool, tenant_id, client_id)
+            .await?
+            .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
 
         if !client.is_active {
             return Err(Error::Auth(TokenError::ClientDeactivated.into()));
@@ -126,6 +121,7 @@ mod tests {
         PermMask,
         identifiers::{ClientId, IdUuid},
     };
+    use lib_sqlx::AsDb;
 
     use super::ClientService;
     use crate::test_utils::*;
@@ -145,7 +141,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(found.id, client.as_uuid());
+        assert_eq!(found.id, client.as_db());
         assert!(PermMask::from_bytes(found.perms).has_all_mask(PermMask::from_bits(0b0011)));
     }
 
@@ -171,8 +167,8 @@ mod tests {
         let client = make_client(&pool, tenant).await;
 
         sqlx::query("UPDATE clients SET is_active = false WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant.as_u32() as i64)
-            .bind(client.as_uuid())
+            .bind(tenant.as_db())
+            .bind(client.as_db())
             .execute(&pool)
             .await
             .unwrap();
@@ -222,7 +218,7 @@ mod tests {
         let svc = make_client_service(pool);
         let found = svc.validate_for_token(client, tenant, None).await.unwrap();
 
-        assert_eq!(found.id, client.as_uuid());
+        assert_eq!(found.id, client.as_db());
     }
 
     #[sqlx::test]
@@ -247,8 +243,8 @@ mod tests {
         let client = make_client(&pool, tenant).await;
 
         sqlx::query("UPDATE clients SET is_active = false WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant.as_u32() as i64)
-            .bind(client.as_uuid())
+            .bind(tenant.as_db())
+            .bind(client.as_db())
             .execute(&pool)
             .await
             .unwrap();
@@ -341,7 +337,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(found.id, client.as_uuid());
+        assert_eq!(found.id, client.as_db());
     }
 
     #[sqlx::test]

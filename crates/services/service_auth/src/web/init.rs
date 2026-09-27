@@ -9,6 +9,7 @@ use lib_protocol::{
     identifiers::{ClientId, IdUuid, TenantId},
     uuid,
 };
+use lib_sqlx::FromDb;
 use lib_sqlx::sqlx::PgPool;
 use lib_token::keystore::{KeyFile, KeyStore, KeyStoreConfig};
 use tracing_subscriber::EnvFilter;
@@ -86,7 +87,7 @@ pub async fn init_tenants(pool: &PgPool) -> Result<TenantCache> {
         if t.is_deleted || t.id == 0 {
             continue;
         }
-        let tid = TenantId::new(t.id as u32);
+        let tid = t.id();
         tenant_cache.insert(t.subdomain, tid);
         count += 1;
     }
@@ -108,9 +109,9 @@ pub async fn init_clients(pool: &PgPool, redis: &RedisClient) -> Result<Arc<Allo
             .fetch_all(pool)
             .await?;
 
-    let client_ids: HashSet<ClientId> = rows
+    let client_ids: HashSet<(TenantId, ClientId)> = rows
         .into_iter()
-        .map(|(_, id)| ClientId::from_uuid(id))
+        .map(|(tenant_id, id)| (TenantId::from_db(tenant_id), ClientId::from_db(id)))
         .collect();
 
     tracing::info!(?client_ids, "Allowed clients");

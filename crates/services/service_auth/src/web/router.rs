@@ -66,7 +66,7 @@ mod tests {
     use crate::test_utils::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
-    use lib_protocol::identifiers::IdUuid;
+    use lib_protocol::identifiers::{IdUuid, TenantId};
     use tower::ServiceExt;
 
     async fn app(pool: sqlx::PgPool) -> Router {
@@ -208,7 +208,7 @@ mod tests {
         // Готовим client_id и кладём его в allow-list
         let client_id = lib_protocol::identifiers::ClientId::now_v7();
         let mut allowed = crate::web::AllowedClients::default();
-        allowed.add(client_id);
+        allowed.add(TenantId::SERVICE, client_id);
         let state = crate::state::AppState {
             allowed_clients: std::sync::Arc::new(allowed),
             ..state
@@ -221,7 +221,7 @@ mod tests {
             lib_protocol::identifiers::SessionId::now_v7(),
             client_id,
             lib_protocol::PermMask::none(),
-            attrs(lib_protocol::identifiers::TenantId::SERVICE),
+            attrs(TenantId::SERVICE),
         );
         let token = state
             .ks

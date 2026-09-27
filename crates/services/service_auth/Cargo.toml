@@ -11,6 +11,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["dev"]
+dev = []
+
 [dependencies]
 # -- My libs
 grapple_utils = { workspace = true }
@@ -24,7 +28,7 @@ lib_protocol = {
 lib_crypto = { workspace = true }
 lib_auth = { workspace = true }
 lib_token = { workspace = true }
-lib_sqlx = { workspace = true }
+lib_sqlx = { workspace = true, features = ["filter"] }
 
 # -- Async
 tokio = { workspace = true }

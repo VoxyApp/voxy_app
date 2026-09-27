@@ -7,6 +7,10 @@ description = "Proc-macro: SQL constants + CRUD methods for sqlx"
 authors.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+filter = []
+
 [lib]
 proc-macro = true
 

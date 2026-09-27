@@ -16,14 +16,14 @@ pub fn generate(
         .iter()
         .map(|&i| {
             let name = &fields[i].rust_name;
-            let ty = fields[i].param_type();
+            let ty = fields[i].public_param_type();
             quote! { #name: #ty }
         })
         .collect();
 
     let pk_binds: Vec<_> = pk_indices
         .iter()
-        .map(|&i| fields[i].bind_expr_param())
+        .map(|&i| fields[i].db_bind_expr_param())
         .collect();
 
     let l_select = LitStr::new(&sql::select(table, fields), Span::call_site());
@@ -40,8 +40,8 @@ pub fn generate(
         let scope_idx = pk_indices[0];
         let scope_field = &fields[scope_idx];
         let scope_name = &scope_field.rust_name;
-        let scope_ty = scope_field.param_type();
-        let scope_bind = scope_field.bind_expr_param();
+        let scope_ty = scope_field.public_param_type();
+        let scope_bind = scope_field.db_bind_expr_param();
 
         let l_select_in_scope = LitStr::new(
             &sql::select_in_scope(table, fields, scope_idx),

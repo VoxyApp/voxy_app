@@ -1,8 +1,23 @@
+use lib_sqlx::{AsDb, FromDb};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[repr(transparent)]
 pub struct Flags(pub u16);
+
+impl FromDb<i32> for Flags {
+    #[inline(always)]
+    fn from_db(value: i32) -> Self {
+        Self(value as u16)
+    }
+}
+
+impl AsDb<i32> for Flags {
+    #[inline(always)]
+    fn as_db(self) -> i32 {
+        self.0 as i32
+    }
+}
 
 impl Flags {
     // Базовые флаги

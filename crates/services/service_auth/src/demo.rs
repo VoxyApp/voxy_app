@@ -12,7 +12,7 @@ use lib_protocol::{
     identifiers::{IdUuid, TenantId, UserId},
     uuid,
 };
-use lib_sqlx::sqlx::PgPool;
+use lib_sqlx::{AsDb, sqlx::PgPool};
 
 use crate::db::models::role::{DbRole, DbRolePerms};
 use crate::db::models::tenant::DbTenant;
@@ -25,19 +25,17 @@ use crate::services::UserService;
 /// чтобы demo не зависело от пароля. Использует те же шаги, что
 /// `UserService::aggregate_user_perms`.
 async fn user_perms(pool: &PgPool, tenant_id: TenantId, user_id: UserId) -> Result<PermMask> {
-    let links =
-        DbUserRoleId::find_all_by_user_id(pool, tenant_id.as_u32() as i64, user_id.as_uuid())
-            .await?;
+    let links = DbUserRoleId::find_all_by_user_id(pool, tenant_id, user_id).await?;
 
     if links.is_empty() {
         return Ok(PermMask::none());
     }
 
-    let all = DbRolePerms::find_all_in_scope(pool, tenant_id.as_u32() as i64).await?;
+    let all = DbRolePerms::find_all_in_scope(pool, tenant_id).await?;
     let mut mask = PermMask::none();
     for link in links {
         if let Some(role) = all.iter().find(|r| r.id == link.role_id) {
-            mask = mask | PermMask::from_bytes(role.perms);
+            mask = mask | role.perms();
         }
     }
     Ok(mask)
@@ -80,20 +78,19 @@ pub async fn run(pool: &PgPool) -> Result<()> {
         },
     )
     .await?;
-    let ta = TenantId::new(ta as u32);
     tracing::info!("✅ tenant A = {}", ta);
 
     // Роли тенанта A: admin (много прав), viewer (только чтение), editor (чтение+запись).
     let role_a_admin = DbRole::insert(
         pool,
         DbRole {
-            tenant_id: ta.as_u32() as i64,
+            tenant_id: ta.as_db(),
             id: uuid::Uuid::nil(),
             title: "admin".into(),
             description: Some("Full access".into()),
             perms: mask_to_bytes(0b1111),
             created_at: Utc::now(),
-            created_by: actor.as_uuid(),
+            created_by: actor.as_db(),
             updated_at: None,
             updated_by: None,
         },
@@ -102,13 +99,13 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     let role_a_viewer = DbRole::insert(
         pool,
         DbRole {
-            tenant_id: ta.as_u32() as i64,
+            tenant_id: ta.as_db(),
             id: uuid::Uuid::nil(),
             title: "viewer".into(),
             description: Some("Read only".into()),
             perms: mask_to_bytes(0b0001),
             created_at: Utc::now(),
-            created_by: actor.as_uuid(),
+            created_by: actor.as_db(),
             updated_at: None,
             updated_by: None,
         },
@@ -117,13 +114,13 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     let role_a_editor = DbRole::insert(
         pool,
         DbRole {
-            tenant_id: ta.as_u32() as i64,
+            tenant_id: ta.as_db(),
             id: uuid::Uuid::nil(),
             title: "editor".into(),
             description: Some("Read+write".into()),
             perms: mask_to_bytes(0b0011),
             created_at: Utc::now(),
-            created_by: actor.as_uuid(),
+            created_by: actor.as_db(),
             updated_at: None,
             updated_by: None,
         },
@@ -140,7 +137,7 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     let user_a = DbUser::insert(
         pool,
         DbUser {
-            tenant_id: ta.as_u32() as i64,
+            tenant_id: ta.as_db(),
             id: uuid::Uuid::nil(),
             username: "alice".into(),
             emails: vec!["alice@alpha.local".into()],
@@ -158,7 +155,6 @@ pub async fn run(pool: &PgPool) -> Result<()> {
         },
     )
     .await?;
-    let user_a = UserId::from_uuid(user_a);
     tracing::info!("✅ tenant A user = {}", user_a);
 
     // ============================================================
@@ -177,7 +173,6 @@ pub async fn run(pool: &PgPool) -> Result<()> {
         },
     )
     .await?;
-    let tb = TenantId::new(tb as u32);
     tracing::info!("✅ tenant B = {}", tb);
 
     // Роли тенанта B: admin (другие права!), manager, support.
@@ -186,13 +181,13 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     let role_b_admin = DbRole::insert(
         pool,
         DbRole {
-            tenant_id: tb.as_u32() as i64,
+            tenant_id: tb.as_db(),
             id: uuid::Uuid::nil(),
             title: "admin".into(), // тот же title, что у A!
             description: Some("Beta admin".into()),
             perms: mask_to_bytes(0b1110), // другие биты
             created_at: Utc::now(),
-            created_by: actor.as_uuid(),
+            created_by: actor.as_db(),
             updated_at: None,
             updated_by: None,
         },
@@ -201,13 +196,13 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     let role_b_manager = DbRole::insert(
         pool,
         DbRole {
-            tenant_id: tb.as_u32() as i64,
+            tenant_id: tb.as_db(),
             id: uuid::Uuid::nil(),
             title: "manager".into(),
             description: Some("Manager".into()),
             perms: mask_to_bytes(0b0100),
             created_at: Utc::now(),
-            created_by: actor.as_uuid(),
+            created_by: actor.as_db(),
             updated_at: None,
             updated_by: None,
         },
@@ -223,7 +218,7 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     let user_b = DbUser::insert(
         pool,
         DbUser {
-            tenant_id: tb.as_u32() as i64,
+            tenant_id: tb.as_db(),
             id: uuid::Uuid::nil(),
             username: "bob".into(),
             emails: vec!["bob@beta.local".into()],
@@ -241,7 +236,6 @@ pub async fn run(pool: &PgPool) -> Result<()> {
         },
     )
     .await?;
-    let user_b = UserId::from_uuid(user_b);
     tracing::info!("✅ tenant B user = {}", user_b);
 
     // ============================================================
@@ -253,11 +247,11 @@ pub async fn run(pool: &PgPool) -> Result<()> {
         DbUserRole::insert(
             pool,
             DbUserRole {
-                tenant_id: ta.as_u32() as i64,
-                user_id: user_a.as_uuid(),
-                role_id,
+                tenant_id: ta.as_db(),
+                user_id: user_a.as_db(),
+                role_id: role_id.as_db(),
                 created_at: Utc::now(),
-                created_by: actor.as_uuid(),
+                created_by: actor.as_db(),
                 updated_at: None,
                 updated_by: None,
             },
@@ -267,11 +261,11 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     DbUserRole::insert(
         pool,
         DbUserRole {
-            tenant_id: tb.as_u32() as i64,
-            user_id: user_b.as_uuid(),
-            role_id: role_b_admin,
+            tenant_id: tb.as_db(),
+            user_id: user_b.as_db(),
+            role_id: role_b_admin.as_db(),
             created_at: Utc::now(),
-            created_by: actor.as_uuid(),
+            created_by: actor.as_db(),
             updated_at: None,
             updated_by: None,
         },
@@ -296,7 +290,7 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     // ============================================================
     // Убираем роль у alice: editor → остаётся только viewer
     // ============================================================
-    DbUserRole::delete_by_pk(pool, ta.as_u32() as i64, user_a.as_uuid(), role_a_editor).await?;
+    DbUserRole::delete_by_pk(pool, ta, user_a, role_a_editor).await?;
     let a_after = user_perms(pool, ta, user_a).await?;
     tracing::info!("── perms AFTER remove editor from alice ──");
     tracing::info!("  alice: {}", bits(a_after));
@@ -314,16 +308,16 @@ pub async fn run(pool: &PgPool) -> Result<()> {
         role_a_admin, role_b_admin,
         "different role ids for same title"
     );
-    let a_admins = DbRole::find_all_in_scope(pool, ta.as_u32() as i64).await?;
-    let b_admins = DbRole::find_all_in_scope(pool, tb.as_u32() as i64).await?;
+    let a_admins = DbRole::find_all_in_scope(pool, ta).await?;
+    let b_admins = DbRole::find_all_in_scope(pool, tb).await?;
     assert_eq!(a_admins.len(), 3, "A must have 3 roles");
     assert_eq!(b_admins.len(), 2, "B must have 2 roles");
     assert!(
-        a_admins.iter().all(|r| r.tenant_id == ta.as_u32() as i64),
+        a_admins.iter().all(|r| r.tenant_id == ta.as_db()),
         "A roles leak"
     );
     assert!(
-        b_admins.iter().all(|r| r.tenant_id == tb.as_u32() as i64),
+        b_admins.iter().all(|r| r.tenant_id == tb.as_db()),
         "B roles leak"
     );
 

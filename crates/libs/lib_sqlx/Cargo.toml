@@ -8,14 +8,24 @@ authors.workspace = true
 readme.workspace = true
 repository.workspace = true
 
+[features]
+default = ["full"]
+full = ["core", "sqlx", "filter"]
+
+# Core: только AsDb / TryFromDb, без SQLx
+core = ["dep:lib_sqlx_core"]
+
+# SQLx: реэкспорт sqlx + макросы Repo / AsDomain
+sqlx = ["dep:lib_sqlx_macro", "dep:sqlx", "core"]
+
+filter = ["sqlx", "lib_sqlx_core/filter", "lib_sqlx_macro/filter"]
+
 [lints]
 workspace = true
 
 [dependencies]
-lib_sqlx_macro = {path = "./lib_sqlx_macro"}
-lib_protocol = {
-    workspace = true,
-    features = ["types"]}
+lib_sqlx_core = { path = "./lib_sqlx_core", optional = true }
+lib_sqlx_macro = { path = "./lib_sqlx_macro", optional = true }
 
 # -- Tracing
 tracing = { workspace = true }
@@ -24,7 +34,7 @@ tracing = { workspace = true }
 derive_more = { workspace = true }
 chrono = { workspace = true }
 
-sqlx = { version = "0.9.0", features = [
+sqlx = { version = "0.9.0", optional = true, features = [
     "runtime-tokio",
     "tls-rustls",
     "postgres",

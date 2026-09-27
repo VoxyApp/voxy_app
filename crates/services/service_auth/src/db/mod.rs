@@ -1,7 +1,9 @@
 // pub mod bench;
 pub mod converters;
+pub mod filters;
 pub mod models;
 pub mod reset;
+pub mod seed;
 
 use crate::config::ServiceConfig;
 use crate::{Error, Result};

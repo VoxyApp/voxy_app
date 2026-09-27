@@ -3,7 +3,7 @@ use lib_protocol::{
     identifiers::{IdUuid, TenantId, UserId},
     uuid,
 };
-use lib_sqlx::macros::Repo;
+use lib_sqlx::{TryFromDb, core::FromDb, macros::Repo};
 
 // =============================================================
 // Полная строка
@@ -13,15 +13,20 @@ use lib_sqlx::macros::Repo;
 #[table("users")]
 #[pk(tenant_id, id)]
 pub struct DbUser {
+    #[db_type(TenantId)]
     pub tenant_id: i64,
     #[repo(returning)]
+    #[db_type(UserId)]
     pub id: uuid::Uuid,
     #[unique]
     pub username: String,
     pub emails: Vec<String>,
     #[index]
+    #[db_type(Region, safe)]
     pub region: i16,
+    #[db_type(TrustLevel, safe)]
     pub trust_level: i16,
+    #[db_type(Flags)]
     pub flags: i32,
     pub is_active: bool,
     pub is_deleted: bool,
@@ -30,6 +35,7 @@ pub struct DbUser {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[db_type(UserId)]
     pub deleted_by: Option<uuid::Uuid>,
 }
 
@@ -42,12 +48,18 @@ pub struct DbUser {
 #[repo(partial)]
 #[pk(tenant_id, id)]
 pub struct DbUserValidate {
+    #[db_type(TenantId)]
     pub tenant_id: i64,
+    #[db_type(UserId)]
     pub id: uuid::Uuid,
     #[unique]
     pub username: String,
+    #[index]
+    #[db_type(Region, safe)]
     pub region: i16,
+    #[db_type(TrustLevel, safe)]
     pub trust_level: i16,
+    #[db_type(Flags)]
     pub flags: i32,
     pub is_active: bool,
     pub is_deleted: bool,
@@ -62,7 +74,9 @@ pub struct DbUserValidate {
 #[repo(partial)]
 #[pk(tenant_id, id)]
 pub struct DbUserLogin {
+    #[db_type(TenantId)]
     pub tenant_id: i64,
+    #[db_type(UserId)]
     pub id: uuid::Uuid,
     #[unique]
     pub username: String,
@@ -70,8 +84,12 @@ pub struct DbUserLogin {
     pub pwd_salt: Option<uuid::Uuid>,
     pub is_active: bool,
     pub is_deleted: bool,
+    #[index]
+    #[db_type(Region, safe)]
     pub region: i16,
+    #[db_type(TrustLevel, safe)]
     pub trust_level: i16,
+    #[db_type(Flags)]
     pub flags: i32,
 }
 
@@ -84,7 +102,9 @@ pub struct DbUserLogin {
 #[repo(partial)]
 #[pk(tenant_id, id)]
 pub struct DbUserPassword {
+    #[db_type(TenantId)]
     pub tenant_id: i64,
+    #[db_type(UserId)]
     pub id: uuid::Uuid,
     pub pwd_hash: Option<String>,
     pub pwd_salt: Option<uuid::Uuid>,
@@ -107,22 +127,22 @@ pub trait UserRow {
 
 impl UserRow for DbUserValidate {
     fn tenant_id(&self) -> TenantId {
-        TenantId::new(self.tenant_id as u32)
+        self.tenant_id()
     }
     fn id(&self) -> UserId {
-        UserId::from_uuid(self.id)
+        self.id()
     }
     fn username(&self) -> &str {
         &self.username
     }
     fn region(&self) -> Region {
-        Region::try_from(self.region as u8).unwrap_or(Region::Unknown)
+        Region::try_from_db(self.region).unwrap_or_default()
     }
     fn trust_level(&self) -> TrustLevel {
-        TrustLevel::try_from(self.trust_level as u8).unwrap_or(TrustLevel::Guest)
+        TrustLevel::try_from_db(self.trust_level).unwrap_or_default()
     }
     fn flags(&self) -> Flags {
-        Flags(self.flags as u16)
+        self.flags()
     }
     fn is_active(&self) -> bool {
         self.is_active
@@ -134,22 +154,22 @@ impl UserRow for DbUserValidate {
 
 impl UserRow for DbUserLogin {
     fn tenant_id(&self) -> TenantId {
-        TenantId::new(self.tenant_id as u32)
+        self.tenant_id()
     }
     fn id(&self) -> UserId {
-        UserId::from_uuid(self.id)
+        self.id()
     }
     fn username(&self) -> &str {
         &self.username
     }
     fn region(&self) -> Region {
-        Region::try_from(self.region as u8).unwrap_or(Region::Unknown)
+        Region::try_from_db(self.region).unwrap_or_default()
     }
     fn trust_level(&self) -> TrustLevel {
-        TrustLevel::try_from(self.trust_level as u8).unwrap_or(TrustLevel::Guest)
+        TrustLevel::try_from_db(self.trust_level).unwrap_or_default()
     }
     fn flags(&self) -> Flags {
-        Flags(self.flags as u16)
+        self.flags()
     }
     fn is_active(&self) -> bool {
         self.is_active

@@ -4,8 +4,9 @@ use std::sync::Arc;
 use grapple_pwd::{ContentToHash, Hasher, SchemeStatus};
 use lib_auth::errors::{AuthorizeError, LoginError, NotFoundError};
 use lib_protocol::bytes::Bytes;
-use lib_protocol::identifiers::{IdUuid, TenantId, UserId};
+use lib_protocol::identifiers::{IdUuid, RoleId, TenantId, UserId};
 use lib_protocol::{Flags, PermMask, Region, TrustLevel, uuid};
+use lib_sqlx::AsDb;
 use lib_token::Attributes;
 use sqlx::PgPool;
 
@@ -42,10 +43,9 @@ impl UserService {
         tenant_id: TenantId,
         requested_perms: Option<PermMask>,
     ) -> Result<ValidatedUser> {
-        let db =
-            DbUserValidate::find_by_pk(&self.pool, tenant_id.as_u32() as i64, user_id.as_uuid())
-                .await?
-                .ok_or_else(|| Error::Auth(NotFoundError::User.into()))?;
+        let db = DbUserValidate::find_by_pk(&self.pool, tenant_id, user_id)
+            .await?
+            .ok_or_else(|| Error::Auth(NotFoundError::User.into()))?;
 
         self.finalize(db, requested_perms).await
     }
@@ -54,15 +54,15 @@ impl UserService {
         &self,
         tenant_id: TenantId,
         user_id: UserId,
-        role_id: uuid::Uuid,
+        role_id: RoleId,
         created_by: UserId,
     ) -> Result<()> {
         let row = DbUserRole {
-            tenant_id: tenant_id.as_u32() as i64,
-            user_id: user_id.as_uuid(),
-            role_id,
+            tenant_id: tenant_id.as_db(),
+            user_id: user_id.as_db(),
+            role_id: role_id.as_db(),
             created_at: chrono::Utc::now(),
-            created_by: created_by.as_uuid(),
+            created_by: created_by.as_db(),
             updated_at: None,
             updated_by: None,
         };
@@ -74,15 +74,9 @@ impl UserService {
         &self,
         tenant_id: TenantId,
         user_id: UserId,
-        role_id: uuid::Uuid,
+        role_id: RoleId,
     ) -> Result<()> {
-        DbUserRole::delete_by_pk(
-            &self.pool,
-            tenant_id.as_u32() as i64,
-            user_id.as_uuid(),
-            role_id,
-        )
-        .await?;
+        DbUserRole::delete_by_pk(&self.pool, tenant_id, user_id, role_id).await?;
         Ok(())
     }
 
@@ -93,7 +87,7 @@ impl UserService {
         tenant_id: TenantId,
         requested_perms: Option<PermMask>,
     ) -> Result<ValidatedUser> {
-        let login = DbUserLogin::find_by_username(&self.pool, tenant_id.as_u32() as i64, username)
+        let login = DbUserLogin::find_by_username(&self.pool, tenant_id, username)
             .await?
             .ok_or_else(|| Error::Auth(LoginError::InvalidUsername.into()))?;
 
@@ -145,8 +139,8 @@ impl UserService {
         let hashed = self.pwd_hasher.hash(content).await?;
 
         let row = DbUserPassword {
-            tenant_id: tenant_id.as_u32() as i64,
-            id: user_id.as_uuid(),
+            tenant_id: tenant_id.as_db(),
+            id: user_id.as_db(),
             pwd_hash: Some(hashed),
             pwd_salt: salt,
         };
@@ -161,28 +155,20 @@ impl UserService {
 
     async fn aggregate_user_perms(&self, tenant_id: TenantId, user_id: UserId) -> Result<PermMask> {
         // 1. role_id'ы юзера
-        let links = DbUserRoleId::find_all_by_user_id(
-            &self.pool,
-            tenant_id.as_u32() as i64,
-            user_id.as_uuid(),
-        )
-        .await?;
+        let links = DbUserRoleId::find_all_by_user_id(&self.pool, tenant_id, user_id).await?;
 
         if links.is_empty() {
             return Ok(PermMask::none());
         }
 
         // 2. все роли тенанта в HashMap<role_id, PermMask>
-        let all = DbRolePerms::find_all_in_scope(&self.pool, tenant_id.as_u32() as i64).await?;
-        let map: HashMap<uuid::Uuid, PermMask> = all
-            .into_iter()
-            .map(|r| (r.id, PermMask::from_bytes(r.perms)))
-            .collect();
+        let all = DbRolePerms::find_all_in_scope(&self.pool, tenant_id).await?;
+        let map: HashMap<RoleId, PermMask> = all.into_iter().map(|r| (r.id(), r.perms())).collect();
 
         // 3. OR
         let mut mask = PermMask::none();
         for link in links {
-            if let Some(perms) = map.get(&link.role_id) {
+            if let Some(perms) = map.get(&link.role_id()) {
                 mask = mask | *perms;
             }
         }

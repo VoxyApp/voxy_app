@@ -14,12 +14,13 @@ use chrono::Utc;
 use grapple_db::redis::Client as RedisClient;
 use lib_crypto::random::{Random, TryRandom};
 use lib_crypto::sym::StateCrypto;
-use lib_protocol::identifiers::SessionId;
+use lib_protocol::identifiers::{RoleId, SessionId};
 use lib_protocol::{
     Flags, PermMask, Region, TrustLevel,
     identifiers::{ClientId, IdUuid, TenantId, UserId},
     uuid,
 };
+use lib_sqlx::AsDb;
 use lib_sqlx::sqlx::PgPool;
 use lib_token::{
     Attributes,
@@ -44,7 +45,7 @@ use crate::{
 
 /// Создать тенант с данным subdomain. `id` назначается БД (identity).
 pub async fn make_tenant(pool: &PgPool, subdomain: &str) -> TenantId {
-    let id = DbTenant::insert(
+    DbTenant::insert(
         pool,
         DbTenant {
             id: 0,
@@ -57,9 +58,7 @@ pub async fn make_tenant(pool: &PgPool, subdomain: &str) -> TenantId {
         },
     )
     .await
-    .expect("insert tenant");
-
-    TenantId::new(id as u32)
+    .expect("insert tenant")
 }
 
 // =============================================================
@@ -119,10 +118,10 @@ pub async fn make_client_full(
     secret_hash: Option<String>,
     secret_salt: Option<uuid::Uuid>,
 ) -> ClientId {
-    let id = DbClient::insert(
+    DbClient::insert(
         pool,
         DbClient {
-            tenant_id: tenant.as_u32() as i64,
+            tenant_id: tenant.as_db(),
             id: uuid::Uuid::nil(),
             perms: perms.to_bytes(),
             is_private,
@@ -144,9 +143,7 @@ pub async fn make_client_full(
         },
     )
     .await
-    .expect("insert client");
-
-    ClientId::from_uuid(id)
+    .expect("insert client")
 }
 
 /// Хешировать client_secret для `make_private_client`.
@@ -201,10 +198,10 @@ pub async fn make_user_full(
     is_active: bool,
     is_deleted: bool,
 ) -> UserId {
-    let id = DbUser::insert(
+    DbUser::insert(
         pool,
         DbUser {
-            tenant_id: tenant.as_u32() as i64,
+            tenant_id: tenant.as_db(),
             id: uuid::Uuid::nil(),
             username: username.into(),
             emails: vec![],
@@ -222,9 +219,7 @@ pub async fn make_user_full(
         },
     )
     .await
-    .expect("insert user");
-
-    UserId::from_uuid(id)
+    .expect("insert user")
 }
 
 // =============================================================
@@ -232,7 +227,7 @@ pub async fn make_user_full(
 // =============================================================
 
 /// Роль с данным набором бит. Возвращает `role_id`.
-pub async fn make_role(pool: &PgPool, tenant: TenantId, perms: u128) -> uuid::Uuid {
+pub async fn make_role(pool: &PgPool, tenant: TenantId, perms: u128) -> RoleId {
     make_role_titled(
         pool,
         tenant,
@@ -242,16 +237,11 @@ pub async fn make_role(pool: &PgPool, tenant: TenantId, perms: u128) -> uuid::Uu
     .await
 }
 
-pub async fn make_role_titled(
-    pool: &PgPool,
-    tenant: TenantId,
-    title: &str,
-    perms: u128,
-) -> uuid::Uuid {
+pub async fn make_role_titled(pool: &PgPool, tenant: TenantId, title: &str, perms: u128) -> RoleId {
     DbRole::insert(
         pool,
         DbRole {
-            tenant_id: tenant.as_u32() as i64,
+            tenant_id: tenant.as_db(),
             id: uuid::Uuid::nil(),
             title: title.into(),
             description: None,
@@ -267,25 +257,20 @@ pub async fn make_role_titled(
 }
 
 /// Создать роль с perms и сразу привязать её к юзеру.
-pub async fn link_role(
-    pool: &PgPool,
-    tenant: TenantId,
-    user: UserId,
-    role_perms: u128,
-) -> uuid::Uuid {
+pub async fn link_role(pool: &PgPool, tenant: TenantId, user: UserId, role_perms: u128) -> RoleId {
     let role_id = make_role(pool, tenant, role_perms).await;
     attach_role(pool, tenant, user, role_id).await;
     role_id
 }
 
 /// Привязать существующую роль к юзеру.
-pub async fn attach_role(pool: &PgPool, tenant: TenantId, user: UserId, role_id: uuid::Uuid) {
+pub async fn attach_role(pool: &PgPool, tenant: TenantId, user: UserId, role_id: RoleId) {
     DbUserRole::insert(
         pool,
         DbUserRole {
-            tenant_id: tenant.as_u32() as i64,
-            user_id: user.as_uuid(),
-            role_id,
+            tenant_id: tenant.as_db(),
+            user_id: user.as_db(),
+            role_id: role_id.as_db(),
             created_at: Utc::now(),
             created_by: uuid::Uuid::nil(),
             updated_at: None,
@@ -297,8 +282,8 @@ pub async fn attach_role(pool: &PgPool, tenant: TenantId, user: UserId, role_id:
 }
 
 /// Отвязать роль от юзера.
-pub async fn detach_role(pool: &PgPool, tenant: TenantId, user: UserId, role_id: uuid::Uuid) {
-    DbUserRole::delete_by_pk(pool, tenant.as_u32() as i64, user.as_uuid(), role_id)
+pub async fn detach_role(pool: &PgPool, tenant: TenantId, user: UserId, role_id: RoleId) {
+    DbUserRole::delete_by_pk(pool, tenant, user, role_id)
         .await
         .expect("detach role");
 }

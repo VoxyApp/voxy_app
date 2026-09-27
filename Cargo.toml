@@ -101,7 +101,6 @@ sqlx = { version = "0.9.0", features = [
     "derive",
 ] }
 
-
 # ─── Crypto / hashing ───
 ed25519-dalek = { version = "2", features = ["serde"] }
 aes-gcm = "0.10.3"

@@ -3,10 +3,10 @@ use std::{collections::HashSet, sync::Arc};
 use futures::join;
 use lib_web::{
     auth::ClientSecret,
-    core::db::{scylla::ConnectionParams, ScyllaClient},
+    core::db::{ScyllaClient, scylla::ConnectionParams},
     protocol::{
-        identifiers::{ClientId, IdUuid, TenantId, UserId},
         PermMask, Random,
+        identifiers::{ClientId, IdUuid, TenantId, UserId},
     },
 };
 use tracing::debug;
@@ -57,7 +57,7 @@ async fn create_voxy_client() -> Result<ClientInfo> {
     voxy_client.is_active = true;
     voxy_client.is_private = true;
     voxy_client.require_consent = true;
-    voxy_client.perms = PermMask::all().as_uuid();
+    voxy_client.perms = PermMask::all().as_db();
 
     let client_secret = ClientSecret::rand();
     voxy_client.update_secret(&client_secret).await?;
@@ -109,7 +109,7 @@ async fn seed_roles(scylla: &ScyllaClient) -> Result<()> {
     // auth_view.set_refresh_token();
     // auth_view.set_change_password();
 
-    user_role.perms = perm_mask.as_uuid();
+    user_role.perms = perm_mask.as_db();
 
     scylla.insert_many(&[user_role], 3).await?;
 

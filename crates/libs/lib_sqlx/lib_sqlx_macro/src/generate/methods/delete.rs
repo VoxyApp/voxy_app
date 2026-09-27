@@ -15,14 +15,14 @@ pub fn generate(
         .iter()
         .map(|&i| {
             let name = &fields[i].rust_name;
-            let ty = fields[i].param_type();
+            let ty = fields[i].public_param_type();
             quote! { #name: #ty }
         })
         .collect();
 
     let pk_binds: Vec<_> = pk_indices
         .iter()
-        .map(|&i| fields[i].bind_expr_param())
+        .map(|&i| fields[i].db_bind_expr_param())
         .collect();
 
     let l_delete = LitStr::new(

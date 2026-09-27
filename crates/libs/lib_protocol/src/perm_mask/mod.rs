@@ -3,6 +3,7 @@
 //! Предоставляет тип `PermMask` для хранения 128-битной маски разрешений
 //! с удобными методами для работы с битами.
 
+use lib_sqlx::FromDb;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::ops::{BitAnd, BitOr, BitXor, Not};
@@ -46,6 +47,13 @@ pub use activity::ActivityView;
 /// Сериализуется как 16 байт для MessagePack и как число для JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PermMask(pub u128);
+
+impl FromDb<[u8; 16]> for PermMask {
+    #[inline(always)]
+    fn from_db(value: [u8; 16]) -> Self {
+        PermMask::from_bytes(value)
+    }
+}
 
 #[cfg(feature = "scylla")]
 impl From<PermMask> for charybdis::types::Blob {

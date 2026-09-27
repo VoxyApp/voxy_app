@@ -14,6 +14,16 @@ pub fn select(table: &str, fields: &[FieldInfo]) -> String {
     format!("SELECT {} FROM {}", cols, table)
 }
 
+/// `SELECT col1, col2, ... FROM tbl` — без `AS "..."`, для runtime-запросов.
+pub fn select_plain(table: &str, fields: &[FieldInfo]) -> String {
+    let cols = fields
+        .iter()
+        .map(|f| f.column_name.clone())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("SELECT {} FROM {}", cols, table)
+}
+
 pub fn select_by_pk(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
     let cols = fields
         .iter()
@@ -42,7 +52,6 @@ pub fn select_in_scope(table: &str, fields: &[FieldInfo], scope_idx: usize) -> S
 }
 
 pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
-    // INSERT: только non-returning поля
     let insert_fields: Vec<&FieldInfo> = fields.iter().filter(|f| !f.returning).collect();
 
     let cols = insert_fields
@@ -56,7 +65,6 @@ pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
 
-    // RETURNING: только returning поля
     let returning_fields: Vec<&FieldInfo> = fields.iter().filter(|f| f.returning).collect();
 
     let returning = if returning_fields.is_empty() {
@@ -143,8 +151,6 @@ fn column_expr(f: &FieldInfo) -> String {
     }
 }
 
-/// `SELECT ... FROM tbl WHERE <scope> = $1 AND <col> = $2`
-/// или `SELECT ... FROM tbl WHERE <col> = $1` (если `scope_idx = None`).
 pub fn select_by_field(
     table: &str,
     fields: &[FieldInfo],

@@ -16,8 +16,8 @@ pub fn generate_unique(
     let field = &fields[field_idx];
     let method_name = Ident::new(&format!("find_by_{}", field.column_name), Span::call_site());
     let param_name = &field.rust_name;
-    let param_ty = field.param_type();
-    let field_bind = field.bind_expr_param();
+    let param_ty = field.public_param_type();
+    let field_bind = field.db_bind_expr_param();
 
     let l_sql = LitStr::new(
         &sql::select_by_field(table, fields, field_idx, scope_idx),
@@ -28,8 +28,8 @@ pub fn generate_unique(
         Some(idx) => {
             let scope_field = &fields[idx];
             let scope_name = &scope_field.rust_name;
-            let scope_ty = scope_field.param_type();
-            let scope_bind = scope_field.bind_expr_param();
+            let scope_ty = scope_field.public_param_type();
+            let scope_bind = scope_field.db_bind_expr_param();
             (quote! { #scope_name: #scope_ty, }, quote! { #scope_bind, })
         }
         None => (quote! {}, quote! {}),
@@ -61,8 +61,8 @@ pub fn generate_index(
         Span::call_site(),
     );
     let param_name = &field.rust_name;
-    let param_ty = field.param_type();
-    let field_bind = field.bind_expr_param();
+    let param_ty = field.public_param_type();
+    let field_bind = field.db_bind_expr_param();
 
     let l_sql = LitStr::new(
         &sql::select_by_field(table, fields, field_idx, scope_idx),
@@ -73,8 +73,8 @@ pub fn generate_index(
         Some(idx) => {
             let scope_field = &fields[idx];
             let scope_name = &scope_field.rust_name;
-            let scope_ty = scope_field.param_type();
-            let scope_bind = scope_field.bind_expr_param();
+            let scope_ty = scope_field.public_param_type();
+            let scope_bind = scope_field.db_bind_expr_param();
             (quote! { #scope_name: #scope_ty, }, quote! { #scope_bind, })
         }
         None => (quote! {}, quote! {}),

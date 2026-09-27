@@ -138,8 +138,6 @@ impl OAuth2Service {
             .validate_for_token(token_state.client_id, tenant_id, client_secret)
             .await?;
 
-        let client_perms = PermMask::from_bytes(client.perms);
-
         // 8. Re-validate user (perms could have changed since /authorize)
         let user = self
             .users
@@ -147,7 +145,7 @@ impl OAuth2Service {
             .await?;
 
         // 9. Defense in depth: пересекаем всё
-        let granted = token_state.granted_perms & client_perms & user.perms;
+        let granted = token_state.granted_perms & client.perms() & user.perms;
 
         // 10. Create session
         let validated = ValidatedUser {
@@ -156,13 +154,13 @@ impl OAuth2Service {
             perms: granted,
             attributes: user.attributes,
         };
-        let client_id_typed = ClientId::from_uuid(client.id);
+        let client_id_typed = client.id();
         let (session, refresh_secret) = self
             .sessions
             .create(&validated, client_id_typed, ip, user_agent)
             .await?;
 
-        let session_id = SessionId::from_uuid(session.id);
+        let session_id = session.id();
 
         // 11. Issue tokens
         let access = self.tokens.generate_access(
@@ -227,8 +225,6 @@ impl OAuth2Service {
             .validate_for_token(refresh_payload.client_id, tenant_id, client_secret)
             .await?;
 
-        let client_perms = PermMask::from_bytes(client.perms);
-
         // 4. Load session projection (для verify + rotate)
         let check = self
             .sessions
@@ -243,11 +239,12 @@ impl OAuth2Service {
                 .await?
                 .perms
         } else {
-            // client_credentials — нет user
+            // client_credentials: user отсутствует, поэтому user_perms
+            // нейтрален для `&` — итог ограничен только client_perms.
             PermMask::all()
         };
 
-        let new_perms = client_perms & user_perms;
+        let new_perms = client.perms() & user_perms;
 
         // 6. Rotate — verify secret + extend + rotate + сохранить новые perms.
         let old_secret = SessionSecret::from_bytes(refresh_payload.secret);
@@ -263,11 +260,10 @@ impl OAuth2Service {
             .await?;
 
         let attrs = Attributes {
-            tenant_id: TenantId::new(session.tenant_id as u32),
-            region: Region::try_from(session.region as u8).unwrap_or(Region::Unknown),
-            trust_level: TrustLevel::try_from(session.trust_level as u8)
-                .unwrap_or(TrustLevel::Guest),
-            flags: Flags(session.flags as u16),
+            tenant_id: session.tenant_id(),
+            region: session.region(),
+            trust_level: session.trust_level(),
+            flags: session.flags(),
             _reserved: 0,
         };
 
@@ -326,7 +322,7 @@ impl OAuth2Service {
             flags: Flags(0),
             _reserved: 0,
         };
-        let perms = PermMask::from_bytes(client.perms);
+        let perms = client.perms();
 
         // 3. Session without user
         let (session, refresh_secret) = self
@@ -334,7 +330,7 @@ impl OAuth2Service {
             .create_for_client(client_id, attrs, perms, ip, user_agent)
             .await?;
 
-        let session_id = SessionId::from_uuid(session.id);
+        let session_id = session.id();
 
         // 4. Tokens
         let access = self
@@ -398,11 +394,9 @@ impl OAuth2Service {
             .validate_for_authorize(params.client_id, tenant_id, redirect_uri_str)
             .await?;
 
-        let client_perms = PermMask::from_bytes(client.perms);
-
         // 2. Клиент не может запросить больше, чем ему разрешено.
         if let Some(requested) = params.perms {
-            if !client_perms.has_all_mask(requested) {
+            if !client.perms().has_all_mask(requested) {
                 return Err(Error::Auth(
                     lib_auth::errors::AuthorizeError::InsufficientClientPermissions.into(),
                 ));
@@ -616,6 +610,7 @@ mod tests {
         Flags, PermMask, Region, TrustLevel,
         identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId},
     };
+    use lib_sqlx::AsDb;
     use lib_token::Attributes;
 
     use super::{ContinueOutcome, OAuth2Service};
@@ -902,8 +897,8 @@ mod tests {
             prepare_code(&svc, &redis, client, user_id, tenant, PermMask::all()).await;
 
         sqlx::query("UPDATE users SET is_active = false WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant.as_u32() as i64)
-            .bind(user_id.as_uuid())
+            .bind(tenant.as_db())
+            .bind(user_id.as_db())
             .execute(&pool)
             .await
             .unwrap();
@@ -1200,8 +1195,8 @@ mod tests {
         let client = make_private_client(&pool, tenant, hash, salt).await;
 
         sqlx::query("UPDATE clients SET is_active = false WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant.as_u32() as i64)
-            .bind(client.as_uuid())
+            .bind(tenant.as_db())
+            .bind(client.as_db())
             .execute(&pool)
             .await
             .unwrap();
@@ -1235,7 +1230,7 @@ mod tests {
             .await
             .unwrap();
 
-        let client_perms = PermMask::from_bytes(found.perms);
+        let client_perms = found.perms();
         assert!(client_perms.has_all_mask(PermMask::from_bits(0b0001)));
         assert!(!client_perms.has_all_mask(PermMask::from_bits(0b0011)));
     }
@@ -1377,8 +1372,8 @@ mod tests {
         let client = make_client(&pool, tenant).await;
 
         sqlx::query("UPDATE clients SET is_active = false WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant.as_u32() as i64)
-            .bind(client.as_uuid())
+            .bind(tenant.as_db())
+            .bind(client.as_db())
             .execute(&pool)
             .await
             .unwrap();

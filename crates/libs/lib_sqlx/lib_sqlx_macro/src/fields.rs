@@ -3,7 +3,8 @@ use quote::quote;
 use syn::{Data, DeriveInput, Fields, Ident, Result};
 
 use crate::attrs::{
-    parse_field_returning, parse_index_kind, parse_sqlx_type, IndexKind, RepoAttrs,
+    parse_db_type, parse_field_returning, parse_index_kind, parse_no_accessor, parse_sqlx_type,
+    IndexKind, RepoAttrs,
 };
 
 pub struct FieldInfo {
@@ -13,6 +14,9 @@ pub struct FieldInfo {
     pub sqlx_type: Option<String>,
     pub index_kind: Option<IndexKind>,
     pub returning: bool,
+    pub db_type: Option<syn::Path>,
+    pub db_type_safe: bool,
+    pub no_accessor: bool,
 }
 
 impl FieldInfo {
@@ -23,6 +27,20 @@ impl FieldInfo {
             TypeKind::OptString => quote! { item.#name.as_deref() },
             TypeKind::Copy => quote! { item.#name },
             TypeKind::Ref => quote! { &item.#name },
+        }
+    }
+
+    /// Expression для binding: `.as_db()` если `#[db_type]`, иначе — обычный.
+    pub fn db_bind_expr_param(&self) -> TokenStream {
+        if self.db_type.is_none() {
+            return self.bind_expr_param();
+        }
+
+        let name = &self.rust_name;
+
+        match classify_type(&self.rust_type) {
+            TypeKind::String | TypeKind::OptString => self.bind_expr_param(),
+            _ => quote! { ::lib_sqlx::AsDb::as_db(#name) },
         }
     }
 
@@ -45,6 +63,44 @@ impl FieldInfo {
                 quote! { #ty }
             }
         }
+    }
+
+    /// Тип параметра в публичном API: доменный, если `#[db_type]`, иначе — обычный.
+    pub fn public_param_type(&self) -> TokenStream {
+        if let Some(db_type) = &self.db_type {
+            if Self::is_option_type(&self.rust_type) {
+                return quote! { Option<#db_type> };
+            }
+            return quote! { #db_type };
+        }
+        self.param_type()
+    }
+
+    /// Нативный (БД) тип для `RETURNING`.
+    pub fn raw_returning_type(&self) -> TokenStream {
+        let ty = &self.rust_type;
+        quote! { #ty }
+    }
+
+    /// Доменный тип для возврата из `insert` и для акцессора.
+    pub fn returning_type(&self) -> TokenStream {
+        if let Some(db_type) = &self.db_type {
+            if Self::is_option_type(&self.rust_type) {
+                return quote! { Option<#db_type> };
+            }
+            return quote! { #db_type };
+        }
+        let ty = &self.rust_type;
+        quote! { #ty }
+    }
+
+    pub fn is_option_type(ty: &syn::Type) -> bool {
+        if let syn::Type::Path(p) = ty {
+            if let Some(seg) = p.path.segments.last() {
+                return seg.ident == "Option";
+            }
+        }
+        false
     }
 }
 
@@ -150,6 +206,11 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
         let sqlx_type = parse_sqlx_type(&field.attrs)?;
         let index_kind = parse_index_kind(&field.attrs)?;
         let returning = parse_field_returning(&field.attrs)?;
+        let (db_type, db_type_safe) = match parse_db_type(&field.attrs)? {
+            Some(attr) => (Some(attr.path), attr.safe),
+            None => (None, false),
+        };
+        let no_accessor = parse_no_accessor(&field.attrs);
 
         name_to_index.insert(column_name.clone(), i);
 
@@ -160,10 +221,12 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
             sqlx_type,
             index_kind,
             returning,
+            db_type,
+            db_type_safe,
+            no_accessor,
         });
     }
 
-    // Проверка: #[repo(returning)] несовместим с #[repo(partial)]
     if attrs.partial {
         for f in &fields {
             if f.returning {
@@ -187,7 +250,6 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
         pk_indices.push(idx);
     }
 
-    // Проверка: первый компонент составного PK не может быть returning
     if pk_indices.len() > 1 {
         let first = pk_indices[0];
         if fields[first].returning {

@@ -8,6 +8,12 @@ pub struct RepoAttrs {
     pub pk: Vec<Ident>,
 }
 
+#[derive(Clone)]
+pub struct DbTypeAttr {
+    pub path: syn::Path,
+    pub safe: bool,
+}
+
 pub fn parse_table(input: &DeriveInput) -> Result<String> {
     for attr in &input.attrs {
         if attr.path().is_ident("table") {
@@ -19,6 +25,53 @@ pub fn parse_table(input: &DeriveInput) -> Result<String> {
         input,
         "missing #[table(\"...\")] attribute on struct",
     ))
+}
+
+pub fn parse_db_type(attrs: &[Attribute]) -> Result<Option<DbTypeAttr>> {
+    use syn::punctuated::Punctuated;
+    use syn::Token;
+
+    for attr in attrs {
+        if !attr.path().is_ident("db_type") {
+            continue;
+        }
+
+        // Собираем элементы через запятую: первый — путь типа,
+        // остальные — флаги (сейчас только `safe`).
+        let items = attr.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)?;
+
+        let mut iter = items.into_iter();
+
+        let first = iter.next().ok_or_else(|| {
+            syn::Error::new_spanned(attr, "#[db_type(...)] must contain a type path")
+        })?;
+
+        let path = match first {
+            syn::Meta::Path(p) => p,
+            other => {
+                return Err(syn::Error::new_spanned(
+                    &other,
+                    "#[db_type(...)]: first argument must be a type path",
+                ))
+            }
+        };
+
+        let mut safe = false;
+        for item in iter {
+            match item {
+                syn::Meta::Path(p) if p.is_ident("safe") => safe = true,
+                other => {
+                    return Err(syn::Error::new_spanned(
+                        &other,
+                        "unknown #[db_type(...)] flag; expected `safe`",
+                    ))
+                }
+            }
+        }
+
+        return Ok(Some(DbTypeAttr { path, safe }));
+    }
+    Ok(None)
 }
 
 pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
@@ -56,6 +109,10 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
 pub enum IndexKind {
     Unique,
     Index,
+}
+
+pub fn parse_no_accessor(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("no_accessor"))
 }
 
 pub fn parse_index_kind(attrs: &[Attribute]) -> Result<Option<IndexKind>> {

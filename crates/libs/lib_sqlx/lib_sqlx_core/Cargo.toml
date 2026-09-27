@@ -1,0 +1,25 @@
+[package]
+name = "lib_sqlx_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+filter = ["dep:sqlx"]
+
+[lints]
+workspace = true
+
+[dependencies]
+sqlx = { version = "0.9.0", optional = true, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+] }
+
+[dev-dependencies]

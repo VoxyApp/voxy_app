@@ -1,3 +1,4 @@
+use lib_sqlx::{AsDb, core::FromDb};
 use paste::paste;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -45,49 +46,63 @@ macro_rules! id_type {
             }
 
             impl IdUuid for $name {
+                #[inline(always)]
                 fn new_v4() -> Self {
                     Self {
                         value: Uuid::new_v4(),
                     }
                 }
+
+                #[inline(always)]
                 fn now_v7() -> Self {
                     Self {
                         value: Uuid::now_v7(),
                     }
                 }
+
+                #[inline(always)]
                 fn new_v7(ts: Timestamp) -> Self {
                     Self {
                         value: Uuid::new_v7(ts),
                     }
                 }
+
+                #[inline(always)]
                 fn nil() -> Self {
                     Self { value: Uuid::nil() }
                 }
+
+                #[inline(always)]
                 fn as_uuid(&self) -> Uuid {
                     self.value
                 }
 
+                #[inline(always)]
                 fn from_bytes(bytes: [u8; 16]) -> Self {
                     Self {
                         value: Uuid::from_bytes(bytes),
                     }
                 }
 
+                #[inline(always)]
                 fn from_uuid(uuid: Uuid) -> Self {
                     Self { value: uuid }
                 }
 
+                #[inline(always)]
                 fn from_u128(value: u128) -> Self {
                     Self {
                         value: Uuid::from_u128(value),
                     }
                 }
 
+                #[inline(always)]
                 fn timestamp(&self) -> Option<Timestamp> {
                     self.value.get_timestamp()
                 }
 
                 /// Получить timestamp создания (для UUID v7) в формате Unix (секунды, наносекунды)
+                #[inline(always)]
                 fn to_unix_timestamp(&self) -> Option<(u64, u32)> {
                     self.value.get_timestamp().map(|ts| ts.to_unix())
                 }
@@ -108,16 +123,19 @@ macro_rules! id_type {
                     })
                 }
 
+                #[inline(always)]
                 fn is_nil(&self) -> bool {
                     self.value.is_nil()
                 }
 
                 /// Получить байтовое представление (16 байт)
+                #[inline(always)]
                 fn as_bytes_exact(&self) -> [u8; 16] {
                     *self.value.as_bytes()
                 }
 
                 /// Получить ссылку на байты
+                #[inline(always)]
                 fn as_bytes(&self) -> &[u8] {
                     self.value.as_bytes()
                 }
@@ -202,6 +220,20 @@ macro_rules! id_type {
                 }
             }
 
+            impl AsDb<uuid::Uuid> for $name {
+                #[inline(always)]
+                fn as_db(self) -> uuid::Uuid {
+                    self.as_uuid()
+                }
+            }
+
+            impl FromDb<uuid::Uuid> for $name {
+                #[inline(always)]
+                fn from_db(value: uuid::Uuid) -> Self {
+                    Self::from_uuid(value)
+                }
+            }
+
             impl FromStr for $name {
                 type Err = uuid::Error;
                 fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -283,6 +315,19 @@ impl TokenId {
 // )]
 pub struct TenantId {
     value: u32,
+}
+
+impl AsDb<i64> for TenantId {
+    fn as_db(self) -> i64 {
+        self.as_u32() as i64
+    }
+}
+
+impl FromDb<i64> for TenantId {
+    #[inline(always)]
+    fn from_db(value: i64) -> Self {
+        TenantId::new(value as u32)
+    }
 }
 
 impl TenantId {

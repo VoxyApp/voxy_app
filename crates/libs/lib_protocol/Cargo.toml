@@ -29,6 +29,8 @@ workspace = true
 # -- Tracing
 tracing = { workspace = true }
 
+lib_sqlx = { workspace = true, features = ["core"] }
+
 # -- Serialization
 bytes = { workspace = true, features = ["serde"] }
 serde_bytes = { workspace = true }

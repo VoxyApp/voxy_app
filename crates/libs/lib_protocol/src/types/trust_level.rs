@@ -1,3 +1,4 @@
+use lib_sqlx::{AsDb, TryFromDb};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
 use crate::define_enum_with_values;
@@ -24,6 +25,33 @@ define_enum_with_values! {
 impl PartialOrd for TrustLevel {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         (*self as u8).partial_cmp(&(*other as u8))
+    }
+}
+
+#[derive(Debug)]
+pub struct TrustLevelError;
+
+impl std::error::Error for TrustLevelError {}
+impl std::fmt::Display for TrustLevelError {
+    #[inline(always)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TrustLevelError")
+    }
+}
+
+impl AsDb<i16> for TrustLevel {
+    #[inline(always)]
+    fn as_db(self) -> i16 {
+        self as i16
+    }
+}
+
+impl TryFromDb<i16> for TrustLevel {
+    type Error = TrustLevelError;
+
+    #[inline(always)]
+    fn try_from_db(value: i16) -> Result<Self, Self::Error> {
+        Self::try_from(value as u8).map_err(|_| TrustLevelError)
     }
 }
 

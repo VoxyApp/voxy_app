@@ -98,16 +98,16 @@ async fn ctx_resolve_with_token(
         _ => return Err(CtxError::InvalidToken),
     };
 
-    // 4. Client должен быть в allow-list.
-    if !allowed_clients.is_allowed(&access.client_id) {
-        return Err(CtxError::ClientNotAllowed);
-    }
-
-    // 5. Tenant должен быть в кэше (service — всегда разрешён).
+    // 4. Tenant должен быть в кэше (service — всегда разрешён).
     let tenant_id = access.attributes.tenant_id;
     if !tenant_id.is_service() && !tenants_cache.contains_id(&tenant_id) {
         debug!("tenant not found: {:?}", tenant_id);
         return Err(CtxError::TenantNotFound);
+    }
+
+    // 5. Client должен быть в allow-list.
+    if !allowed_clients.is_allowed(tenant_id, access.client_id) {
+        return Err(CtxError::ClientNotAllowed);
     }
 
     // 6. Собираем Ctx.
@@ -161,7 +161,9 @@ mod tests {
             .to_base64()
     }
 
-    fn allowed_with(clients: impl IntoIterator<Item = ClientId>) -> Arc<AllowedClients> {
+    fn allowed_with(
+        clients: impl IntoIterator<Item = (TenantId, ClientId)>,
+    ) -> Arc<AllowedClients> {
         Arc::new(AllowedClients::new(clients.into_iter().collect()))
     }
 
@@ -177,9 +179,10 @@ mod tests {
     async fn valid_token_resolves_ctx() {
         let ks = make_keystore().await;
         let client_id = ClientId::now_v7();
+        let tenant_id = TenantId::SERVICE;
         let token = access_token(&ks, client_id, TenantId::SERVICE).await;
 
-        let allowed = allowed_with([client_id]);
+        let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = TenantCache::new();
 
         let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
@@ -222,7 +225,7 @@ mod tests {
         let tenant_id = TenantId::new(42);
         let token = access_token(&ks, client_id, tenant_id).await;
 
-        let allowed = allowed_with([client_id]);
+        let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = TenantCache::new();
 
         let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
@@ -238,7 +241,7 @@ mod tests {
         let tenant_id = TenantId::new(42);
         let token = access_token(&ks, client_id, tenant_id).await;
 
-        let allowed = allowed_with([client_id]);
+        let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = tenants_with([tenant_id]);
 
         let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
@@ -251,6 +254,7 @@ mod tests {
     async fn token_with_tampered_signature_rejected() {
         let ks = make_keystore().await;
         let client_id = ClientId::now_v7();
+        let tenant_id = TenantId::new(42);
         let token = access_token(&ks, client_id, TenantId::SERVICE).await;
 
         let mut chars: Vec<char> = token.chars().collect();
@@ -258,7 +262,7 @@ mod tests {
         chars[last] = if chars[last] == 'A' { 'B' } else { 'A' };
         let tampered: String = chars.into_iter().collect();
 
-        let allowed = allowed_with([client_id]);
+        let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = TenantCache::new();
 
         let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &tampered)
@@ -273,6 +277,7 @@ mod tests {
         let client_id = ClientId::now_v7();
         let session_id = SessionId::now_v7();
         let secret = make_session_secret();
+        let tenant_id = TenantId::new(42);
 
         let payload = RefreshPayload::new(
             3600,
@@ -287,7 +292,7 @@ mod tests {
             .unwrap()
             .to_base64();
 
-        let allowed = allowed_with([client_id]);
+        let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = TenantCache::new();
 
         let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
@@ -303,7 +308,7 @@ mod tests {
         // TenantId::SERVICE == 0 — всегда разрешён, даже если кэш пуст
         let token = access_token(&ks, client_id, TenantId::SERVICE).await;
 
-        let allowed = allowed_with([client_id]);
+        let allowed = allowed_with([(TenantId::SERVICE, client_id)]);
         let tenants = TenantCache::new(); // пустой
 
         let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
