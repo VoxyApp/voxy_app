@@ -28,6 +28,11 @@ CREATE INDEX idx_clients_tenant_active
 CREATE INDEX idx_clients_tenant_redirect_uris
     ON clients USING GIN (tenant_id, redirect_uris);
 
+CREATE TRIGGER clients_set_created_at
+    BEFORE INSERT ON clients
+    FOR EACH ROW
+    EXECUTE FUNCTION set_created_at();
+
 CREATE TRIGGER clients_set_updated_at
     BEFORE UPDATE ON clients
     FOR EACH ROW

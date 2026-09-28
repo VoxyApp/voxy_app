@@ -22,6 +22,11 @@ CREATE TABLE user_roles (
 CREATE INDEX idx_user_roles_by_role
     ON user_roles (tenant_id, role_id);
 
+CREATE TRIGGER user_roles_set_created_at
+    BEFORE INSERT ON user_roles
+    FOR EACH ROW
+    EXECUTE FUNCTION set_created_at();
+
 CREATE TRIGGER user_roles_set_updated_at
     BEFORE UPDATE ON user_roles
     FOR EACH ROW

@@ -23,7 +23,7 @@ grapple_utils = { workspace = true, features = ["b64", "time"] }
 grapple_db = { workspace = true, features = ["redis"], optional = true }
 lib_utils = { workspace = true }
 lib_token = { workspace = true, features = ["json", "b64"] }
-lib_protocol = { workspace = true, features = ["identifiers", "types"] }
+lib_protocol = { workspace = true, features = ["identifiers", "types", "codec"] }
 lib_crypto = { workspace = true, features = [] }
 
 # -- Tracing

@@ -8,11 +8,13 @@ use crate::{
     web::{
         middleware::no_store,
         oauth2::authorize::{continue_authorize, first_authorize},
+        oauth2::login::login,
         oauth2::token::token,
     },
 };
 
 mod authorize;
+mod login;
 mod token;
 
 pub fn routes(state: AppState) -> Router<()> {
@@ -23,6 +25,7 @@ pub fn routes(state: AppState) -> Router<()> {
     Router::new()
         .route("/authorize", get(first_authorize))
         .route("/authorize/continue", get(continue_authorize))
+        .route("/login", get(login))
         .merge(token_route)
         .with_state(state)
 }

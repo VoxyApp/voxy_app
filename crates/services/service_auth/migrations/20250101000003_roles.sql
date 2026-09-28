@@ -15,6 +15,11 @@ CREATE TABLE roles (
 
 CREATE INDEX idx_roles_tenant_title ON roles (tenant_id, title);
 
+CREATE TRIGGER roles_set_created_at
+    BEFORE INSERT ON roles
+    FOR EACH ROW
+    EXECUTE FUNCTION set_created_at();
+
 CREATE TRIGGER roles_set_updated_at
     BEFORE UPDATE ON roles
     FOR EACH ROW

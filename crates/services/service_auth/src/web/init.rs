@@ -17,7 +17,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::consts::key_id;
-use crate::db::models::tenant::DbTenant;
+use crate::db::models::tenant::DbTenantInit;
 use crate::error::{Error, Result};
 use crate::web::{AllowedClients, TenantCache};
 
@@ -77,12 +77,13 @@ pub async fn init_keystore(keys_dir: &'static str) -> Result<KeyStore> {
 pub async fn init_tenants(pool: &PgPool) -> Result<TenantCache> {
     tracing::info!("loading tenants into cache...");
 
-    let tenants = DbTenant::find_all(pool).await?;
+    let tenants = DbTenantInit::find_all(pool).await?;
+    //todo добавить фильтр на where is_deleted = false
 
     let tenant_cache = TenantCache::new();
     tenant_cache.insert(String::new(), TenantId::SERVICE);
 
-    let mut count = 0usize;
+    let mut count = 1usize;
     for t in tenants {
         if t.is_deleted || t.id == 0 {
             continue;

@@ -19,6 +19,11 @@ SELECT setval(
 
 CREATE INDEX idx_tenants_subdomain ON tenants (subdomain) WHERE NOT is_deleted;
 
+CREATE TRIGGER tenants_set_created_at
+    BEFORE INSERT ON tenants
+    FOR EACH ROW
+    EXECUTE FUNCTION set_created_at();
+
 CREATE TRIGGER tenants_set_updated_at
     BEFORE UPDATE ON tenants
     FOR EACH ROW

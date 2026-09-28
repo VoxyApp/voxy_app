@@ -25,6 +25,19 @@ pub struct DbTenant {
 
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
 #[table("tenants")]
+#[repo(partial)]
+#[pk(id)]
+pub struct DbTenantInit {
+    #[db_type(TenantId)]
+    pub id: i64,
+    #[unique]
+    pub subdomain: String,
+    pub name: String,
+    pub is_deleted: bool,
+}
+
+#[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
+#[table("tenants")]
 #[pk(id)]
 #[cfg(feature = "dev")]
 pub struct DbTenantDev {

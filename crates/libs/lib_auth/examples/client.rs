@@ -1,11 +1,11 @@
 use lib_auth::{
-    client::{parse_query_to_hashmap, AuthClient, AuthConfig},
-    token::TokenResponse,
     Error, Prompt, Result,
+    client::{AuthClient, AuthConfig, parse_query_to_hashmap},
+    token::TokenResponse,
 };
 use lib_protocol::{
-    identifiers::{ClientId, IdUuid},
     Lang, PermMask,
+    identifiers::{ClientId, IdUuid},
 };
 use std::io::stdin;
 
@@ -15,7 +15,7 @@ async fn main() -> Result<()> {
         base_url: "http://localhost:8001".to_string(),
         client_id: ClientId::from_u128(333),
         client_secret: None, // public client
-        redirect_uri: "http://localhost:8001/callback".to_string(),
+        redirect_uri: "http://localhost:8002/callback".to_string(),
         lang: Lang::Ru,
     };
 

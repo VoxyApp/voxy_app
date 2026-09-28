@@ -29,6 +29,11 @@ CREATE INDEX idx_sessions_tenant_client
 CREATE INDEX idx_sessions_active
     ON sessions (expires_at) WHERE NOT is_revoked;
 
+CREATE TRIGGER sessions_set_created_at
+    BEFORE INSERT ON sessions
+    FOR EACH ROW
+    EXECUTE FUNCTION set_created_at();
+
 CREATE TRIGGER sessions_set_updated_at
     BEFORE UPDATE ON sessions
     FOR EACH ROW

@@ -83,6 +83,7 @@ pub async fn token(
     Ok(Json(resp))
 }
 
+// todo: вынести в middleware
 fn extract_client_ip(headers: &axum::http::HeaderMap) -> Option<String> {
     headers
         .get("x-forwarded-for")

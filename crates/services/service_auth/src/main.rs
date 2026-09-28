@@ -31,6 +31,7 @@ async fn main() -> Result<()> {
     let pool = db::build_pool(&config).await?;
     db::reset::reset_if_requested(&pool).await?;
     db::run_migrations(&pool).await?;
+    db::seed::seed_dev_db(&pool).await?;
 
     // ---- Redis ----
     let redis = Arc::new(grapple_db::redis::Client::default().await?);

@@ -25,6 +25,11 @@ CREATE UNIQUE INDEX idx_users_tenant_username_active
 CREATE INDEX idx_users_tenant_emails
     ON users USING GIN (tenant_id, emails);
 
+CREATE TRIGGER users_set_created_at
+    BEFORE INSERT ON users
+    FOR EACH ROW
+    EXECUTE FUNCTION set_created_at();
+
 CREATE TRIGGER users_set_updated_at
     BEFORE UPDATE ON users
     FOR EACH ROW

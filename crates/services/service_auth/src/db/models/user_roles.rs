@@ -4,6 +4,22 @@ use lib_protocol::{
 };
 use lib_sqlx::macros::Repo;
 
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
+#[table("user_roles")]
+#[pk(tenant_id, user_id, role_id)]
+pub struct DbUserRoleIdDev {
+    #[db_type(TenantId)]
+    pub tenant_id: i64,
+    #[index]
+    #[db_type(UserId)]
+    pub user_id: uuid::Uuid,
+    #[db_type(RoleId)]
+    pub role_id: uuid::Uuid,
+    #[db_type(UserId)]
+    pub created_by: uuid::Uuid,
+}
+
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
 #[table("user_roles")]
 #[pk(tenant_id, user_id, role_id)]

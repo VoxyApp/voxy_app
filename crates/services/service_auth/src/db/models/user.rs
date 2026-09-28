@@ -9,6 +9,33 @@ use lib_sqlx::{TryFromDb, core::FromDb, macros::Repo};
 // Полная строка
 // =============================================================
 
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
+#[table("users")]
+#[pk(tenant_id, id)]
+pub struct DbUserDev {
+    #[db_type(TenantId)]
+    pub tenant_id: i64,
+    #[db_type(UserId)]
+    pub id: uuid::Uuid,
+    #[unique]
+    pub username: String,
+    pub emails: Vec<String>,
+    #[index]
+    #[db_type(Region, safe)]
+    pub region: i16,
+    #[db_type(TrustLevel, safe)]
+    pub trust_level: i16,
+    #[db_type(Flags)]
+    pub flags: i32,
+    pub is_active: bool,
+    pub is_deleted: bool,
+    pub pwd_hash: Option<String>,
+    pub pwd_salt: Option<uuid::Uuid>,
+    #[db_type(UserId)]
+    pub deleted_by: Option<uuid::Uuid>,
+}
+
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
 #[table("users")]
 #[pk(tenant_id, id)]
