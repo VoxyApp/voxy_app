@@ -84,7 +84,10 @@ impl SqlOrder for UserOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{db::models::user::DbUser, test_utils::*};
+    use crate::{
+        db::models::{role::DbRole, tenant::DbTenant, user::DbUser},
+        test_utils::*,
+    };
     use lib_protocol::identifiers::TenantId;
     use lib_sqlx::Page;
 

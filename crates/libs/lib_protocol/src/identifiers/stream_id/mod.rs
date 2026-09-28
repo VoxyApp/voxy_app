@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+#[cfg(not(feature = "quinn"))]
+use std::fmt;
 use std::str::FromStr;
 
 #[cfg(feature = "quinn")]

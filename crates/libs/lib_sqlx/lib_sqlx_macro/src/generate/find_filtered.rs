@@ -2,11 +2,24 @@
 //!
 //! Включается только при `feature = "filter"`.
 //!
+//! ## Соглашение о PK
+//!
+//! Если PK **составной** (`#[pk(a, b, ...)]`), первая часть считается
+//! scope разграничения. Имя и тип поля не важны — это может быть
+//! `tenant_id`, `org_id`, `guild_id`, `channel_id`, что угодно, лишь бы
+//! поле было помечено `#[db_type]`.
+//!
+//! Одиночный PK (`#[pk(id)]`) означает глобальную модель — `find_filtered`
+//! для неё не генерируется.
+//!
+//! Это то же соглашение, что используют `find_all_in_scope` /
+//! `count_in_scope`: `scope_idx = pk_indices[0]`.
+//!
 //! ## Гарантии
 //!
-//! - Генерируется только для структур, где первая часть PK — это
-//!   `tenant_id` с `#[db_type(TenantId)]`.
-//! - `WHERE` всегда содержит `AND tenant_id = $1`.
+//! - Генерируется только для структур с **составным** PK, где первая
+//!   часть помечена `#[db_type]`.
+//! - `WHERE` всегда содержит `AND <first_pk_col> = $1`.
 //! - `ORDER BY` всегда заканчивается **всеми** компонентами PK в порядке
 //!   `#[pk(...)]`.
 //!
@@ -31,20 +44,17 @@ pub fn generate(
     pk_indices: &[usize],
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
-    let Some(&first_pk_idx) = pk_indices.first() else {
+    // Одиночный PK — глобальная модель, scope не существует.
+    if pk_indices.len() < 2 {
         return Ok(quote! {});
-    };
+    }
+
+    let first_pk_idx = pk_indices[0];
     let first = &fields[first_pk_idx];
 
-    let is_tenant_scope = first.column_name == "tenant_id"
-        && first
-            .db_type
-            .as_ref()
-            .and_then(|p| p.segments.last())
-            .map(|s| s.ident == "TenantId")
-            .unwrap_or(false);
-
-    if !is_tenant_scope {
+    // Первая часть PK должна иметь #[db_type], чтобы `find_filtered`
+    // работал с доменным типом, а не с сырым i64/Uuid.
+    if first.db_type.is_none() {
         return Ok(quote! {});
     }
 
@@ -73,6 +83,20 @@ pub fn generate(
     };
 
     let main_method = quote! {
+        /// Динамический поиск с фильтром, сортировкой и пагинацией.
+        ///
+        /// **Гарантия:** всегда фильтрует по первой части PK (scope).
+        /// Даже если `filter` его не задаёт, он будет добавлен первым.
+        ///
+        /// Пагинация обязательна. `Page::new` клампит `limit` до
+        /// `MAX_PAGE_LIMIT`.
+        ///
+        /// `ORDER BY` всегда заканчивается всеми компонентами PK —
+        /// детерминированный порядок для LIMIT/OFFSET.
+        ///
+        /// **Runtime SQL:** использует `QueryBuilder`, не prepared
+        /// statement. Не для горячего пути — для горячего есть
+        /// `find_by_pk` / `find_all` / `find_all_in_scope`.
         pub async fn find_filtered<F, O>(
             pool: &sqlx::PgPool,
             #scope_name: #scope_ty,
@@ -108,7 +132,7 @@ pub fn generate(
 
     let raw_method = if attrs.domain.is_some() {
         quote! {
-            /// Как `find_filtered`, но возвращает сырую `DbUser`.
+            /// Как `find_filtered`, но возвращает сырую `Self`.
             pub async fn find_filtered_raw<F, O>(
                 pool: &sqlx::PgPool,
                 #scope_name: #scope_ty,
