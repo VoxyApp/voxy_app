@@ -4,7 +4,9 @@ use axum::body::Bytes;
 use lib_protocol::uuid;
 use sqlx::PgPool;
 
-use crate::db::models::client::{DbClientAuthorize, DbClientSecret, DbClientToken};
+use crate::db::models::client::{
+    DbClientAuthorize, DbClientSecret, DbClientToken, UpdateDbClientSecret,
+};
 use crate::error::{Error, Result};
 use grapple_pwd::{ContentToHash, Hasher, SchemeStatus};
 use lib_auth::errors::{AuthorizeError, NotFoundError, TokenError};
@@ -84,19 +86,23 @@ impl ClientService {
                 if matches!(status, SchemeStatus::Outdated) {
                     let (new_hash, new_salt) = self.hash_new_secret(secret).await?;
 
-                    let row = DbClientSecret {
-                        tenant_id: client.tenant_id,
-                        id: client.id,
-                        secret_hash: Some(new_hash),
-                        secret_salt: new_salt,
-                    };
-                    let updated = DbClientSecret::update(&self.pool, &row).await?;
+                    let updated = DbClientSecret::update(
+                        &self.pool,
+                        UpdateDbClientSecret {
+                            tenant_id,
+                            id: client.id(),
+                            secret_hash: Some(&new_hash),
+                            secret_salt: new_salt,
+                        },
+                    )
+                    .await?;
+
                     if !updated {
                         return Err(Error::Auth(NotFoundError::Client.into()));
                     }
 
-                    client.secret_hash = row.secret_hash;
-                    client.secret_salt = row.secret_salt;
+                    client.secret_hash = Some(new_hash);
+                    client.secret_salt = new_salt;
                 }
             }
         }
@@ -265,7 +271,7 @@ mod tests {
     async fn validate_for_token_private_no_secret_provided(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let (hash, salt) = hash_client_secret(b"a-secret-of-at-least-20").await;
-        let client = make_private_client(&pool, tenant, hash, salt).await;
+        let client = make_private_client(&pool, tenant, &hash, salt).await;
 
         let svc = make_client_service(pool);
         let err = svc
@@ -306,7 +312,7 @@ mod tests {
             PermMask::all(),
             true,
             false,
-            vec!["https://example.com/cb".into()],
+            &["https://example.com/cb".to_string()],
             None,
             None,
         )
@@ -329,7 +335,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let secret = b"this-is-a-strong-secret-of-20+";
         let (hash, salt) = hash_client_secret(secret).await;
-        let client = make_private_client(&pool, tenant, hash, salt).await;
+        let client = make_private_client(&pool, tenant, &hash, salt).await;
 
         let svc = make_client_service(pool);
         let found = svc
@@ -337,14 +343,14 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(found.id, client.as_db());
+        assert_eq!(found.id(), client);
     }
 
     #[sqlx::test]
     async fn validate_for_token_private_wrong_secret(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let (hash, salt) = hash_client_secret(b"correct-secret-1234567").await;
-        let client = make_private_client(&pool, tenant, hash, salt).await;
+        let client = make_private_client(&pool, tenant, &hash, salt).await;
 
         let svc = make_client_service(pool);
         let err = svc

@@ -42,26 +42,43 @@ pub struct DbUserDev {
 pub struct DbUser {
     #[db_type(TenantId)]
     pub tenant_id: i64,
+
+    /// Генерируется БД, возвращается через RETURNING.
     #[repo(returning)]
     #[db_type(UserId)]
     pub id: uuid::Uuid,
+
     #[unique]
     pub username: String,
     pub emails: Vec<String>,
+
     #[index]
     #[db_type(Region, safe)]
     pub region: i16,
+
     #[db_type(TrustLevel, safe)]
     pub trust_level: i16,
+
     #[db_type(Flags)]
     pub flags: i32,
+
     pub is_active: bool,
     pub is_deleted: bool,
     pub pwd_hash: Option<String>,
     pub pwd_salt: Option<uuid::Uuid>,
+
+    // --- audit: полностью управляются триггерами БД ---
+    #[repo(audit)]
     pub created_at: chrono::DateTime<chrono::Utc>,
+
+    #[repo(audit)]
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+
+    // --- soft-delete: заполняются приложением при soft-delete ---
+    #[repo(insert_skip)]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+
+    #[repo(insert_skip)]
     #[db_type(UserId)]
     pub deleted_by: Option<uuid::Uuid>,
 }
@@ -121,7 +138,7 @@ pub struct DbUserLogin {
 }
 
 // =============================================================
-// Проекция: пароль (точечный update)
+// Проекция: пароль (точечный update) — только pwd_hash/pwd_salt
 // =============================================================
 
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]

@@ -28,6 +28,11 @@ use lib_token::{
 };
 use tower_cookies::cookie::CookieJar;
 
+use crate::db::models::client::NewDbClient;
+use crate::db::models::role::NewDbRole;
+use crate::db::models::tenant::NewDbTenant;
+use crate::db::models::user::NewDbUser;
+use crate::db::models::user_roles::NewDbUserRole;
 use crate::{
     db::models::{
         client::DbClient, role::DbRole, tenant::DbTenant, user::DbUser, user_roles::DbUserRole,
@@ -47,14 +52,11 @@ use crate::{
 pub async fn make_tenant(pool: &PgPool, subdomain: &str) -> TenantId {
     DbTenant::insert(
         pool,
-        DbTenant {
-            id: 0,
-            subdomain: subdomain.into(),
-            name: subdomain.into(),
+        NewDbTenant {
+            subdomain: subdomain,
+            name: subdomain,
             owner_id: None,
             is_deleted: false,
-            created_at: Utc::now(),
-            updated_at: None,
         },
     )
     .await
@@ -79,7 +81,7 @@ pub async fn make_client_with_perms(pool: &PgPool, tenant: TenantId, perms: Perm
         perms,
         false, // is_private
         false, // require_consent
-        vec!["https://example.com/cb".into()],
+        &["https://example.com/cb".to_string()],
         None, // secret_hash
         None, // secret_salt
     )
@@ -90,7 +92,7 @@ pub async fn make_client_with_perms(pool: &PgPool, tenant: TenantId, perms: Perm
 pub async fn make_private_client(
     pool: &PgPool,
     tenant: TenantId,
-    secret_hash: String,
+    secret_hash: &str,
     secret_salt: Option<uuid::Uuid>,
 ) -> ClientId {
     make_client_full(
@@ -99,7 +101,7 @@ pub async fn make_private_client(
         PermMask::all(),
         true,
         false,
-        vec!["https://example.com/cb".into()],
+        &["https://example.com/cb".to_string()],
         Some(secret_hash),
         secret_salt,
     )
@@ -114,16 +116,15 @@ pub async fn make_client_full(
     perms: PermMask,
     is_private: bool,
     require_consent: bool,
-    redirect_uris: Vec<String>,
-    secret_hash: Option<String>,
+    redirect_uris: &[String],
+    secret_hash: Option<&str>,
     secret_salt: Option<uuid::Uuid>,
 ) -> ClientId {
     DbClient::insert(
         pool,
-        DbClient {
-            tenant_id: tenant.as_db(),
-            id: uuid::Uuid::nil(),
-            perms: perms.to_bytes(),
+        NewDbClient {
+            tenant_id: tenant,
+            perms: perms,
             is_private,
             require_consent,
             is_active: true,
@@ -132,14 +133,11 @@ pub async fn make_client_full(
             base_url: None,
             website_url: None,
             redirect_uris,
-            allowed_subdomains: vec![],
+            allowed_subdomains: &[],
             developer_id: None,
             secret_hash,
             secret_salt,
-            created_at: Utc::now(),
-            created_by: uuid::Uuid::nil(),
-            updated_at: None,
-            updated_by: None,
+            created_by: UserId::from_u128(0),
         },
     )
     .await
@@ -184,7 +182,7 @@ pub async fn make_user_with_password(
     let salt = content.salt;
     let hash = hashers.pwd.hash(content).await.expect("hash pwd");
 
-    make_user_full(pool, tenant, username, Some(hash), salt, true, false).await
+    make_user_full(pool, tenant, username, Some(&hash), salt, true, false).await
 }
 
 /// Полный конструктор юзера.
@@ -193,29 +191,24 @@ pub async fn make_user_full(
     pool: &PgPool,
     tenant: TenantId,
     username: &str,
-    pwd_hash: Option<String>,
+    pwd_hash: Option<&str>,
     pwd_salt: Option<uuid::Uuid>,
     is_active: bool,
     is_deleted: bool,
 ) -> UserId {
     DbUser::insert(
         pool,
-        DbUser {
-            tenant_id: tenant.as_db(),
-            id: uuid::Uuid::nil(),
-            username: username.into(),
-            emails: vec![],
-            region: Region::Europe as i16,
-            trust_level: TrustLevel::User as i16,
-            flags: 0,
+        NewDbUser {
+            tenant_id: tenant,
+            username: username,
+            emails: &[],
+            region: Region::Europe,
+            trust_level: TrustLevel::User,
+            flags: Flags(0),
             is_active,
             is_deleted,
             pwd_hash,
             pwd_salt,
-            created_at: Utc::now(),
-            updated_at: None,
-            deleted_at: None,
-            deleted_by: None,
         },
     )
     .await
@@ -227,7 +220,7 @@ pub async fn make_user_full(
 // =============================================================
 
 /// Роль с данным набором бит. Возвращает `role_id`.
-pub async fn make_role(pool: &PgPool, tenant: TenantId, perms: u128) -> RoleId {
+pub async fn make_role(pool: &PgPool, tenant: TenantId, perms: PermMask) -> RoleId {
     make_role_titled(
         pool,
         tenant,
@@ -237,19 +230,20 @@ pub async fn make_role(pool: &PgPool, tenant: TenantId, perms: u128) -> RoleId {
     .await
 }
 
-pub async fn make_role_titled(pool: &PgPool, tenant: TenantId, title: &str, perms: u128) -> RoleId {
+pub async fn make_role_titled(
+    pool: &PgPool,
+    tenant: TenantId,
+    title: &str,
+    perms: PermMask,
+) -> RoleId {
     DbRole::insert(
         pool,
-        DbRole {
-            tenant_id: tenant.as_db(),
-            id: uuid::Uuid::nil(),
+        NewDbRole {
+            tenant_id: tenant,
             title: title.into(),
             description: None,
-            perms: perms.to_le_bytes(),
-            created_at: Utc::now(),
-            created_by: uuid::Uuid::nil(),
-            updated_at: None,
-            updated_by: None,
+            perms,
+            created_by: UserId::from_u128(0),
         },
     )
     .await
@@ -257,7 +251,12 @@ pub async fn make_role_titled(pool: &PgPool, tenant: TenantId, title: &str, perm
 }
 
 /// Создать роль с perms и сразу привязать её к юзеру.
-pub async fn link_role(pool: &PgPool, tenant: TenantId, user: UserId, role_perms: u128) -> RoleId {
+pub async fn link_role(
+    pool: &PgPool,
+    tenant: TenantId,
+    user: UserId,
+    role_perms: PermMask,
+) -> RoleId {
     let role_id = make_role(pool, tenant, role_perms).await;
     attach_role(pool, tenant, user, role_id).await;
     role_id
@@ -267,14 +266,11 @@ pub async fn link_role(pool: &PgPool, tenant: TenantId, user: UserId, role_perms
 pub async fn attach_role(pool: &PgPool, tenant: TenantId, user: UserId, role_id: RoleId) {
     DbUserRole::insert(
         pool,
-        DbUserRole {
-            tenant_id: tenant.as_db(),
-            user_id: user.as_db(),
-            role_id: role_id.as_db(),
-            created_at: Utc::now(),
-            created_by: uuid::Uuid::nil(),
-            updated_at: None,
-            updated_by: None,
+        NewDbUserRole {
+            tenant_id: tenant,
+            user_id: user,
+            role_id: role_id,
+            created_by: UserId::from_u128(0),
         },
     )
     .await

@@ -12,10 +12,10 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
     use tracing::debug;
 
     use crate::db::models::{
-        client::{DbClient, DbClientDev},
-        role::DbRoleDev,
-        tenant::DbTenantDev,
-        user::DbUserDev,
+        client::{DbClient, DbClientDev, NewDbClientDev},
+        role::{DbRoleDev, NewDbRoleDev},
+        tenant::{DbTenantDev, NewDbTenantDev},
+        user::{DbUserDev, NewDbUserDev},
         user_roles::DbUserRoleIdDev,
     };
 
@@ -37,10 +37,10 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
     debug!("seed tenants");
     DbTenantDev::insert(
         pool,
-        DbTenantDev {
-            id: tenant_id.as_db(),
-            subdomain: "".to_string(),
-            name: "voxy".to_string(),
+        NewDbTenantDev {
+            id: tenant_id,
+            subdomain: "",
+            name: "voxy",
             owner_id: None,
             is_deleted: false,
         },
@@ -49,50 +49,53 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
 
     // seed clients
     debug!("seed clients");
-    let client = DbClientDev {
-        tenant_id: tenant_id.as_db(),
-        id: client_id.as_db(),
-        perms: PermMask::all().as_db(),
-        is_private: false,
-        require_consent: true,
-        is_active: true,
-        app_name: "Voxy App".to_string(),
-        description: None,
-        base_url: Some("http://localhost:8002".to_string()),
-        website_url: None,
-        redirect_uris: vec!["http://localhost:8002/callback".to_string()],
-        allowed_subdomains: vec![],
-        developer_id: Some(user_id.as_db()),
-        secret_hash: None,
-        secret_salt: None,
-        created_by: user_id.as_db(),
-    };
 
-    DbClientDev::insert(pool, client).await?;
+    DbClientDev::insert(
+        pool,
+        NewDbClientDev {
+            id: client_id,
+            tenant_id,
+            perms: PermMask::all(),
+            is_private: false,
+            require_consent: true,
+            is_active: true,
+            app_name: "Voxy App",
+            description: None,
+            base_url: Some("http://localhost:8002"),
+            website_url: None,
+            redirect_uris: &["http://localhost:8002/callback".to_string()],
+            allowed_subdomains: &[],
+            developer_id: Some(user_id),
+            secret_hash: None,
+            secret_salt: None,
+            created_by: user_id,
+        },
+    )
+    .await?;
 
     // seed roles
     debug!("seed roles");
     DbRoleDev::insert(
         pool,
-        DbRoleDev {
-            tenant_id: tenant_id.as_db(),
-            id: role_ids[0].as_db(),
-            title: "user".to_string(),
+        NewDbRoleDev {
+            tenant_id: tenant_id,
+            id: role_ids[0],
+            title: "user",
             description: None,
-            perms: PermMask::all().as_db(),
-            created_by: user_id.as_db(),
+            perms: PermMask::all(),
+            created_by: user_id,
         },
     )
     .await?;
     DbRoleDev::insert(
         pool,
-        DbRoleDev {
-            tenant_id: tenant_id.as_db(),
-            id: role_ids[1].as_db(),
-            title: "admin".to_string(),
+        NewDbRoleDev {
+            tenant_id: tenant_id,
+            id: role_ids[1],
+            title: "admin",
             description: None,
-            perms: PermMask::all().as_db(),
-            created_by: user_id.as_db(),
+            perms: PermMask::all(),
+            created_by: user_id,
         },
     )
     .await?;
@@ -101,14 +104,14 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
     debug!("seed users");
     DbUserDev::insert(
         pool,
-        DbUserDev {
-            tenant_id: tenant_id.as_db(),
-            id: user_id.as_db(),
-            username: "grapple".to_string(),
-            emails: vec!["greenapple228882@gmail.com".to_string()],
-            region: Region::Russia.as_db(),
-            trust_level: TrustLevel::User.as_db(),
-            flags: Flags(0).as_db(),
+        NewDbUserDev {
+            tenant_id: tenant_id,
+            id: user_id,
+            username: "grapple",
+            emails: &["greenapple228882@gmail.com".to_string()],
+            region: Region::Russia,
+            trust_level: TrustLevel::User,
+            flags: Flags(0),
             is_active: true,
             is_deleted: false,
             pwd_hash: None,
@@ -121,13 +124,15 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
     // user roles
     debug!("seed user roles");
     for role in &role_ids {
+        use crate::db::models::user_roles::NewDbUserRoleIdDev;
+
         DbUserRoleIdDev::insert(
             pool,
-            DbUserRoleIdDev {
-                tenant_id: tenant_id.as_db(),
-                user_id: user_id.as_db(),
-                role_id: role.as_db(),
-                created_by: user_id.as_db(),
+            NewDbUserRoleIdDev {
+                tenant_id: tenant_id,
+                user_id: user_id,
+                role_id: *role,
+                created_by: user_id,
             },
         )
         .await?;

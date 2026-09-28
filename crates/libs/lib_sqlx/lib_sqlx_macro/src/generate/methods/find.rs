@@ -1,3 +1,6 @@
+//! Генерация `find_by_pk`, `find_all`, `find_all_in_scope`, `count_in_scope`,
+//! `exists_by_pk`.
+
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, LitStr, Result};
@@ -11,7 +14,6 @@ pub fn generate(
     fields: &[FieldInfo],
     pk_indices: &[usize],
 ) -> Result<TokenStream> {
-    // PK-параметры: для String → &str, иначе — тип поля
     let pk_params: Vec<_> = pk_indices
         .iter()
         .map(|&i| {

@@ -1,3 +1,5 @@
+//! Точка входа генерации: SQL-константы + методы + проекции + акцессоры.
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, Result};
@@ -9,13 +11,18 @@ mod accessors;
 #[cfg(feature = "filter")]
 mod find_filtered;
 mod methods;
+mod new_model;
 mod sql;
+mod update_model;
 
 pub fn expand(input: DeriveInput) -> Result<TokenStream> {
     let struct_ident = input.ident.clone();
     let table = parse_table(&input)?;
     let attrs = parse_repo_attrs(&input)?;
     let collected = collect(&input, &attrs)?;
+
+    let new_model = new_model::expand(&struct_ident, &attrs, &collected)?;
+    let update_model = update_model::expand(&struct_ident, &attrs, &collected)?;
 
     let sql_consts = sql::generate(
         &struct_ident,
@@ -45,6 +52,8 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream> {
     let filtered = quote! {};
 
     Ok(quote! {
+        #new_model
+        #update_model
         #sql_consts
         #methods
         #accessors

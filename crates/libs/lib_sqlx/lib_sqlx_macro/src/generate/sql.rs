@@ -1,9 +1,37 @@
+//! Генерация SQL-строк.
+//!
+//! Все SQL-запросы строятся как строки и передаются в `query_as!`/`query!`
+//! через `LitStr`, поэтому SQL проверяется на этапе компиляции.
+//!
+//! - `INSERT` использует `is_insertable()` — те же поля, что в `NewXxx`.
+//! - `UPDATE` использует `is_set_clause()` для `SET` и `pk_indices` для `WHERE`.
+//! - `has_set_fields()` — общий предикат «есть ли хоть одно SET-поле».
+
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, LitStr, Result};
 
 use crate::attrs::RepoAttrs;
 use crate::fields::FieldInfo;
+
+// =============================================================
+// Предикаты
+// =============================================================
+
+/// Есть ли в структуре хоть одно поле, попадающее в `SET`?
+///
+/// Если нет — `UpdateXxx`/`update` не генерируются. Пример: `DbUserRole`
+/// (M:N-связь, все не-PK поля — `audit`/`update_skip`).
+pub fn has_set_fields(fields: &[FieldInfo], pk_indices: &[usize]) -> bool {
+    fields
+        .iter()
+        .enumerate()
+        .any(|(i, f)| f.is_set_clause(pk_indices.contains(&i)))
+}
+
+// =============================================================
+// SELECT
+// =============================================================
 
 pub fn select(table: &str, fields: &[FieldInfo]) -> String {
     let cols = fields
@@ -51,8 +79,40 @@ pub fn select_in_scope(table: &str, fields: &[FieldInfo], scope_idx: usize) -> S
     )
 }
 
+pub fn select_by_field(
+    table: &str,
+    fields: &[FieldInfo],
+    field_idx: usize,
+    scope_idx: Option<usize>,
+) -> String {
+    let cols = fields
+        .iter()
+        .map(column_expr)
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    match scope_idx {
+        Some(si) => format!(
+            "SELECT {} FROM {} WHERE {} = $1 AND {} = $2",
+            cols, table, fields[si].column_name, fields[field_idx].column_name
+        ),
+        None => format!(
+            "SELECT {} FROM {} WHERE {} = $1",
+            cols, table, fields[field_idx].column_name
+        ),
+    }
+}
+
+// =============================================================
+// INSERT
+// =============================================================
+
+/// `INSERT INTO t (cols...) VALUES ($1...) [RETURNING ...]`.
+///
+/// Колонки: `is_insertable()` — те же поля, что в `NewXxx`.
+/// Placeholders нумеруются с $1 в порядке появления `insertable`-полей.
 pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
-    let insert_fields: Vec<&FieldInfo> = fields.iter().filter(|f| !f.returning).collect();
+    let insert_fields: Vec<&FieldInfo> = fields.iter().filter(|f| f.is_insertable()).collect();
 
     let cols = insert_fields
         .iter()
@@ -84,12 +144,20 @@ pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
     )
 }
 
+// =============================================================
+// UPDATE
+// =============================================================
+
+/// `UPDATE t SET cols... WHERE pk...`.
+///
+/// `SET`: `is_set_clause()` — не PK, не `returning`, не `update_skip`.
+/// `WHERE`: PK-компоненты в порядке `#[pk(...)]`.
 pub fn update(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
     let mut set_clauses = Vec::new();
     let mut param_idx = 1usize;
 
     for (i, f) in fields.iter().enumerate() {
-        if pk_indices.contains(&i) {
+        if !f.is_set_clause(pk_indices.contains(&i)) {
             continue;
         }
         set_clauses.push(format!("{} = ${}", f.column_name, param_idx));
@@ -113,6 +181,10 @@ pub fn update(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String
         where_clause
     )
 }
+
+// =============================================================
+// DELETE / EXISTS / COUNT
+// =============================================================
 
 pub fn delete_by_pk(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
     let where_clause = pk_indices
@@ -151,29 +223,9 @@ fn column_expr(f: &FieldInfo) -> String {
     }
 }
 
-pub fn select_by_field(
-    table: &str,
-    fields: &[FieldInfo],
-    field_idx: usize,
-    scope_idx: Option<usize>,
-) -> String {
-    let cols = fields
-        .iter()
-        .map(column_expr)
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    match scope_idx {
-        Some(si) => format!(
-            "SELECT {} FROM {} WHERE {} = $1 AND {} = $2",
-            cols, table, fields[si].column_name, fields[field_idx].column_name
-        ),
-        None => format!(
-            "SELECT {} FROM {} WHERE {} = $1",
-            cols, table, fields[field_idx].column_name
-        ),
-    }
-}
+// =============================================================
+// SQL-константы
+// =============================================================
 
 pub fn generate(
     struct_ident: &Ident,
@@ -187,12 +239,9 @@ pub fn generate(
     let l_exists = LitStr::new(&exists_by_pk(table, fields, pk_indices), Span::call_site());
     let l_delete = LitStr::new(&delete_by_pk(table, fields, pk_indices), Span::call_site());
 
-    let has_non_pk = fields
-        .iter()
-        .enumerate()
-        .any(|(i, _)| !pk_indices.contains(&i));
+    let has_set = has_set_fields(fields, pk_indices);
 
-    let update_const = if has_non_pk {
+    let update_const = if has_set {
         let l_update = LitStr::new(&update(table, fields, pk_indices), Span::call_site());
         quote! { pub const SQL_UPDATE: &'static str = #l_update; }
     } else {

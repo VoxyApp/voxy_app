@@ -11,8 +11,8 @@ use lib_token::Attributes;
 use sqlx::PgPool;
 
 use crate::db::models::role::DbRolePerms;
-use crate::db::models::user::{DbUserPassword, DbUserValidate, UserRow};
-use crate::db::models::user_roles::{DbUserRole, DbUserRoleId};
+use crate::db::models::user::{DbUserPassword, DbUserValidate, UpdateDbUserPassword, UserRow};
+use crate::db::models::user_roles::{DbUserRole, DbUserRoleId, NewDbUserRole};
 use crate::db::models::{
     role::DbRole,
     user::{DbUser, DbUserLogin},
@@ -57,16 +57,16 @@ impl UserService {
         role_id: RoleId,
         created_by: UserId,
     ) -> Result<()> {
-        let row = DbUserRole {
-            tenant_id: tenant_id.as_db(),
-            user_id: user_id.as_db(),
-            role_id: role_id.as_db(),
-            created_at: chrono::Utc::now(),
-            created_by: created_by.as_db(),
-            updated_at: None,
-            updated_by: None,
-        };
-        DbUserRole::insert(&self.pool, row).await?;
+        DbUserRole::insert(
+            &self.pool,
+            NewDbUserRole {
+                tenant_id,
+                user_id,
+                role_id,
+                created_by,
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -138,14 +138,16 @@ impl UserService {
 
         let hashed = self.pwd_hasher.hash(content).await?;
 
-        let row = DbUserPassword {
-            tenant_id: tenant_id.as_db(),
-            id: user_id.as_db(),
-            pwd_hash: Some(hashed),
-            pwd_salt: salt,
-        };
-
-        let updated = DbUserPassword::update(&self.pool, &row).await?;
+        let updated = DbUserPassword::update(
+            &self.pool,
+            UpdateDbUserPassword {
+                tenant_id,
+                id: user_id,
+                pwd_hash: Some(&hashed),
+                pwd_salt: salt,
+            },
+        )
+        .await?;
         if !updated {
             return Err(Error::Auth(NotFoundError::User.into()));
         }
@@ -234,7 +236,7 @@ mod tests {
     async fn validate_by_id_ok(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let user = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user, 0b0011).await;
+        link_role(&pool, tenant, user, PermMask::from_bits(0b0011)).await;
 
         let svc = make_user_service(pool);
         let v = svc.validate_by_id(user, tenant, None).await.unwrap();
@@ -299,7 +301,7 @@ mod tests {
     async fn validate_by_id_insufficient_perms(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let user = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user, 0b0001).await;
+        link_role(&pool, tenant, user, PermMask::from_bits(0b0001)).await;
 
         let svc = make_user_service(pool);
         let err = svc
@@ -319,7 +321,7 @@ mod tests {
     async fn validate_by_id_exact_match(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let user = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user, 0b0011).await;
+        link_role(&pool, tenant, user, PermMask::from_bits(0b0011)).await;
 
         let svc = make_user_service(pool);
         let v = svc
@@ -348,7 +350,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let user = make_user(&pool, tenant).await;
         // роль есть, но не привязана
-        let _role = make_role(&pool, tenant, 0b1111).await;
+        make_role(&pool, tenant, PermMask::from_bits(0b1111)).await;
 
         let svc = make_user_service(pool);
         let v = svc.validate_by_id(user, tenant, None).await.unwrap();
@@ -363,7 +365,7 @@ mod tests {
     async fn validate_by_credentials_ok(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let user = make_user_with_password(&pool, tenant, "alice", b"password1").await;
-        link_role(&pool, tenant, user, 0b0011).await;
+        link_role(&pool, tenant, user, PermMask::from_bits(0b0011)).await;
 
         let svc = make_user_service(pool);
         let v = svc
@@ -417,7 +419,7 @@ mod tests {
         let salt = content.salt;
         let hash = hashers.pwd.hash(content).await.unwrap();
 
-        make_user_full(&pool, tenant, "alice", Some(hash), salt, true, true).await;
+        make_user_full(&pool, tenant, "alice", Some(&hash), salt, true, true).await;
 
         let svc = make_user_service(pool);
         let err = svc
@@ -441,7 +443,7 @@ mod tests {
         let salt = content.salt;
         let hash = hashers.pwd.hash(content).await.unwrap();
 
-        make_user_full(&pool, tenant, "alice", Some(hash), salt, false, false).await;
+        make_user_full(&pool, tenant, "alice", Some(&hash), salt, false, false).await;
 
         let svc = make_user_service(pool);
         let err = svc
@@ -480,8 +482,8 @@ mod tests {
     async fn aggregate_perms_multiple_roles(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let user = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user, 0b0001).await;
-        link_role(&pool, tenant, user, 0b0100).await;
+        link_role(&pool, tenant, user, PermMask::from_bits(0b0001)).await;
+        link_role(&pool, tenant, user, PermMask::from_bits(0b0100)).await;
 
         let svc = make_user_service(pool);
         let v = svc.validate_by_id(user, tenant, None).await.unwrap();
@@ -492,7 +494,7 @@ mod tests {
     async fn add_and_remove_role(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let user = make_user(&pool, tenant).await;
-        let role_id = make_role(&pool, tenant, 0b0011).await;
+        let role_id = make_role(&pool, tenant, PermMask::from_bits(0b0011)).await;
 
         let svc = make_user_service(pool.clone());
         let actor = UserId::nil();
@@ -538,8 +540,8 @@ mod tests {
         let user_a = make_user(&pool, ta).await;
         let user_b = make_user(&pool, tb).await;
 
-        link_role(&pool, ta, user_a, 0b0001).await;
-        link_role(&pool, tb, user_b, 0b0010).await;
+        link_role(&pool, ta, user_a, PermMask::from_bits(0b0001)).await;
+        link_role(&pool, tb, user_b, PermMask::from_bits(0b0010)).await;
 
         let svc = make_user_service(pool);
 

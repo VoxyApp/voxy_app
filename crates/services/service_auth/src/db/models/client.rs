@@ -15,12 +15,15 @@ use lib_sqlx::{macros::Repo, sqlx};
 pub struct DbClient {
     #[db_type(TenantId)]
     pub tenant_id: i64,
+
     #[repo(returning)]
     #[db_type(ClientId)]
     pub id: uuid::Uuid,
+
     #[sqlx_type("[u8; 16]")]
     #[db_type(PermMask)]
     pub perms: [u8; 16],
+
     pub is_private: bool,
     pub require_consent: bool,
     pub is_active: bool,
@@ -30,14 +33,25 @@ pub struct DbClient {
     pub website_url: Option<String>,
     pub redirect_uris: Vec<String>,
     pub allowed_subdomains: Vec<String>,
+
     #[db_type(UserId)]
     pub developer_id: Option<uuid::Uuid>,
+
     pub secret_hash: Option<String>,
     pub secret_salt: Option<uuid::Uuid>,
+
+    // --- audit ---
+    #[repo(audit)]
     pub created_at: chrono::DateTime<chrono::Utc>,
+
+    #[repo(update_skip)]
     #[db_type(UserId)]
     pub created_by: uuid::Uuid,
+
+    #[repo(audit)]
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+
+    #[repo(insert_skip)]
     #[db_type(UserId)]
     pub updated_by: Option<uuid::Uuid>,
 }

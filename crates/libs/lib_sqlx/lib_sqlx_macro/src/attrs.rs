@@ -1,17 +1,27 @@
+//! Парсеры атрибутов `#[table]`, `#[pk]`, `#[repo]`, `#[db_type]`, `#[sqlx_type]`,
+//! `#[unique]`, `#[index]`, `#[no_accessor]`.
+
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Attribute, DeriveInput, Ident, LitStr, Result, Token};
 
+// =============================================================
+// Struct-level attributes
+// =============================================================
+
 #[derive(Default, Clone)]
 pub struct RepoAttrs {
+    /// `#[repo(partial)]` — не генерировать `NewXxx`/`insert`.
+    ///
+    /// Означает: проекция не содержит всех полей, нужных для INSERT
+    /// (есть NOT NULL-колонки без DEFAULT, которых нет в структуре).
+    ///
+    /// `UpdateXxx`/`update` при этом генерируются — если в структуре есть
+    /// SET-поля. Это осмысленный способ точечного update.
     pub partial: bool,
-    pub pk: Vec<Ident>,
-}
 
-#[derive(Clone)]
-pub struct DbTypeAttr {
-    pub path: syn::Path,
-    pub safe: bool,
+    /// `#[pk(...)]` — компоненты PK в порядке следования.
+    pub pk: Vec<Ident>,
 }
 
 pub fn parse_table(input: &DeriveInput) -> Result<String> {
@@ -27,8 +37,103 @@ pub fn parse_table(input: &DeriveInput) -> Result<String> {
     ))
 }
 
+pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
+    let mut out = RepoAttrs::default();
+
+    for attr in &input.attrs {
+        if attr.path().is_ident("repo") {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("partial") {
+                    out.partial = true;
+                    Ok(())
+                } else {
+                    Err(meta.error("unknown #[repo(...)] flag on struct; expected `partial`"))
+                }
+            })?;
+        }
+
+        if attr.path().is_ident("pk") {
+            let idents = attr.parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?;
+            out.pk = idents.into_iter().collect();
+        }
+    }
+
+    if out.pk.is_empty() {
+        return Err(syn::Error::new_spanned(
+            input,
+            "missing #[pk(...)] attribute; e.g. #[pk(id)] or #[pk(tenant_id, id)]",
+        ));
+    }
+
+    Ok(out)
+}
+
+// =============================================================
+// Field-level attributes
+// =============================================================
+
+#[derive(Default, Clone, Copy)]
+pub struct FieldRepoAttrs {
+    /// `#[repo(returning)]` — БД генерирует значение при INSERT,
+    /// возвращает через `RETURNING`. Поле не биндится в INSERT
+    /// и не участвует в UPDATE.
+    pub returning: bool,
+
+    /// `#[repo(insert_skip)]` — БД заполняет через `DEFAULT` при INSERT,
+    /// но поле не биндится и не возвращается. При UPDATE поле **может**
+    /// меняться (если не помечено ещё и `update_skip`).
+    pub insert_skip: bool,
+
+    /// `#[repo(update_skip)]` — поле не меняется через UPDATE.
+    /// При INSERT поле **может** биндиться (если не помечено `insert_skip`).
+    pub update_skip: bool,
+}
+
+pub fn parse_field_repo_attrs(attrs: &[Attribute]) -> Result<FieldRepoAttrs> {
+    let mut out = FieldRepoAttrs::default();
+
+    for attr in attrs {
+        if !attr.path().is_ident("repo") {
+            continue;
+        }
+        if matches!(attr.meta, syn::Meta::Path(_)) {
+            continue;
+        }
+
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("returning") {
+                out.returning = true;
+                Ok(())
+            } else if meta.path.is_ident("insert_skip") {
+                out.insert_skip = true;
+                Ok(())
+            } else if meta.path.is_ident("update_skip") {
+                out.update_skip = true;
+                Ok(())
+            } else if meta.path.is_ident("audit") {
+                // Шорткат: insert_skip + update_skip
+                out.insert_skip = true;
+                out.update_skip = true;
+                Ok(())
+            } else {
+                Err(meta.error(
+                    "unknown #[repo(...)] flag on field; expected \
+                     `returning`, `insert_skip`, `update_skip`, or `audit`",
+                ))
+            }
+        })?;
+    }
+
+    Ok(out)
+}
+
+#[derive(Clone)]
+pub struct DbTypeAttr {
+    pub path: syn::Path,
+    pub safe: bool,
+}
+
 pub fn parse_db_type(attrs: &[Attribute]) -> Result<Option<DbTypeAttr>> {
-    use syn::punctuated::Punctuated;
     use syn::Token;
 
     for attr in attrs {
@@ -36,8 +141,6 @@ pub fn parse_db_type(attrs: &[Attribute]) -> Result<Option<DbTypeAttr>> {
             continue;
         }
 
-        // Собираем элементы через запятую: первый — путь типа,
-        // остальные — флаги (сейчас только `safe`).
         let items = attr.parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)?;
 
         let mut iter = items.into_iter();
@@ -74,45 +177,14 @@ pub fn parse_db_type(attrs: &[Attribute]) -> Result<Option<DbTypeAttr>> {
     Ok(None)
 }
 
-pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
-    let mut out = RepoAttrs::default();
-
-    for attr in &input.attrs {
-        if attr.path().is_ident("repo") {
-            attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("partial") {
-                    out.partial = true;
-                    Ok(())
-                } else {
-                    Err(meta.error("unknown #[repo(...)] flag; expected `partial`"))
-                }
-            })?;
-        }
-
-        if attr.path().is_ident("pk") {
-            let idents = attr.parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?;
-            out.pk = idents.into_iter().collect();
-        }
-    }
-
-    if out.pk.is_empty() {
-        return Err(syn::Error::new_spanned(
-            input,
-            "missing #[pk(...)] attribute; e.g. #[pk(id)] or #[pk(tenant_id, id)]",
-        ));
-    }
-
-    Ok(out)
+pub fn parse_no_accessor(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("no_accessor"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexKind {
     Unique,
     Index,
-}
-
-pub fn parse_no_accessor(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|a| a.path().is_ident("no_accessor"))
 }
 
 pub fn parse_index_kind(attrs: &[Attribute]) -> Result<Option<IndexKind>> {
@@ -146,31 +218,4 @@ pub fn parse_sqlx_type(attrs: &[Attribute]) -> Result<Option<String>> {
         }
     }
     Ok(None)
-}
-
-pub fn parse_field_returning(attrs: &[Attribute]) -> Result<bool> {
-    for attr in attrs {
-        if !attr.path().is_ident("repo") {
-            continue;
-        }
-
-        if matches!(attr.meta, syn::Meta::Path(_)) {
-            continue;
-        }
-
-        let mut returning = false;
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("returning") {
-                returning = true;
-                Ok(())
-            } else {
-                Err(meta.error("unknown #[repo(...)] flag on field; expected `returning`"))
-            }
-        })?;
-
-        if returning {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

@@ -14,10 +14,16 @@ use lib_protocol::{
 };
 use lib_sqlx::{AsDb, sqlx::PgPool};
 
-use crate::db::models::role::{DbRole, DbRolePerms};
-use crate::db::models::tenant::DbTenant;
-use crate::db::models::user::DbUser;
 use crate::db::models::user_roles::{DbUserRole, DbUserRoleId};
+use crate::db::models::{role::NewDbRole, tenant::DbTenant};
+use crate::db::models::{
+    role::{DbRole, DbRolePerms},
+    tenant::NewDbTenant,
+};
+use crate::db::models::{
+    user::{DbUser, NewDbUser},
+    user_roles::NewDbUserRole,
+};
 use crate::error::Result;
 use crate::services::UserService;
 
@@ -67,14 +73,11 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     // ============================================================
     let ta = DbTenant::insert(
         pool,
-        DbTenant {
-            id: 0,
-            subdomain: "alpha".into(),
-            name: "Alpha Corp".into(),
+        NewDbTenant {
+            subdomain: "alpha",
+            name: "Alpha Corp",
             owner_id: None,
             is_deleted: false,
-            created_at: Utc::now(),
-            updated_at: None,
         },
     )
     .await?;
@@ -83,46 +86,34 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     // Роли тенанта A: admin (много прав), viewer (только чтение), editor (чтение+запись).
     let role_a_admin = DbRole::insert(
         pool,
-        DbRole {
-            tenant_id: ta.as_db(),
-            id: uuid::Uuid::nil(),
-            title: "admin".into(),
-            description: Some("Full access".into()),
-            perms: mask_to_bytes(0b1111),
-            created_at: Utc::now(),
-            created_by: actor.as_db(),
-            updated_at: None,
-            updated_by: None,
+        NewDbRole {
+            tenant_id: ta,
+            title: "admin",
+            description: Some("Full access"),
+            perms: PermMask::from_bits(0b1111),
+            created_by: actor,
         },
     )
     .await?;
     let role_a_viewer = DbRole::insert(
         pool,
-        DbRole {
-            tenant_id: ta.as_db(),
-            id: uuid::Uuid::nil(),
-            title: "viewer".into(),
-            description: Some("Read only".into()),
-            perms: mask_to_bytes(0b0001),
-            created_at: Utc::now(),
-            created_by: actor.as_db(),
-            updated_at: None,
-            updated_by: None,
+        NewDbRole {
+            tenant_id: ta,
+            title: "viewer",
+            description: Some("Read only"),
+            perms: PermMask::from_bits(0b0001),
+            created_by: actor,
         },
     )
     .await?;
     let role_a_editor = DbRole::insert(
         pool,
-        DbRole {
-            tenant_id: ta.as_db(),
-            id: uuid::Uuid::nil(),
-            title: "editor".into(),
-            description: Some("Read+write".into()),
-            perms: mask_to_bytes(0b0011),
-            created_at: Utc::now(),
-            created_by: actor.as_db(),
-            updated_at: None,
-            updated_by: None,
+        NewDbRole {
+            tenant_id: ta,
+            title: "editor",
+            description: Some("Read+write"),
+            perms: PermMask::from_bits(0b0011),
+            created_by: actor,
         },
     )
     .await?;
@@ -136,22 +127,17 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     // Юзер A
     let user_a = DbUser::insert(
         pool,
-        DbUser {
-            tenant_id: ta.as_db(),
-            id: uuid::Uuid::nil(),
-            username: "alice".into(),
-            emails: vec!["alice@alpha.local".into()],
-            region: Region::Europe as i16,
-            trust_level: TrustLevel::User as i16,
-            flags: Flags::EMAIL_VERIFIED.0 as i32,
+        NewDbUser {
+            tenant_id: ta,
+            username: "alice",
+            emails: &["alice@alpha.local".to_string()],
+            region: Region::Europe,
+            trust_level: TrustLevel::User,
+            flags: Flags::EMAIL_VERIFIED,
             is_active: true,
             is_deleted: false,
             pwd_hash: None,
             pwd_salt: None,
-            created_at: Utc::now(),
-            updated_at: None,
-            deleted_at: None,
-            deleted_by: None,
         },
     )
     .await?;
@@ -162,14 +148,11 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     // ============================================================
     let tb = DbTenant::insert(
         pool,
-        DbTenant {
-            id: 0,
-            subdomain: "beta".into(),
-            name: "Beta Corp".into(),
+        NewDbTenant {
+            subdomain: "beta",
+            name: "Beta Corp",
             owner_id: None,
             is_deleted: false,
-            created_at: Utc::now(),
-            updated_at: None,
         },
     )
     .await?;
@@ -180,31 +163,23 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     // не «просачивается» в B по title.
     let role_b_admin = DbRole::insert(
         pool,
-        DbRole {
-            tenant_id: tb.as_db(),
-            id: uuid::Uuid::nil(),
-            title: "admin".into(), // тот же title, что у A!
-            description: Some("Beta admin".into()),
-            perms: mask_to_bytes(0b1110), // другие биты
-            created_at: Utc::now(),
-            created_by: actor.as_db(),
-            updated_at: None,
-            updated_by: None,
+        NewDbRole {
+            tenant_id: tb,
+            title: "admin", // тот же title, что у A!
+            description: Some("Beta admin"),
+            perms: PermMask::from_bits(0b1110), // другие биты
+            created_by: actor,
         },
     )
     .await?;
     let role_b_manager = DbRole::insert(
         pool,
-        DbRole {
-            tenant_id: tb.as_db(),
-            id: uuid::Uuid::nil(),
-            title: "manager".into(),
-            description: Some("Manager".into()),
-            perms: mask_to_bytes(0b0100),
-            created_at: Utc::now(),
-            created_by: actor.as_db(),
-            updated_at: None,
-            updated_by: None,
+        NewDbRole {
+            tenant_id: tb,
+            title: "manager",
+            description: Some("Manager"),
+            perms: PermMask::from_bits(0b0100),
+            created_by: actor,
         },
     )
     .await?;
@@ -217,22 +192,17 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     // Юзер B
     let user_b = DbUser::insert(
         pool,
-        DbUser {
-            tenant_id: tb.as_db(),
-            id: uuid::Uuid::nil(),
-            username: "bob".into(),
-            emails: vec!["bob@beta.local".into()],
-            region: Region::Usa as i16,
-            trust_level: TrustLevel::User as i16,
-            flags: Flags::EMAIL_VERIFIED.0 as i32,
+        NewDbUser {
+            tenant_id: tb,
+            username: "bob",
+            emails: &["bob@beta.local".to_string()],
+            region: Region::Usa,
+            trust_level: TrustLevel::User,
+            flags: Flags::EMAIL_VERIFIED,
             is_active: true,
             is_deleted: false,
             pwd_hash: None,
             pwd_salt: None,
-            created_at: Utc::now(),
-            updated_at: None,
-            deleted_at: None,
-            deleted_by: None,
         },
     )
     .await?;
@@ -246,28 +216,22 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     for role_id in [role_a_viewer, role_a_editor] {
         DbUserRole::insert(
             pool,
-            DbUserRole {
-                tenant_id: ta.as_db(),
-                user_id: user_a.as_db(),
-                role_id: role_id.as_db(),
-                created_at: Utc::now(),
-                created_by: actor.as_db(),
-                updated_at: None,
-                updated_by: None,
+            NewDbUserRole {
+                tenant_id: ta,
+                user_id: user_a,
+                role_id: role_id,
+                created_by: actor,
             },
         )
         .await?;
     }
     DbUserRole::insert(
         pool,
-        DbUserRole {
-            tenant_id: tb.as_db(),
-            user_id: user_b.as_db(),
-            role_id: role_b_admin.as_db(),
-            created_at: Utc::now(),
-            created_by: actor.as_db(),
-            updated_at: None,
-            updated_by: None,
+        NewDbUserRole {
+            tenant_id: tb,
+            user_id: user_b,
+            role_id: role_b_admin,
+            created_by: actor,
         },
     )
     .await?;
@@ -312,14 +276,8 @@ pub async fn run(pool: &PgPool) -> Result<()> {
     let b_admins = DbRole::find_all_in_scope(pool, tb).await?;
     assert_eq!(a_admins.len(), 3, "A must have 3 roles");
     assert_eq!(b_admins.len(), 2, "B must have 2 roles");
-    assert!(
-        a_admins.iter().all(|r| r.tenant_id == ta.as_db()),
-        "A roles leak"
-    );
-    assert!(
-        b_admins.iter().all(|r| r.tenant_id == tb.as_db()),
-        "B roles leak"
-    );
+    assert!(a_admins.iter().all(|r| r.tenant_id() == ta), "A roles leak");
+    assert!(b_admins.iter().all(|r| r.tenant_id() == tb), "B roles leak");
 
     // user_perms по тенанту A для user_b не должно ничего найти
     // (даже если бы id совпал — но они разные).
@@ -330,9 +288,4 @@ pub async fn run(pool: &PgPool) -> Result<()> {
 
     tracing::info!("════════ DEMO OK ════════");
     Ok(())
-}
-
-/// Упаковывает младшие 128 бит маски в `[u8; 16]` LE (для вставки в BYTEA).
-fn mask_to_bytes(v: u128) -> [u8; 16] {
-    v.to_le_bytes()
 }

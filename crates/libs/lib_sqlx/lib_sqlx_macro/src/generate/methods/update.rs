@@ -1,8 +1,17 @@
+//! Генерация `update(pool, UpdateXxx) -> Result<bool>`.
+//!
+//! - `SET` — `is_set_clause()`-поля: не PK, не `returning`, не `update_skip`.
+//! - `WHERE` — PK-компоненты в порядке `#[pk(...)]`.
+//! - Не генерируется, если `has_set_fields() == false`.
+//!
+//! Сигнатура `item: UpdateXxx<'_>` (или `UpdateXxx` без lifetime, если
+//! ни одно поле не заимствует).
+
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, LitStr, Result};
 
-use crate::fields::FieldInfo;
+use crate::fields::{needs_lifetime_for_update, FieldInfo};
 use crate::generate::sql;
 
 pub fn generate(
@@ -13,25 +22,40 @@ pub fn generate(
 ) -> Result<TokenStream> {
     let l_update = LitStr::new(&sql::update(table, fields, pk_indices), Span::call_site());
 
-    // SET-поля: все, кроме PK, в порядке объявления — `item.field`
+    let update_ident = Ident::new(&format!("Update{}", struct_ident), struct_ident.span());
+
+    let pk_set: std::collections::HashSet<usize> = pk_indices.iter().copied().collect();
+
+    let needs_lifetime = needs_lifetime_for_update(fields, pk_indices);
+
+    let update_ident_ty = if needs_lifetime {
+        quote! { #update_ident<'_> }
+    } else {
+        quote! { #update_ident }
+    };
+
+    // SET: is_set_clause() — не PK, не returning, не update_skip.
     let set_binds: Vec<_> = fields
         .iter()
         .enumerate()
-        .filter(|(i, _)| !pk_indices.contains(i))
-        .map(|(_, f)| f.bind_expr())
+        .filter(|(i, f)| f.is_set_clause(pk_set.contains(i)))
+        .map(|(_, f)| f.db_bind_expr_update())
         .collect();
 
-    // WHERE-поля: PK-компоненты, в порядке #[pk(...)] — `item.field`
+    // WHERE: PK-компоненты в порядке #[pk(...)].
     let pk_binds: Vec<_> = pk_indices
         .iter()
-        .map(|&i| fields[i].bind_expr())
+        .map(|&i| fields[i].db_bind_expr_update())
         .collect();
 
     Ok(quote! {
         impl #struct_ident {
+            /// `UPDATE` по PK.
+            ///
+            /// Возвращает `true`, если строка была обновлена (`rows_affected > 0`).
             pub async fn update(
                 pool: &sqlx::PgPool,
-                item: &Self,
+                item: #update_ident_ty,
             ) -> sqlx::Result<bool> {
                 let res = sqlx::query!(#l_update, #(#set_binds,)* #(#pk_binds),*)
                     .execute(pool)

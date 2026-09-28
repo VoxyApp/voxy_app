@@ -1,9 +1,18 @@
+//! Генерация CRUD-методов.
+//!
+//! - `find_*` — без изменений (принимают доменные типы).
+//! - `insert` — принимает `NewXxx` (генерируется, если `!partial`).
+//! - `update` — принимает `UpdateXxx` (генерируется, если есть SET-поля).
+//! - `delete_by_pk`, `exists_by_pk` — без изменений.
+//! - `find_by_<field>`/`find_all_by_<field>` — без изменений.
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Ident, Result};
 
 use crate::attrs::RepoAttrs;
 use crate::fields::FieldInfo;
+use crate::generate::sql;
 
 mod delete;
 mod find;
@@ -21,14 +30,7 @@ pub fn generate(
     let find = find::generate(struct_ident, table, fields, pk_indices)?;
     let delete = delete::generate(struct_ident, table, fields, pk_indices)?;
 
-    // Если все поля — PK, то set_clauses пуст → UPDATE был бы `UPDATE t SET WHERE ...`.
-    // Значит метод не нужен.
-    let has_non_pk = fields
-        .iter()
-        .enumerate()
-        .any(|(i, _)| !pk_indices.contains(&i));
-
-    let update = if has_non_pk {
+    let update = if sql::has_set_fields(fields, pk_indices) {
         update::generate(struct_ident, table, fields, pk_indices)?
     } else {
         quote! {}

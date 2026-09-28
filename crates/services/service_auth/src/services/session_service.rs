@@ -1,4 +1,5 @@
 use chrono::{Duration, Utc};
+use grapple_db::scylla::client::session;
 use lib_protocol::identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId};
 use lib_protocol::{PermMask, uuid};
 use lib_sqlx::AsDb;
@@ -11,6 +12,7 @@ use crate::config::service_config;
 use crate::consts::session as session_consts;
 use crate::db::models::session::{
     DbSession, DbSessionByUser, DbSessionRefreshCheck, DbSessionRefreshUpdate, DbSessionRevoke,
+    NewDbSession, UpdateDbSessionRefreshUpdate, UpdateDbSessionRevoke,
 };
 use crate::error::{Error, Result};
 use crate::oauth2::SessionSecret;
@@ -26,13 +28,13 @@ impl SessionService {
     }
 
     /// Сессия для авторизованного юзера.
-    pub async fn create(
+    pub async fn create<'a>(
         &self,
         user: &ValidatedUser,
         client_id: ClientId,
-        ip: Option<String>,
-        user_agent: Option<String>,
-    ) -> Result<(DbSession, SessionSecret)> {
+        ip: Option<&'a str>,
+        user_agent: Option<&'a str>,
+    ) -> Result<(NewDbSession<'a>, SessionSecret)> {
         self.insert_new(
             Some(user.id),
             client_id,
@@ -45,14 +47,14 @@ impl SessionService {
     }
 
     /// Сессия для client_credentials — без `user_id`.
-    pub async fn create_for_client(
+    pub async fn create_for_client<'a>(
         &self,
         client_id: ClientId,
         attributes: Attributes,
         perms: PermMask,
-        ip: Option<String>,
-        user_agent: Option<String>,
-    ) -> Result<(DbSession, SessionSecret)> {
+        ip: Option<&'a str>,
+        user_agent: Option<&'a str>,
+    ) -> Result<(NewDbSession<'a>, SessionSecret)> {
         self.insert_new(None, client_id, attributes, perms, ip, user_agent)
             .await
     }
@@ -140,14 +142,14 @@ impl SessionService {
         // Не трогает ip/ua/perms/client_id — они не меняются при refresh.
         DbSessionRefreshUpdate::update(
             &self.pool,
-            &DbSessionRefreshUpdate {
-                tenant_id: session.tenant_id,
-                id: session.id,
+            UpdateDbSessionRefreshUpdate {
+                tenant_id: session.tenant_id(),
+                id: session.id(),
                 refresh_hash: new_hash,
+                perms: new_perms,
                 rotation_count: new_rotation,
                 expires_at,
                 last_activity: now,
-                perms: new_perms.to_bytes(),
             },
         )
         .await?;
@@ -159,9 +161,9 @@ impl SessionService {
     pub async fn revoke_by_pk(&self, tenant_id: TenantId, id: SessionId) -> Result<()> {
         DbSessionRevoke::update(
             &self.pool,
-            &DbSessionRevoke {
-                tenant_id: tenant_id.as_db(),
-                id: id.as_db(),
+            UpdateDbSessionRevoke {
+                tenant_id,
+                id,
                 is_revoked: true,
                 refresh_hash: [0u8; 32],
             },
@@ -187,9 +189,9 @@ impl SessionService {
             }
             DbSessionRevoke::update(
                 &self.pool,
-                &DbSessionRevoke {
-                    tenant_id: row.tenant_id,
-                    id: row.id,
+                UpdateDbSessionRevoke {
+                    tenant_id: row.tenant_id(),
+                    id: row.id(),
                     is_revoked: true,
                     refresh_hash: [0u8; 32],
                 },
@@ -200,38 +202,36 @@ impl SessionService {
         Ok(revoked)
     }
 
-    async fn insert_new(
+    async fn insert_new<'a>(
         &self,
         user_id: Option<UserId>,
         client_id: ClientId,
         attributes: Attributes,
         perms: PermMask,
-        ip: Option<String>,
-        user_agent: Option<String>,
-    ) -> Result<(DbSession, SessionSecret)> {
+        ip: Option<&'a str>,
+        user_agent: Option<&'a str>,
+    ) -> Result<(NewDbSession<'a>, SessionSecret)> {
         let session_id = SessionId::now_v7();
         let secret = SessionSecret::try_rand()?;
         let now = Utc::now();
         let expires_at = now + Duration::seconds(service_config().SESSION_EXP_DURATION_SEC as i64);
 
-        let row = DbSession {
-            tenant_id: attributes.tenant_id.as_db(),
-            id: session_id.as_db(),
-            user_id: user_id.map(|u| u.as_db()),
-            client_id: client_id.as_db(),
+        let row = NewDbSession {
+            tenant_id: attributes.tenant_id,
+            id: session_id,
+            user_id,
+            client_id,
             refresh_hash: secret.hash().as_bytes_array(),
-            region: attributes.region.as_db(),
-            trust_level: attributes.trust_level.as_db(),
-            flags: attributes.flags.as_db(),
-            perms: perms.to_bytes(),
+            region: attributes.region,
+            trust_level: attributes.trust_level,
+            flags: attributes.flags,
+            perms,
             ip_address: ip,
             user_agent,
             rotation_count: 0,
             is_revoked: false,
             expires_at,
             last_activity: now,
-            created_at: now,
-            updated_at: None,
         };
 
         DbSession::insert(&self.pool, row.clone()).await?;
@@ -273,13 +273,13 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(session.tenant_id, tenant.as_db());
-        assert_eq!(session.user_id, Some(user_id.as_db()));
-        assert_eq!(session.client_id, client.as_db());
+        assert_eq!(session.tenant_id, tenant);
+        assert_eq!(session.user_id, Some(user_id));
+        assert_eq!(session.client_id, client);
         assert!(!session.is_revoked);
         assert_eq!(session.rotation_count, 0);
         assert_eq!(session.refresh_hash, secret.hash().as_bytes_array());
-        assert_eq!(session.perms(), DEFAULT_SESSION_PERMS);
+        assert_eq!(session.perms, DEFAULT_SESSION_PERMS);
     }
 
     #[sqlx::test]
@@ -294,8 +294,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(session.user_id, None);
-        assert_eq!(session.client_id, client.as_db());
-        assert_eq!(session.perms().to_bits(), 0);
+        assert_eq!(session.client_id, client);
+        assert_eq!(session.perms.to_bits(), 0);
     }
 
     // =============================================================
@@ -319,8 +319,8 @@ mod tests {
             .await
             .unwrap();
 
-        let found = svc.find_by_id(tenant, session.id()).await.unwrap();
-        assert_eq!(found.id, session.id);
+        let found = svc.find_by_id(tenant, session.id).await.unwrap();
+        assert_eq!(found.id(), session.id);
     }
 
     #[sqlx::test]
@@ -374,7 +374,7 @@ mod tests {
             .await
             .unwrap();
 
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
 
         let new_secret = svc
             .refresh(&check, &old_secret, DEFAULT_SESSION_PERMS, client)
@@ -386,7 +386,7 @@ mod tests {
             new_secret.hash().as_bytes_array()
         );
 
-        let after = svc.find_by_id(tenant, session.id()).await.unwrap();
+        let after = svc.find_by_id(tenant, session.id).await.unwrap();
         assert_eq!(after.refresh_hash, new_secret.hash().as_bytes_array());
         assert_eq!(after.rotation_count, 1);
         assert_eq!(after.perms(), DEFAULT_SESSION_PERMS);
@@ -410,7 +410,7 @@ mod tests {
             .await
             .unwrap();
 
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
 
         let err = svc
             .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client_b)
@@ -442,9 +442,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(session.perms().to_bits(), 0b1111);
+        assert_eq!(session.perms.to_bits(), 0b1111);
 
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
 
         let new_perms = PermMask::from_bits(0b0001);
         let _ = svc
@@ -452,7 +452,7 @@ mod tests {
             .await
             .unwrap();
 
-        let after = svc.find_by_id(tenant, session.id()).await.unwrap();
+        let after = svc.find_by_id(tenant, session.id).await.unwrap();
         assert_eq!(after.perms(), new_perms);
     }
 
@@ -473,18 +473,18 @@ mod tests {
             .await
             .unwrap();
 
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let _ = svc
             .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
             .await
             .unwrap();
 
-        let after = svc.find_by_id(tenant, session.id()).await.unwrap();
+        let after = svc.find_by_id(tenant, session.id).await.unwrap();
         assert_eq!(after.ip_address.as_deref(), Some("10.0.0.1"));
         assert_eq!(after.user_agent.as_deref(), Some("Agent/1.0"));
-        assert_eq!(after.client_id, session.client_id);
-        assert_eq!(after.tenant_id, session.tenant_id);
-        assert_eq!(after.user_id, session.user_id);
+        assert_eq!(after.client_id(), session.client_id);
+        assert_eq!(after.tenant_id(), session.tenant_id);
+        assert_eq!(after.user_id(), session.user_id);
     }
 
     // =============================================================
@@ -509,14 +509,14 @@ mod tests {
             .unwrap();
 
         // first refresh
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let _ = svc
             .refresh(&check, &old_secret, DEFAULT_SESSION_PERMS, client)
             .await
             .unwrap();
 
         // replay old
-        let check2 = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check2 = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let err = svc
             .refresh(&check2, &old_secret, DEFAULT_SESSION_PERMS, client)
             .await
@@ -527,7 +527,7 @@ mod tests {
             crate::Error::Auth(lib_auth::Error::Session(SessionError::Compromised))
         ));
 
-        let after = svc.find_by_id(tenant, session.id()).await.unwrap();
+        let after = svc.find_by_id(tenant, session.id).await.unwrap();
         assert!(after.is_revoked);
     }
 
@@ -548,7 +548,7 @@ mod tests {
             .await
             .unwrap();
 
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
 
         let wrong = make_session_secret();
         let err = svc
@@ -579,11 +579,11 @@ mod tests {
             .await
             .unwrap();
 
-        svc.revoke_by_pk(session.tenant_id(), session.id())
+        svc.revoke_by_pk(session.tenant_id, session.id)
             .await
             .unwrap();
 
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let err = svc
             .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
             .await
@@ -618,12 +618,12 @@ mod tests {
              WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant.as_db())
-        .bind(session.id)
+        .bind(session.id.as_db())
         .execute(&pool)
         .await
         .unwrap();
 
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let err = svc
             .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
             .await
@@ -667,7 +667,7 @@ mod tests {
              WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant.as_db())
-        .bind(session.id)
+        .bind(session.id.as_db())
         .execute(&pool)
         .await
         .unwrap();
@@ -679,7 +679,7 @@ mod tests {
 
         assert_eq!(res.rows_affected(), 1, "UPDATE must affect the session");
 
-        let check = svc.find_for_refresh(tenant, session.id()).await.unwrap();
+        let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
 
         // Sanity check: created_at реально сдвинулся в прошлое.
         assert!(
@@ -699,7 +699,7 @@ mod tests {
             crate::Error::Auth(lib_auth::Error::Session(SessionError::Expired))
         ));
 
-        let after = svc.find_by_id(tenant, session.id()).await.unwrap();
+        let after = svc.find_by_id(tenant, session.id).await.unwrap();
         assert!(after.is_revoked);
     }
 
@@ -724,11 +724,11 @@ mod tests {
             .await
             .unwrap();
 
-        svc.revoke_by_pk(session.tenant_id(), session.id())
+        svc.revoke_by_pk(session.tenant_id, session.id)
             .await
             .unwrap();
 
-        let after = svc.find_by_id(tenant, session.id()).await.unwrap();
+        let after = svc.find_by_id(tenant, session.id).await.unwrap();
         assert!(after.is_revoked);
         assert_eq!(after.refresh_hash, [0u8; 32]);
     }
@@ -769,16 +769,16 @@ mod tests {
             .await
             .unwrap();
 
-        let current = s2.id();
+        let current = s2.id;
         let revoked = svc
             .revoke_all_except(tenant, user_id, current)
             .await
             .unwrap();
         assert_eq!(revoked, 2);
 
-        assert!(svc.find_by_id(tenant, s1.id()).await.unwrap().is_revoked);
-        assert!(!svc.find_by_id(tenant, s2.id()).await.unwrap().is_revoked);
-        assert!(svc.find_by_id(tenant, s3.id()).await.unwrap().is_revoked);
+        assert!(svc.find_by_id(tenant, s1.id).await.unwrap().is_revoked);
+        assert!(!svc.find_by_id(tenant, s2.id).await.unwrap().is_revoked);
+        assert!(svc.find_by_id(tenant, s3.id).await.unwrap().is_revoked);
     }
 
     #[sqlx::test]
@@ -798,10 +798,7 @@ mod tests {
             .await
             .unwrap();
 
-        let revoked = svc
-            .revoke_all_except(tenant, user_id, s.id())
-            .await
-            .unwrap();
+        let revoked = svc.revoke_all_except(tenant, user_id, s.id).await.unwrap();
         assert_eq!(revoked, 0);
     }
 
@@ -833,13 +830,10 @@ mod tests {
             .unwrap();
 
         // already revoked
-        svc.revoke_by_pk(s1.tenant_id(), s1.id()).await.unwrap();
+        svc.revoke_by_pk(s1.tenant_id, s1.id).await.unwrap();
 
         // s2 — current
-        let revoked = svc
-            .revoke_all_except(tenant, user_id, s2.id())
-            .await
-            .unwrap();
+        let revoked = svc.revoke_all_except(tenant, user_id, s2.id).await.unwrap();
 
         // s1 уже был revoked — не считаем
         assert_eq!(revoked, 0);
@@ -862,7 +856,7 @@ mod tests {
             .await
             .unwrap();
 
-        let r = svc.find_by_id(tb, s.id()).await;
+        let r = svc.find_by_id(tb, s.id).await;
         assert!(matches!(
             r,
             Err(crate::Error::Auth(lib_auth::Error::Session(

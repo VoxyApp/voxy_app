@@ -1,4 +1,3 @@
-use crate::db::converters;
 use chrono::{DateTime, Utc};
 use lib_protocol::{
     PermMask,
@@ -32,23 +31,40 @@ pub struct DbRoleDev {
 pub struct DbRole {
     #[db_type(TenantId)]
     pub tenant_id: i64,
-    #[db_type(RoleId)]
+
     #[repo(returning)]
+    #[db_type(RoleId)]
     pub id: uuid::Uuid,
+
     #[unique]
     pub title: String,
     pub description: Option<String>,
+
     #[sqlx_type("[u8; 16]")]
     #[db_type(PermMask)]
     pub perms: [u8; 16],
 
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    // --- audit ---
+    #[repo(audit)]
+    pub created_at: DateTime<Utc>,
+
+    // created_by задаётся при INSERT, никогда не меняется
+    #[repo(update_skip)]
     #[db_type(UserId)]
-    pub created_by: lib_protocol::uuid::Uuid,
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub created_by: uuid::Uuid,
+
+    #[repo(audit)]
+    pub updated_at: Option<DateTime<Utc>>,
+
+    // updated_by меняется при UPDATE (insert не задаёт)
+    #[repo(insert_skip)]
     #[db_type(UserId)]
-    pub updated_by: Option<lib_protocol::uuid::Uuid>,
+    pub updated_by: Option<uuid::Uuid>,
 }
+
+// =============================================================
+// Проекция: только perms (для агрегации ролей)
+// =============================================================
 
 #[derive(Debug, Clone, sqlx::FromRow, Repo)]
 #[table("roles")]

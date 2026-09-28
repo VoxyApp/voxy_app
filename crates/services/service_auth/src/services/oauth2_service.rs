@@ -157,10 +157,15 @@ impl OAuth2Service {
         let client_id_typed = client.id();
         let (session, refresh_secret) = self
             .sessions
-            .create(&validated, client_id_typed, ip, user_agent)
+            .create(
+                &validated,
+                client_id_typed,
+                ip.as_deref(),
+                user_agent.as_deref(),
+            )
             .await?;
 
-        let session_id = session.id();
+        let session_id = session.id;
 
         // 11. Issue tokens
         let access = self.tokens.generate_access(
@@ -327,10 +332,16 @@ impl OAuth2Service {
         // 3. Session without user
         let (session, refresh_secret) = self
             .sessions
-            .create_for_client(client_id, attrs, perms, ip, user_agent)
+            .create_for_client(
+                client_id,
+                attrs,
+                perms,
+                ip.as_deref(),
+                user_agent.as_deref(),
+            )
             .await?;
 
-        let session_id = session.id();
+        let session_id = session.id;
 
         // 4. Tokens
         let access = self
@@ -678,7 +689,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b1011).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b1011)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let (code, verifier) = prepare_code(
@@ -696,7 +707,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(resp.perms.to_bits(), 0b1011);
+        assert_eq!(resp.perms, PermMask::from_bits(0b1011));
         assert!(!resp.access_token.is_empty());
         assert!(!resp.refresh_token.is_empty());
     }
@@ -785,7 +796,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b1011).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b1011)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let (code, verifier) =
@@ -813,7 +824,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b1011).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b1011)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let (code, _) = prepare_code(&svc, &redis, client, user_id, tenant, PermMask::all()).await;
@@ -836,7 +847,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let (code, verifier) = prepare_code(
@@ -863,7 +874,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client_with_perms(&pool, tenant, PermMask::from_bits(0b0011)).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b1111).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b1111)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let (code, verifier) = prepare_code(
@@ -890,7 +901,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool.clone(), redis.clone()).await;
         let (code, verifier) =
@@ -940,7 +951,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b1011).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b1011)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let first = issue_first_tokens(
@@ -969,7 +980,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b1011).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b1011)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let first = issue_first_tokens(
@@ -1004,7 +1015,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        let role_id = link_role(&pool, tenant, user_id, 0b1011).await;
+        let role_id = link_role(&pool, tenant, user_id, PermMask::from_bits(0b1011)).await;
 
         let svc = make_oauth2_service(pool.clone(), redis.clone()).await;
         let first = issue_first_tokens(
@@ -1042,7 +1053,7 @@ mod tests {
         let tb = make_tenant(&pool, "b").await;
         let client = make_client(&pool, ta).await;
         let user_id = make_user(&pool, ta).await;
-        link_role(&pool, ta, user_id, 0b1011).await;
+        link_role(&pool, ta, user_id, PermMask::from_bits(0b1011)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let first = issue_first_tokens(&svc, &redis, client, user_id, ta, PermMask::all()).await;
@@ -1067,7 +1078,7 @@ mod tests {
         let client_a = make_client(&pool, tenant).await;
         let client_b = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b1011).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b1011)).await;
 
         let svc = make_oauth2_service(pool, redis.clone()).await;
         let first =
@@ -1097,7 +1108,7 @@ mod tests {
 
         let secret: &[u8; 32] = b"0123456789abcdef0123456789abcdef";
         let (hash, salt) = hash_client_secret(secret).await;
-        let client = make_private_client(&pool, tenant, hash, salt).await;
+        let client = make_private_client(&pool, tenant, &hash, salt).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let secret_typed = client_secret_from_bytes(secret);
@@ -1119,7 +1130,7 @@ mod tests {
 
         let secret: &[u8; 32] = b"0123456789abcdef0123456789abcdef";
         let (hash, salt) = hash_client_secret(secret).await;
-        let client = make_private_client(&pool, tenant, hash, salt).await;
+        let client = make_private_client(&pool, tenant, &hash, salt).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let wrong = ClientSecret::try_rand().unwrap();
@@ -1165,7 +1176,7 @@ mod tests {
             PermMask::all(),
             true,
             false,
-            vec!["https://example.com/cb".into()],
+            &["https://example.com/cb".to_string()],
             None,
             None,
         )
@@ -1192,7 +1203,7 @@ mod tests {
 
         let secret: &[u8; 32] = b"0123456789abcdef0123456789abcdef";
         let (hash, salt) = hash_client_secret(secret).await;
-        let client = make_private_client(&pool, tenant, hash, salt).await;
+        let client = make_private_client(&pool, tenant, &hash, salt).await;
 
         sqlx::query("UPDATE clients SET is_active = false WHERE tenant_id = $1 AND id = $2")
             .bind(tenant.as_db())
@@ -1291,7 +1302,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
@@ -1316,7 +1327,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
@@ -1446,7 +1457,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies_with_secret = empty_cookies();
@@ -1485,13 +1496,13 @@ mod tests {
             PermMask::all(),
             false,
             true, // require_consent
-            vec!["https://example.com/cb".into()],
+            &["https://example.com/cb".to_string()],
             None,
             None,
         )
         .await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
@@ -1524,13 +1535,13 @@ mod tests {
             PermMask::all(),
             false,
             true,
-            vec!["https://example.com/cb".into()],
+            &["https://example.com/cb".to_string()],
             None,
             None,
         )
         .await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
@@ -1555,7 +1566,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
@@ -1590,13 +1601,13 @@ mod tests {
             PermMask::all(),
             false,
             true,
-            vec!["https://example.com/cb".into()],
+            &["https://example.com/cb".to_string()],
             None,
             None,
         )
         .await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
@@ -1621,7 +1632,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool.clone(), redis.clone()).await;
         let cookies = empty_cookies();
@@ -1704,7 +1715,7 @@ mod tests {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await; // require_consent = false
         let user_id = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user_id, 0b0001).await;
+        link_role(&pool, tenant, user_id, PermMask::from_bits(0b0001)).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();

@@ -12,16 +12,28 @@ pub struct DbTenant {
     #[repo(returning)]
     #[db_type(TenantId)]
     pub id: i64,
+
     #[unique]
     pub subdomain: String,
+
     pub name: String,
+
     #[db_type(UserId)]
     pub owner_id: Option<lib_protocol::uuid::Uuid>,
+
     pub is_deleted: bool,
 
+    // --- audit ---
+    #[repo(audit)]
     pub created_at: chrono::DateTime<chrono::Utc>,
+
+    #[repo(audit)]
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
+
+// =============================================================
+// Проекция: только PK + subdomain + name (для init_tenants)
+// =============================================================
 
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
 #[table("tenants")]

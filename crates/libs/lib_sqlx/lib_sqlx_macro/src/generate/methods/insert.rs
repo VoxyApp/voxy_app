@@ -1,18 +1,37 @@
+//! Генерация `insert(pool, NewXxx) -> Result<...>`.
+//!
+//! - Биндит только `insertable`-поля через `db_bind_expr_new`.
+//! - `returning`-поля приходят из `RETURNING`:
+//!   - 0 полей → `Result<()>`
+//!   - 1 поле → `Result<T>`
+//!   - N полей → `Result<(T1, ..., TN)>`
+//! - Не генерируется для `partial`-структур.
+//!
+//! Сигнатура `item: NewXxx<'_>` (или `NewXxx` без lifetime, если ни одно
+//! поле не заимствует).
+
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, LitStr, Result};
 
-use crate::fields::FieldInfo;
+use crate::fields::{insertable_fields, needs_lifetime_for_insert, FieldInfo};
 use crate::generate::sql;
 
 pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Result<TokenStream> {
     let l_insert = LitStr::new(&sql::insert(table, fields), Span::call_site());
 
-    let binds: Vec<_> = fields
-        .iter()
-        .filter(|f| !f.returning)
-        .map(|f| f.bind_expr())
-        .collect();
+    let new_ident = Ident::new(&format!("New{}", struct_ident), struct_ident.span());
+
+    let insertable = insertable_fields(fields);
+    let needs_lifetime = needs_lifetime_for_insert(fields);
+
+    let new_ident_ty = if needs_lifetime {
+        quote! { #new_ident<'_> }
+    } else {
+        quote! { #new_ident }
+    };
+
+    let binds: Vec<_> = insertable.iter().map(|f| f.db_bind_expr_new()).collect();
 
     let returning_fields: Vec<&FieldInfo> = fields.iter().filter(|f| f.returning).collect();
 
@@ -22,9 +41,10 @@ pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Resu
     if returning_fields.is_empty() {
         return Ok(quote! {
             impl #struct_ident {
+                /// `INSERT` без `RETURNING`.
                 pub async fn insert(
                     pool: &sqlx::PgPool,
-                    item: Self,
+                    item: #new_ident_ty,
                 ) -> sqlx::Result<()> {
                     sqlx::query!(#l_insert, #(#binds),*)
                         .execute(pool)
@@ -47,9 +67,10 @@ pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Resu
 
         return Ok(quote! {
             impl #struct_ident {
+                /// `INSERT ... RETURNING <одно поле>`.
                 pub async fn insert(
                     pool: &sqlx::PgPool,
-                    item: Self,
+                    item: #new_ident_ty,
                 ) -> sqlx::Result<#out_ty> {
                     let raw: #raw_ty = sqlx::query_scalar!(#l_insert, #(#binds),*)
                         .fetch_one(pool)
@@ -101,9 +122,10 @@ pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Resu
 
     Ok(quote! {
         impl #struct_ident {
+            /// `INSERT ... RETURNING <несколько полей>`.
             pub async fn insert(
                 pool: &sqlx::PgPool,
-                item: Self,
+                item: #new_ident_ty,
             ) -> sqlx::Result<#out_tuple_ty> {
                 let raw_tuple: #raw_tuple_ty =
                     sqlx::query_as!(#raw_tuple_ty, #l_insert, #(#binds),*)
@@ -120,11 +142,6 @@ pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Resu
 }
 
 /// Выражение для конверсии `raw` в доменный тип поля.
-///
-/// - без `#[db_type]`              → `raw`
-/// - `#[db_type(T)]`               → `FromDb::from_db(raw)`
-/// - `#[db_type(T, safe)]`         → `TryFromDb::try_from_db(raw).unwrap_or_default()`
-/// - `#[db_type(T, safe)]` + Option → `raw.map(|v| TryFromDb::try_from_db(v).unwrap_or_default())`
 fn conversion_expr(field: &FieldInfo, raw: &TokenStream) -> TokenStream {
     if field.db_type.is_none() {
         return quote! { #raw };
