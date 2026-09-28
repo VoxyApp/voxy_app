@@ -5,7 +5,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use lib_protocol::identifiers::KeyId;
 use lib_utils::file;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tracing::{debug, info, instrument, warn};
 
 use crate::{TokenBuilder, payload::PayloadTrait};

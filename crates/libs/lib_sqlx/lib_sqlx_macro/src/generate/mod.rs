@@ -1,4 +1,4 @@
-//! Точка входа генерации: SQL-константы + методы + проекции + акцессоры.
+//! Точка входа генерации: SQL-константы + методы + проекции + акцессоры + домен.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -8,6 +8,7 @@ use crate::attrs::{parse_repo_attrs, parse_table};
 use crate::fields::collect;
 
 mod accessors;
+mod domain;
 #[cfg(feature = "filter")]
 mod find_filtered;
 mod methods;
@@ -23,6 +24,7 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream> {
 
     let new_model = new_model::expand(&struct_ident, &attrs, &collected)?;
     let update_model = update_model::expand(&struct_ident, &attrs, &collected)?;
+    let domain_impl = domain::expand(&struct_ident, &attrs, &collected)?;
 
     let sql_consts = sql::generate(
         &struct_ident,
@@ -46,7 +48,11 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream> {
         &table,
         &collected.fields,
         &collected.pk_indices,
+        &attrs,
     )?;
+
+    #[cfg(not(feature = "filter"))]
+    let _ = &attrs;
 
     #[cfg(not(feature = "filter"))]
     let filtered = quote! {};
@@ -54,6 +60,7 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream> {
     Ok(quote! {
         #new_model
         #update_model
+        #domain_impl
         #sql_consts
         #methods
         #accessors

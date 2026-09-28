@@ -1,8 +1,7 @@
 use async_nats::{
-    jetstream::{self, context::GetStreamByNameErrorKind},
     Client as NatsClientCore,
+    jetstream::{self},
 };
-use bytes::Bytes;
 use futures::StreamExt;
 use std::time::Duration;
 use tracing::{debug, error};
@@ -10,9 +9,9 @@ use tracing::{debug, error};
 use lib_protocol::{Encoder, ServiceType};
 
 use crate::{
+    Error, Result,
     consumer::{CoreConsumer, CoreMessageHandler, JetStreamMessageHandler, JsConsumer},
     message::{Core, MessageState, NatsMessage, NatsMessageType},
-    Error, Result,
 };
 
 /// Высокоуровневый клиент для работы с NATS через NatsMessage
@@ -118,7 +117,6 @@ impl NatsClient {
         match msg.msg_type {
             NatsMessageType::Command => msg.target.command_topic(),
             NatsMessageType::Event => msg.target.event_topic(),
-            _ => msg.target.command_topic(),
         }
     }
 
@@ -128,7 +126,6 @@ impl NatsClient {
         match msg.msg_type {
             NatsMessageType::Command => msg.target.js_command_topic(),
             NatsMessageType::Event => msg.target.js_event_topic(),
-            _ => msg.target.js_command_topic(),
         }
     }
 

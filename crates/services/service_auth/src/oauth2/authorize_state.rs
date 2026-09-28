@@ -12,7 +12,7 @@ use lib_auth::{
 };
 use lib_crypto::{hash::Sha256Hash, random::TryRandom, sym::StateCrypto};
 use lib_protocol::{
-    Lang, PermMask,
+    PermMask,
     identifiers::{ClientId, UserId},
 };
 use lib_token::Attributes;

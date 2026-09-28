@@ -5,11 +5,10 @@ mod header;
 use bytes::Bytes;
 use chrono::Utc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_bytes::ByteArray;
 use uuid::Uuid;
 
-use super::identifiers::{RequestId, UserId};
-use crate::{types::ServiceType, CommandType, EventType};
+use super::identifiers::RequestId;
+use crate::{CommandType, EventType, types::ServiceType};
 
 pub use header::{EnvelopeHeader, EnvelopeHeaderError};
 
@@ -157,12 +156,14 @@ mod tests {
 
     #[cfg(feature = "events")]
     use crate::events::chat::{ChatEvent, ChatTarget};
+    #[cfg(feature = "events")]
+    use crate::identifiers::UserId;
 
     use super::*;
+    use crate::PROTOCOL_VERSION;
     use crate::codec::{decode, encode};
     use crate::commands::chat::ChatCommand;
     use crate::identifiers::{ChannelId, IdUuid};
-    use crate::PROTOCOL_VERSION;
 
     // Простая структура для тестов
     #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -308,7 +309,7 @@ mod tests {
                 content,
                 nonce,
                 target,
-                reply_to,
+                reply_to: _reply_to,
             } => {
                 assert_eq!(target.channel_id(), Some(channel_id));
                 assert_eq!(content, "Test message");
@@ -373,7 +374,7 @@ mod tests {
             ChatCommand::Send {
                 target,
                 content,
-                reply_to,
+                reply_to: _reply_to,
                 nonce,
             } => {
                 assert_eq!(target.channel_id(), Some(channel_id));

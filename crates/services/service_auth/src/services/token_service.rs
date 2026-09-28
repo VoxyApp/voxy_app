@@ -20,12 +20,10 @@
 //! (e.g. two-step authorize flows).
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use lib_crypto::secret::Secret32;
 use lib_protocol::{
-    Flags, PermMask, Region, TrustLevel,
-    identifiers::{ClientId, IdUuid, SessionId, TenantId, TokenId, UserId},
+    PermMask,
+    identifiers::{ClientId, SessionId, TenantId, UserId},
 };
 use lib_token::{
     Attributes, Token, UserDataMask,
@@ -187,15 +185,12 @@ impl TokenService {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utils::*;
     use lib_auth::CodeChallengeMethod;
     use lib_protocol::{
         Flags, PermMask, Region, TrustLevel,
         identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId},
     };
-
-    use super::TokenService;
-    use crate::oauth2::SessionSecret;
-    use crate::test_utils::*;
 
     fn attrs_default() -> lib_token::Attributes {
         lib_token::Attributes {

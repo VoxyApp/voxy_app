@@ -1,13 +1,6 @@
 //! Symmetric key — 32 raw bytes with zeroing on drop.
 
-use rand::Rng;
-use zeroize::{Zeroize, ZeroizeOnDrop};
-
-use crate::{
-    error::{Error, Result},
-    random::TryRandom,
-    secret::Secret32,
-};
+use crate::{error::Result, random::TryRandom, secret::Secret32};
 
 /// A 32-byte symmetric key.
 ///

@@ -5,12 +5,13 @@ use lib_protocol::uuid;
 use sqlx::PgPool;
 
 use crate::db::models::client::{
-    DbClientAuthorize, DbClientSecret, DbClientToken, UpdateDbClientSecret,
+    ClientAuthorize, ClientToken, DbClientAuthorize, DbClientSecret, DbClientToken,
+    UpdateDbClientSecret,
 };
 use crate::error::{Error, Result};
 use grapple_pwd::{ContentToHash, Hasher, SchemeStatus};
 use lib_auth::errors::{AuthorizeError, NotFoundError, TokenError};
-use lib_protocol::identifiers::{ClientId, IdUuid, TenantId};
+use lib_protocol::identifiers::{ClientId, TenantId};
 
 pub struct ClientService {
     pool: PgPool,
@@ -27,7 +28,7 @@ impl ClientService {
         client_id: ClientId,
         tenant_id: TenantId,
         redirect_uri: &str,
-    ) -> Result<DbClientAuthorize> {
+    ) -> Result<ClientAuthorize> {
         let client = DbClientAuthorize::find_by_pk(&self.pool, tenant_id, client_id)
             .await?
             .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
@@ -48,7 +49,7 @@ impl ClientService {
         client_id: ClientId,
         tenant_id: TenantId,
         client_secret: Option<&[u8]>,
-    ) -> Result<DbClientToken> {
+    ) -> Result<ClientToken> {
         let mut client = DbClientToken::find_by_pk(&self.pool, tenant_id, client_id)
             .await?
             .ok_or_else(|| Error::Auth(NotFoundError::Client.into()))?;
@@ -90,7 +91,7 @@ impl ClientService {
                         &self.pool,
                         UpdateDbClientSecret {
                             tenant_id,
-                            id: client.id(),
+                            id: client.id,
                             secret_hash: Some(&new_hash),
                             secret_salt: new_salt,
                         },
@@ -129,7 +130,6 @@ mod tests {
     };
     use lib_sqlx::AsDb;
 
-    use super::ClientService;
     use crate::test_utils::*;
 
     // =============================================================
@@ -138,17 +138,17 @@ mod tests {
 
     #[sqlx::test]
     async fn validate_for_authorize_ok(pool: sqlx::PgPool) {
-        let tenant = make_tenant(&pool, "t1").await;
-        let client = make_client_with_perms(&pool, tenant, PermMask::from_bits(0b0011)).await;
+        let tenant_id = make_tenant(&pool, "t1").await;
+        let client_id = make_client_with_perms(&pool, tenant_id, PermMask::from_bits(0b0011)).await;
 
         let svc = make_client_service(pool);
         let found = svc
-            .validate_for_authorize(client, tenant, "https://example.com/cb")
+            .validate_for_authorize(client_id, tenant_id, "https://example.com/cb")
             .await
             .unwrap();
 
-        assert_eq!(found.id, client.as_db());
-        assert!(PermMask::from_bytes(found.perms).has_all_mask(PermMask::from_bits(0b0011)));
+        assert_eq!(found.id, client_id);
+        assert!(found.perms.has_all_mask(PermMask::from_bits(0b0011)));
     }
 
     #[sqlx::test]
@@ -218,13 +218,16 @@ mod tests {
 
     #[sqlx::test]
     async fn validate_for_token_public_ok(pool: sqlx::PgPool) {
-        let tenant = make_tenant(&pool, "t1").await;
-        let client = make_client(&pool, tenant).await; // is_private = false
+        let tenant_id = make_tenant(&pool, "t1").await;
+        let client_id = make_client(&pool, tenant_id).await; // is_private = false
 
         let svc = make_client_service(pool);
-        let found = svc.validate_for_token(client, tenant, None).await.unwrap();
+        let found = svc
+            .validate_for_token(client_id, tenant_id, None)
+            .await
+            .unwrap();
 
-        assert_eq!(found.id, client.as_db());
+        assert_eq!(found.id, client_id);
     }
 
     #[sqlx::test]
@@ -343,7 +346,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(found.id(), client);
+        assert_eq!(found.id, client);
     }
 
     #[sqlx::test]

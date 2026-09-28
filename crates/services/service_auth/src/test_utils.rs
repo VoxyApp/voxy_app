@@ -10,24 +10,6 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
-use grapple_db::redis::Client as RedisClient;
-use lib_crypto::random::{Random, TryRandom};
-use lib_crypto::sym::StateCrypto;
-use lib_protocol::identifiers::{RoleId, SessionId};
-use lib_protocol::{
-    Flags, PermMask, Region, TrustLevel,
-    identifiers::{ClientId, IdUuid, TenantId, UserId},
-    uuid,
-};
-use lib_sqlx::AsDb;
-use lib_sqlx::sqlx::PgPool;
-use lib_token::{
-    Attributes,
-    keystore::{KeyFile, KeyStore, KeyStoreConfig},
-};
-use tower_cookies::cookie::CookieJar;
-
 use crate::db::models::client::NewDbClient;
 use crate::db::models::role::NewDbRole;
 use crate::db::models::tenant::NewDbTenant;
@@ -42,6 +24,20 @@ use crate::{
         ClientService, OAuth2Service, SessionService, TokenService, UserService, ValidatedUser,
     },
     state::Hashers,
+};
+use grapple_db::redis::Client as RedisClient;
+use lib_crypto::random::TryRandom;
+use lib_crypto::sym::StateCrypto;
+use lib_protocol::identifiers::{RoleId, SessionId};
+use lib_protocol::{
+    Flags, PermMask, Region, TrustLevel,
+    identifiers::{ClientId, IdUuid, TenantId, UserId},
+    uuid,
+};
+use lib_sqlx::sqlx::PgPool;
+use lib_token::{
+    Attributes,
+    keystore::{KeyFile, KeyStore, KeyStoreConfig},
 };
 
 // =============================================================
@@ -412,12 +408,10 @@ pub async fn make_redis() -> Arc<RedisClient> {
 // OAuth2 state helpers
 // =============================================================
 
-use lib_auth::{
-    CodeChallengeMethod, CodeVerifier, Nonce, Prompt, RedirectUri, ResponseType, State,
-};
+use lib_auth::{CodeChallengeMethod, CodeVerifier, Prompt, RedirectUri, ResponseType, State};
 use tower_cookies::Cookies;
 
-use crate::oauth2::{AuthorizeFirstParams, PackedAuthorizeState, StateSecret, TokenSecret};
+use crate::oauth2::{AuthorizeFirstParams, PackedAuthorizeState, StateSecret};
 
 /// Пустой `Cookies` для тестов.
 pub fn empty_cookies() -> Cookies {

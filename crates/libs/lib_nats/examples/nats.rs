@@ -4,9 +4,8 @@ use lib_nats::message::{Core, NatsMessage, RecipientId, SenderId};
 use lib_nats::{Error, NatsClient, Result};
 use lib_protocol::envelope::EnvelopeKind;
 use lib_protocol::identifiers::{ChannelId, IdUuid, UserId};
-use lib_protocol::{encode, CommandType, Envelope, EventType, ServiceType};
+use lib_protocol::{CommandType, Envelope, EventType, ServiceType, encode};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::task;
 use tracing::{error, info};
@@ -27,7 +26,7 @@ async fn main() -> Result<()> {
 
     // ===== 1. STREAM =====
     let stream_name = "chat-messages";
-    let stream = nats_client
+    let _stream = nats_client
         .get_or_create_stream(
             stream_name,
             vec![
@@ -42,7 +41,7 @@ async fn main() -> Result<()> {
 
     // ===== 2. ИСТОРИЯ =====
     let nats_client_js = nats_client.clone();
-    let message_handler = task::spawn(async move {
+    let _message_handler = task::spawn(async move {
         tokio::time::sleep(Duration::from_millis(500)).await;
         info!("📜 Загружаем историю...");
         if let Err(e) = nats_client_js
@@ -59,8 +58,8 @@ async fn main() -> Result<()> {
     });
 
     // ===== 3. ПОДПИСКА НА СОБЫТИЯ =====
-    let mut nats_client_events = nats_client.clone();
-    let event_handler = task::spawn(async move {
+    let nats_client_events = nats_client.clone();
+    let _event_handler = task::spawn(async move {
         let mut subscriber = match nats_client_events
             .subscribe_to_events(ServiceType::Chat)
             .await

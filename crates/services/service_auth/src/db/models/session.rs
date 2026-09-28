@@ -6,7 +6,37 @@ use lib_protocol::{
 use lib_sqlx::macros::Repo;
 
 // =============================================================
-// Core model
+// Домены
+// =============================================================
+
+/// Ссылка на сессию юзера — для `revoke_all_except`.
+#[derive(Debug, Clone)]
+pub struct UserSessionRef {
+    pub tenant_id: TenantId,
+    pub id: SessionId,
+    pub user_id: Option<UserId>,
+    pub is_revoked: bool,
+}
+
+/// Проекция для refresh-flow — читаем всё нужное для валидации.
+///
+/// `refresh_hash` остаётся сырым `[u8; 32]` — сравнивается через
+/// `ct_eq_bytes` с `SessionSecret::hash()`, доменного типа нет.
+#[derive(Debug, Clone)]
+pub struct SessionRefreshCheck {
+    pub tenant_id: TenantId,
+    pub id: SessionId,
+    pub user_id: Option<UserId>,
+    pub client_id: ClientId,
+    pub refresh_hash: [u8; 32],
+    pub is_revoked: bool,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    pub rotation_count: i32,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+// =============================================================
+// Полная строка
 // =============================================================
 
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
@@ -16,8 +46,6 @@ pub struct DbSession {
     #[db_type(TenantId)]
     pub tenant_id: i64,
 
-    /// Session id задаётся приложением (`SessionId::now_v7()`), не БД.
-    /// Поэтому **без** `#[repo(returning)]`.
     #[db_type(SessionId)]
     pub id: uuid::Uuid,
 
@@ -53,43 +81,56 @@ pub struct DbSession {
     pub expires_at: chrono::DateTime<chrono::Utc>,
     pub last_activity: chrono::DateTime<chrono::Utc>,
 
-    // --- audit ---
+    // нужен для hard-cap при refresh
     #[repo(audit)]
     pub created_at: chrono::DateTime<chrono::Utc>,
-
-    #[repo(audit)]
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 // =============================================================
-// Проекция: refresh-flow — читаем всё нужное для валидации
+// Проекция: refresh-check
 // =============================================================
 
 #[derive(Debug, Clone, sqlx::FromRow, Repo)]
 #[table("sessions")]
-#[repo(partial)]
+#[repo(partial, domain(SessionRefreshCheck))]
 #[pk(tenant_id, id)]
 pub struct DbSessionRefreshCheck {
+    #[domain]
     #[db_type(TenantId)]
     pub tenant_id: i64,
+
+    #[domain]
     #[db_type(SessionId)]
     pub id: uuid::Uuid,
+
+    #[domain]
     #[db_type(UserId)]
     pub user_id: Option<uuid::Uuid>,
+
+    #[domain]
     #[index]
     #[db_type(ClientId)]
     pub client_id: uuid::Uuid,
+
+    #[domain]
     #[sqlx_type("[u8; 32]")]
     pub refresh_hash: [u8; 32],
+
+    #[domain]
     pub is_revoked: bool,
+
+    #[domain]
     pub expires_at: chrono::DateTime<chrono::Utc>,
+
+    #[domain]
     pub rotation_count: i32,
+
+    #[domain]
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
 // =============================================================
-// Проекция: refresh-flow — один UPDATE, меняет всё, что
-// меняется при refresh. Не трогает ip/ua/perms/client_id.
+// Проекция: refresh-update (точечный UPDATE)
 // =============================================================
 
 #[derive(Debug, Clone, sqlx::FromRow, Repo)]
@@ -99,13 +140,17 @@ pub struct DbSessionRefreshCheck {
 pub struct DbSessionRefreshUpdate {
     #[db_type(TenantId)]
     pub tenant_id: i64,
+
     #[db_type(SessionId)]
     pub id: uuid::Uuid,
+
     #[sqlx_type("[u8; 32]")]
     pub refresh_hash: [u8; 32],
+
     #[sqlx_type("[u8; 16]")]
     #[db_type(PermMask)]
     pub perms: [u8; 16],
+
     pub rotation_count: i32,
     pub expires_at: chrono::DateTime<chrono::Utc>,
     pub last_activity: chrono::DateTime<chrono::Utc>,
@@ -122,9 +167,12 @@ pub struct DbSessionRefreshUpdate {
 pub struct DbSessionRevoke {
     #[db_type(TenantId)]
     pub tenant_id: i64,
+
     #[db_type(SessionId)]
     pub id: uuid::Uuid,
+
     pub is_revoked: bool,
+
     #[sqlx_type("[u8; 32]")]
     pub refresh_hash: [u8; 32],
 }
@@ -135,15 +183,22 @@ pub struct DbSessionRevoke {
 
 #[derive(Debug, Clone, sqlx::FromRow, Repo)]
 #[table("sessions")]
-#[repo(partial)]
+#[repo(partial, domain(UserSessionRef))]
 #[pk(tenant_id, id)]
 pub struct DbSessionByUser {
+    #[domain]
     #[db_type(TenantId)]
     pub tenant_id: i64,
+
+    #[domain]
     #[db_type(SessionId)]
     pub id: uuid::Uuid,
+
+    #[domain]
     #[index]
     #[db_type(UserId)]
     pub user_id: Option<uuid::Uuid>,
+
+    #[domain]
     pub is_revoked: bool,
 }

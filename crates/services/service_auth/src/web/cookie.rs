@@ -150,7 +150,6 @@ pub fn remove_auth_secret(cookies: &Cookies) {
 mod tests {
     use super::*;
     use crate::oauth2::StateSecret;
-    use lib_crypto::random::TryRandom;
     use tower_cookies::Cookies;
 
     #[test]

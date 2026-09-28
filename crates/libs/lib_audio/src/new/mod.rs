@@ -1,10 +1,11 @@
+#![allow(unused)]
+
 use crate::{
     Result,
     bus::{
         AudioClock, AudioClockWaiter,
         ult_bus::{Identity, PubBusSender, UltBus},
     },
-    converters::resampler::Resampler,
     encoder::opus::OpusEncoder,
     new::{
         mic::MicSource,
@@ -66,12 +67,12 @@ impl Mp3Source {
         let handle = thread::spawn(move || {
             let capture_frame_size = (48_000 * 20 / 1000) * Channels::Stereo.as_usize();
 
-            let mut accumulator = BytesMut::with_capacity(capture_frame_size * 4 * 3);
+            let _accumulator = BytesMut::with_capacity(capture_frame_size * 4 * 3);
             let mut pcm_buffer = [0i16; 1152 * 2];
 
             loop {
                 match self.decoder.decode_next_frame(&mut pcm_buffer) {
-                    Ok(info) => {}
+                    Ok(_info) => {}
                     Err(vibraudio::core::Error::EndOfInput) => {
                         break;
                     }
@@ -111,8 +112,8 @@ pub async fn tst() -> Result<()> {
     let timer = AudioClock::new(Duration::from_millis(20), Priority::Critical);
 
     // 2. Аудио устройства
-    let (mic_writer, mic_reader) = create_pair::<{ 4096 }, f32>();
-    let (speakers_writer, speakers_reader) = create_pair::<{ 4096 }, f32>();
+    let (mic_writer, mic_reader) = create_pair::<4096, f32>();
+    let (speakers_writer, speakers_reader) = create_pair::<4096, f32>();
 
     let mic_config = AudioConfig::new(48000, Channels::Stereo, 10_000);
     let mut mic = Mic::new(mic_config)?;
@@ -143,7 +144,7 @@ pub async fn tst() -> Result<()> {
     .spawn();
 
     // Mp3Source
-    let mp3_identity = Identity(Ssrc(1001), Slot::new(1));
+    let _mp3_identity = Identity(Ssrc(1001), Slot::new(1));
 
     // -- NETWORK OUTPUT (one per every streaming slot)
     let net_out_identity0 = Identity(Ssrc(4001), Slot::new(0));

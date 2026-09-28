@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::Result;
 use lib_protocol::identifiers::{ClientId, IdUuid, TenantId};
 use sqlx::PgPool;
 
@@ -8,11 +8,11 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
         Flags, PermMask, Region, TrustLevel,
         identifiers::{RoleId, UserId},
     };
-    use lib_sqlx::AsDb;
+    
     use tracing::debug;
 
     use crate::db::models::{
-        client::{DbClient, DbClientDev, NewDbClientDev},
+        client::{DbClientDev, NewDbClientDev},
         role::{DbRoleDev, NewDbRoleDev},
         tenant::{DbTenantDev, NewDbTenantDev},
         user::{DbUserDev, NewDbUserDev},

@@ -3,6 +3,8 @@
 //! Предоставляет тип `PermMask` для хранения 128-битной маски разрешений
 //! с удобными методами для работы с битами.
 
+#![allow(unused)]
+
 use lib_sqlx::{AsDb, FromDb};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;

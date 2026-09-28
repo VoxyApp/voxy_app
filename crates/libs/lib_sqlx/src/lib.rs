@@ -15,7 +15,7 @@ pub use lib_sqlx_core::{AsDb, FromDb, TryFromDb};
 pub use lib_sqlx_core::{MAX_PAGE_LIMIT, Page, SqlFilter, SqlOrder};
 
 #[cfg(feature = "sqlx")]
-pub use lib_sqlx_macro::{AsDomain, Repo};
+pub use lib_sqlx_macro::Repo;
 
 #[cfg(feature = "sqlx")]
 pub use sqlx;

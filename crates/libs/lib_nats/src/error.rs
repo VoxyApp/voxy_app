@@ -1,7 +1,7 @@
 //! Main Crate Error
 
 use derive_more::derive::From;
-use lib_protocol::{envelope::EnvelopeKind, CommandType, ServiceType};
+use lib_protocol::{ServiceType, envelope::EnvelopeKind};
 
 pub type Result<T> = core::result::Result<T, Error>;
 

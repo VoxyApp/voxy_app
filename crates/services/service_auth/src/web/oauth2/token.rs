@@ -4,9 +4,8 @@ use crate::error::{Error, OAuth2Error, Result};
 use crate::services::OAuth2Service;
 use axum::extract::State;
 use axum::{Extension, Form, Json};
-use lib_auth::errors::MissingError;
 use lib_auth::{
-    CodeVerifier, GrantType,
+    GrantType,
     token::{TokenRequest, TokenResponse},
 };
 use lib_protocol::identifiers::TenantId;

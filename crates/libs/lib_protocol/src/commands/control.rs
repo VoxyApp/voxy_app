@@ -1,6 +1,6 @@
 use crate::{
-    envelope::EnvelopeKind, identifiers::StreamId, CommandType, HeartbeatKind, ServiceType,
-    StreamType, StreamTypeMask,
+    CommandType, ServiceType, StreamType, StreamTypeMask, envelope::EnvelopeKind,
+    identifiers::StreamId,
 };
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};

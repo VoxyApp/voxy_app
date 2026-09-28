@@ -178,12 +178,10 @@ impl std::error::Error for StateError {}
 #[cfg(test)]
 mod tests {
     use crate::state::{StateError, StateHandle};
-
-    use super::super::*;
     use std::hint::black_box;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use tokio::time::{sleep, Duration};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::time::{Duration, sleep};
 
     // ========== Тестовые Структуры ==========
 

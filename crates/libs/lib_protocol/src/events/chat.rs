@@ -4,8 +4,8 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    identifiers::{ChannelId, ChatId, MessageId, UserId},
     EventType,
+    identifiers::{ChannelId, ChatId, MessageId, UserId},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -17,14 +17,14 @@ impl ChatTarget {
     pub const fn chat_id(&self) -> Option<ChatId> {
         match self {
             ChatTarget::Chat(chat_id) => Some(*chat_id),
-            ChatTarget::Channel(channel_id) => None,
+            ChatTarget::Channel(_) => None,
         }
     }
 
     pub const fn channel_id(&self) -> Option<ChannelId> {
         match self {
             ChatTarget::Channel(channel_id) => Some(*channel_id),
-            ChatTarget::Chat(chat_id) => None,
+            ChatTarget::Chat(_) => None,
         }
     }
 }

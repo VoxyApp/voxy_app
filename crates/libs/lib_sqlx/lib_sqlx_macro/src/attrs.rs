@@ -1,5 +1,5 @@
 //! Парсеры атрибутов `#[table]`, `#[pk]`, `#[repo]`, `#[db_type]`, `#[sqlx_type]`,
-//! `#[unique]`, `#[index]`, `#[no_accessor]`.
+//! `#[unique]`, `#[index]`, `#[no_accessor]`, `#[domain]`.
 
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -22,6 +22,15 @@ pub struct RepoAttrs {
 
     /// `#[pk(...)]` — компоненты PK в порядке следования.
     pub pk: Vec<Ident>,
+
+    /// `#[repo(domain(User))]` — активирует доменную проекцию.
+    ///
+    /// Если указано, `find_*` возвращают `User` вместо `Self`, а
+    /// `find_*_raw` — сырой `DbUser`. Генерируется
+    /// `impl From<DbUser> for User`.
+    ///
+    /// Требует хотя бы одно поле с `#[domain]`.
+    pub domain: Option<syn::Path>,
 }
 
 pub fn parse_table(input: &DeriveInput) -> Result<String> {
@@ -46,8 +55,17 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
                 if meta.path.is_ident("partial") {
                     out.partial = true;
                     Ok(())
+                } else if meta.path.is_ident("domain") {
+                    let content;
+                    syn::parenthesized!(content in meta.input);
+                    let path: syn::Path = content.parse()?;
+                    out.domain = Some(path);
+                    Ok(())
                 } else {
-                    Err(meta.error("unknown #[repo(...)] flag on struct; expected `partial`"))
+                    Err(meta.error(
+                        "unknown #[repo(...)] flag on struct; \
+                         expected `partial` or `domain(SomeType)`",
+                    ))
                 }
             })?;
         }
@@ -75,17 +93,14 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
 #[derive(Default, Clone, Copy)]
 pub struct FieldRepoAttrs {
     /// `#[repo(returning)]` — БД генерирует значение при INSERT,
-    /// возвращает через `RETURNING`. Поле не биндится в INSERT
-    /// и не участвует в UPDATE.
+    /// возвращает через `RETURNING`.
     pub returning: bool,
 
     /// `#[repo(insert_skip)]` — БД заполняет через `DEFAULT` при INSERT,
-    /// но поле не биндится и не возвращается. При UPDATE поле **может**
-    /// меняться (если не помечено ещё и `update_skip`).
+    /// но поле не биндится и не возвращается.
     pub insert_skip: bool,
 
     /// `#[repo(update_skip)]` — поле не меняется через UPDATE.
-    /// При INSERT поле **может** биндиться (если не помечено `insert_skip`).
     pub update_skip: bool,
 }
 
@@ -111,7 +126,6 @@ pub fn parse_field_repo_attrs(attrs: &[Attribute]) -> Result<FieldRepoAttrs> {
                 out.update_skip = true;
                 Ok(())
             } else if meta.path.is_ident("audit") {
-                // Шорткат: insert_skip + update_skip
                 out.insert_skip = true;
                 out.update_skip = true;
                 Ok(())
@@ -119,6 +133,69 @@ pub fn parse_field_repo_attrs(attrs: &[Attribute]) -> Result<FieldRepoAttrs> {
                 Err(meta.error(
                     "unknown #[repo(...)] flag on field; expected \
                      `returning`, `insert_skip`, `update_skip`, or `audit`",
+                ))
+            }
+        })?;
+    }
+
+    Ok(out)
+}
+
+/// Спецификация поля в доменной проекции.
+///
+/// Возвращается `parse_domain_field`.
+#[derive(Default, Clone)]
+pub struct FieldDomainAttrs {
+    /// `#[domain]` — поле участвует в домене.
+    pub present: bool,
+
+    /// `#[domain(convert = "...")]` — функция, применяемая поверх `db_type`.
+    ///
+    /// Порядок: `db.field → db_type (FromDb/TryFromDb) → convert`.
+    ///
+    /// **Тип возврата `convert` определяет тип поля в домене.** Макрос его
+    /// не знает — компилятор сверит с полем структуры-домена при генерации
+    /// `From<Db> for Domain`.
+    ///
+    /// Если `convert` отсутствует — тип берётся из `db_type` (или из `rust_type`
+    /// поля, если `db_type` тоже нет).
+    ///
+    /// Пример: `fn tenant_converter(v: TenantId) -> u32` — в домене поле
+    /// станет `u32`, хотя в БД это `i64`, а доменный тип — `TenantId`.
+    pub convert: Option<syn::Path>,
+
+    /// `#[domain(rename = "...")]` — имя поля в домене.
+    pub rename: Option<Ident>,
+}
+
+pub fn parse_domain_field(attrs: &[Attribute]) -> Result<FieldDomainAttrs> {
+    let mut out = FieldDomainAttrs::default();
+
+    for attr in attrs {
+        if !attr.path().is_ident("domain") {
+            continue;
+        }
+
+        out.present = true;
+
+        // Голый #[domain]
+        if matches!(attr.meta, syn::Meta::Path(_)) {
+            continue;
+        }
+
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("convert") {
+                let lit: LitStr = meta.value()?.parse()?;
+                out.convert = Some(lit.parse()?);
+                Ok(())
+            } else if meta.path.is_ident("rename") {
+                let lit: LitStr = meta.value()?.parse()?;
+                out.rename = Some(Ident::new(&lit.value(), lit.span()));
+                Ok(())
+            } else {
+                Err(meta.error(
+                    "unknown #[domain(...)] flag on field; \
+                     expected `convert` or `rename`",
                 ))
             }
         })?;

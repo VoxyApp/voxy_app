@@ -1,8 +1,6 @@
 use chrono::{Duration, Utc};
-use grapple_db::scylla::client::session;
+use lib_protocol::PermMask;
 use lib_protocol::identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId};
-use lib_protocol::{PermMask, uuid};
-use lib_sqlx::AsDb;
 use lib_token::Attributes;
 use sqlx::PgPool;
 
@@ -12,7 +10,7 @@ use crate::config::service_config;
 use crate::consts::session as session_consts;
 use crate::db::models::session::{
     DbSession, DbSessionByUser, DbSessionRefreshCheck, DbSessionRefreshUpdate, DbSessionRevoke,
-    NewDbSession, UpdateDbSessionRefreshUpdate, UpdateDbSessionRevoke,
+    NewDbSession, SessionRefreshCheck, UpdateDbSessionRefreshUpdate, UpdateDbSessionRevoke,
 };
 use crate::error::{Error, Result};
 use crate::oauth2::SessionSecret;
@@ -69,7 +67,7 @@ impl SessionService {
         &self,
         tenant_id: TenantId,
         id: SessionId,
-    ) -> Result<DbSessionRefreshCheck> {
+    ) -> Result<SessionRefreshCheck> {
         DbSessionRefreshCheck::find_by_pk(&self.pool, tenant_id, id)
             .await?
             .ok_or_else(|| Error::Auth(SessionError::NotFound.into()))
@@ -82,12 +80,12 @@ impl SessionService {
     /// в исходном состоянии — старый refresh остаётся валидным.
     pub async fn refresh(
         &self,
-        session: &DbSessionRefreshCheck,
+        session: &SessionRefreshCheck,
         old_secret: &SessionSecret,
         new_perms: PermMask,
         expected_client_id: ClientId,
     ) -> Result<SessionSecret> {
-        if session.client_id != expected_client_id.as_db() {
+        if session.client_id != expected_client_id {
             return Err(Error::Auth(MatchingError::ClientIdNotMatching.into()));
         }
         if session.is_revoked {
@@ -101,11 +99,11 @@ impl SessionService {
         // Compromise check: несовпадение = сигнал утечки, убиваем сессию.
         if !old_secret.hash().ct_eq_bytes(&session.refresh_hash) {
             tracing::warn!(
-                tenant_id = session.tenant_id,
+                tenant_id = %session.tenant_id,
                 session_id = %session.id,
                 "refresh secret mismatch — session compromised, revoking"
             );
-            self.revoke_by_pk(session.tenant_id(), session.id()).await?;
+            self.revoke_by_pk(session.tenant_id, session.id).await?;
             return Err(Error::Auth(SessionError::Compromised.into()));
         }
 
@@ -121,11 +119,11 @@ impl SessionService {
 
             if expiry <= now {
                 tracing::warn!(
-                    tenant_id = session.tenant_id,
+                    tenant_id = %session.tenant_id,
                     session_id = %session.id,
                     "session reached max lifetime, revoking"
                 );
-                self.revoke_by_pk(session.tenant_id(), session.id()).await?;
+                self.revoke_by_pk(session.tenant_id, session.id).await?;
                 return Err(Error::Auth(SessionError::Expired.into()));
             }
             expiry
@@ -143,8 +141,8 @@ impl SessionService {
         DbSessionRefreshUpdate::update(
             &self.pool,
             UpdateDbSessionRefreshUpdate {
-                tenant_id: session.tenant_id(),
-                id: session.id(),
+                tenant_id: session.tenant_id,
+                id: session.id,
                 refresh_hash: new_hash,
                 perms: new_perms,
                 rotation_count: new_rotation,
@@ -184,14 +182,14 @@ impl SessionService {
 
         let mut revoked = 0;
         for row in rows {
-            if row.id == keep.as_db() || row.is_revoked {
+            if row.id == keep || row.is_revoked {
                 continue;
             }
             DbSessionRevoke::update(
                 &self.pool,
                 UpdateDbSessionRevoke {
-                    tenant_id: row.tenant_id(),
-                    id: row.id(),
+                    tenant_id: row.tenant_id,
+                    id: row.id,
                     is_revoked: true,
                     refresh_hash: [0u8; 32],
                 },
@@ -249,7 +247,6 @@ mod tests {
     };
     use lib_sqlx::AsDb;
 
-    use super::SessionService;
     use crate::test_utils::*;
 
     // =============================================================

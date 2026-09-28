@@ -3,7 +3,7 @@ use axum::http::{Method, Uri};
 use grapple_utils::time::{format_time, now_utc};
 use lib_protocol::identifiers::{RequestId, UserId};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use serde_with::skip_serializing_none;
 use tower_cookies::cookie::time::Duration;
 use tracing::{debug, error};

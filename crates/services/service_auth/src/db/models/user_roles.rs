@@ -1,30 +1,22 @@
 use lib_protocol::{
-    identifiers::{IdUuid, RoleId, TenantId, UserId},
+    identifiers::{RoleId, TenantId, UserId},
     uuid,
 };
 use lib_sqlx::macros::Repo;
 
-#[cfg(feature = "dev")]
-#[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
-#[table("user_roles")]
-#[pk(tenant_id, user_id, role_id)]
-pub struct DbUserRoleIdDev {
-    #[db_type(TenantId)]
-    pub tenant_id: i64,
-    #[index]
-    #[db_type(UserId)]
-    pub user_id: uuid::Uuid,
-    #[db_type(RoleId)]
-    pub role_id: uuid::Uuid,
-    #[db_type(UserId)]
-    pub created_by: uuid::Uuid,
+// =============================================================
+// Домен
+// =============================================================
+
+#[derive(Debug, Clone)]
+pub struct UserRoleRef {
+    pub tenant_id: TenantId,
+    pub user_id: UserId,
+    pub role_id: RoleId,
 }
 
 // =============================================================
-// Полная строка: M:N-связь юзер-роль.
-//
-// Все не-PK поля — audit/update_skip: связь не редактируется,
-// только добавляется/удаляется. `update` не генерируется.
+// Полная строка
 // =============================================================
 
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
@@ -41,36 +33,43 @@ pub struct DbUserRole {
     #[db_type(RoleId)]
     pub role_id: uuid::Uuid,
 
-    // --- audit ---
-    #[repo(audit)]
-    pub created_at: chrono::DateTime<chrono::Utc>,
-
-    // created_by задаётся при INSERT, не меняется
     #[repo(update_skip)]
     #[db_type(UserId)]
     pub created_by: uuid::Uuid,
-
-    #[repo(audit)]
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
-
-    // updated_by для M:N-связи не меняется — связь не редактируется
-    #[repo(audit)]
-    #[db_type(UserId)]
-    pub updated_by: Option<uuid::Uuid>,
 }
 
 // =============================================================
-// Проекция: только role_id для юзера в тенанте.
-//
-// Все поля — PK. INSERT через эту проекцию валиден, но не нужен —
-// вставка идёт через DbUserRole (с audit-полями). INSERT через
-// DbUserRoleId потенциально полезен для быстрого bulk-insert.
+// Проекция: только role_id (агрегация ролей юзера)
 // =============================================================
 
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
 #[table("user_roles")]
+#[repo(partial, domain(UserRoleRef))]
 #[pk(tenant_id, user_id, role_id)]
 pub struct DbUserRoleId {
+    #[domain]
+    #[db_type(TenantId)]
+    pub tenant_id: i64,
+
+    #[domain]
+    #[index]
+    #[db_type(UserId)]
+    pub user_id: uuid::Uuid,
+
+    #[domain]
+    #[db_type(RoleId)]
+    pub role_id: uuid::Uuid,
+}
+
+// =============================================================
+// Dev-зеркало
+// =============================================================
+
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
+#[table("user_roles")]
+#[pk(tenant_id, user_id, role_id)]
+pub struct DbUserRoleIdDev {
     #[db_type(TenantId)]
     pub tenant_id: i64,
     #[index]
@@ -78,4 +77,6 @@ pub struct DbUserRoleId {
     pub user_id: uuid::Uuid,
     #[db_type(RoleId)]
     pub role_id: uuid::Uuid,
+    #[db_type(UserId)]
+    pub created_by: uuid::Uuid,
 }

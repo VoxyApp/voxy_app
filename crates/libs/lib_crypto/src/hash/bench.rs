@@ -5,7 +5,6 @@ mod benchmarks {
         secret::Secret32,
     };
 
-    use super::*;
     use std::time::{Duration, Instant};
 
     struct BenchResult {

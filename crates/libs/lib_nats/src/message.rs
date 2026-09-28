@@ -2,11 +2,12 @@ use std::marker::PhantomData;
 
 use bytes::Bytes;
 use lib_protocol::{
-    envelope::{EnvelopeHeader, EnvelopeHeaderError},
+    ServiceType,
+    envelope::EnvelopeHeaderError,
     identifiers::{ConnectionId, IdUuid, SessionId, StreamId, UserId},
-    uuid, ServiceType,
+    uuid,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
 pub trait MessageState: std::fmt::Debug + Clone + Send + Sync + 'static {}
@@ -14,6 +15,7 @@ pub trait MessageState: std::fmt::Debug + Clone + Send + Sync + 'static {}
 #[derive(Debug, Clone)]
 pub struct Core;
 
+#[allow(unused)]
 #[derive(Debug, Clone)]
 pub struct JetStream {
     ctx: async_nats::jetstream::Context,
@@ -182,25 +184,6 @@ impl NatsMessage<Core> {
     #[inline(always)]
     pub fn from_core(msg: async_nats::Message) -> Result<Self, EnvelopeHeaderError> {
         Self::from_bytes(msg.payload)
-    }
-
-    /// Преобразовать в JetStream (добавляет контекст)
-    #[inline(always)]
-    pub fn into_jetstream(
-        self,
-        ctx: async_nats::jetstream::Context,
-        stream_name: String,
-        consumer_name: String,
-    ) -> NatsMessage<JetStream> {
-        NatsMessage {
-            target: self.target,
-            sender: self.sender,
-            recipient: self.recipient,
-            msg_type: self.msg_type,
-            payload: self.payload,
-            js_msg: self.js_msg,
-            _state: PhantomData,
-        }
     }
 }
 
@@ -611,12 +594,12 @@ impl Serialize for RecipientId {
 mod tests {
     use bytes::Bytes;
     use lib_protocol::{
+        CommandType, Envelope, ServiceType,
         commands::chat::ChatCommand,
         encode,
         envelope::EnvelopeKind,
         events::chat::ChatTarget,
         identifiers::{ChannelId, IdUuid},
-        CommandType, Envelope, ServiceType,
     };
     use std::time::Instant;
 
@@ -760,7 +743,7 @@ mod tests {
         // Только заголовок (ручной парсинг)
         let start = Instant::now();
         for _ in 0..ITERATIONS {
-            let (header, offset) = NatsMessage::<Core>::peek_header(&bytes).unwrap();
+            let (header, _offset) = NatsMessage::<Core>::peek_header(&bytes).unwrap();
             assert_eq!(header.target, ServiceType::Chat);
             assert_eq!(header.recipient, RecipientId::UserId(user_id));
             assert_eq!(header.msg_type, NatsMessageType::Command);

@@ -1,9 +1,6 @@
 use rand::{TryRng, rngs::SysRng};
 
-use crate::{
-    random::{Random, TryRandom},
-    secret::Secret32,
-};
+use crate::{random::TryRandom, secret::Secret32};
 
 /// Структура фиксированного размера
 /// Для хранения и валидации `Sha256` хэша

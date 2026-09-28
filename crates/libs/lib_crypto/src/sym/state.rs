@@ -61,7 +61,6 @@ impl StateCrypto {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::sym::{AesGcmEngine, ChaChaEngine, StateCrypto};
     use serde::{Deserialize, Serialize};
 

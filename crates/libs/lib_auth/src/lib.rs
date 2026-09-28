@@ -1,8 +1,5 @@
 use grapple_utils::b64u;
-use lib_crypto::{
-    hash::Sha256Hash,
-    random::{Random, TryRandom},
-};
+use lib_crypto::{hash::Sha256Hash, random::TryRandom};
 use lib_protocol::bytes::Bytes;
 use paste::paste;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

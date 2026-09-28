@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use grapple_db::redis::{self, FromRedisValue, RedisModel, macros::FromRedisValue};
+use grapple_db::redis::{self, RedisModel, macros::FromRedisValue};
 use lib_protocol::identifiers::{ClientId, TenantId};
 use serde::{Deserialize, Serialize};
 

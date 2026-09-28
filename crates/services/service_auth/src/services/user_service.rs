@@ -1,22 +1,17 @@
+use grapple_pwd::{ContentToHash, Hasher, SchemeStatus};
+use lib_auth::errors::{AuthorizeError, LoginError, NotFoundError};
+use lib_protocol::PermMask;
+use lib_protocol::bytes::Bytes;
+use lib_protocol::identifiers::{RoleId, TenantId, UserId};
+use lib_token::Attributes;
+use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use grapple_pwd::{ContentToHash, Hasher, SchemeStatus};
-use lib_auth::errors::{AuthorizeError, LoginError, NotFoundError};
-use lib_protocol::bytes::Bytes;
-use lib_protocol::identifiers::{IdUuid, RoleId, TenantId, UserId};
-use lib_protocol::{Flags, PermMask, Region, TrustLevel, uuid};
-use lib_sqlx::AsDb;
-use lib_token::Attributes;
-use sqlx::PgPool;
-
 use crate::db::models::role::DbRolePerms;
-use crate::db::models::user::{DbUserPassword, DbUserValidate, UpdateDbUserPassword, UserRow};
+use crate::db::models::user::DbUserLogin;
+use crate::db::models::user::{DbUserPassword, DbUserValidate, UpdateDbUserPassword, UserIdentity};
 use crate::db::models::user_roles::{DbUserRole, DbUserRoleId, NewDbUserRole};
-use crate::db::models::{
-    role::DbRole,
-    user::{DbUser, DbUserLogin},
-};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -87,7 +82,7 @@ impl UserService {
         tenant_id: TenantId,
         requested_perms: Option<PermMask>,
     ) -> Result<ValidatedUser> {
-        let login = DbUserLogin::find_by_username(&self.pool, tenant_id, username)
+        let login = DbUserLogin::find_by_username_raw(&self.pool, tenant_id, username)
             .await?
             .ok_or_else(|| Error::Auth(LoginError::InvalidUsername.into()))?;
 
@@ -120,7 +115,7 @@ impl UserService {
                 .await?;
         }
 
-        self.finalize(login, requested_perms).await
+        self.finalize(login.into(), requested_perms).await
     }
 
     /// Hash new password + save. Uses `DbUserPassword` projection so the
@@ -165,32 +160,31 @@ impl UserService {
 
         // 2. все роли тенанта в HashMap<role_id, PermMask>
         let all = DbRolePerms::find_all_in_scope(&self.pool, tenant_id).await?;
-        let map: HashMap<RoleId, PermMask> = all.into_iter().map(|r| (r.id(), r.perms())).collect();
+        let map: HashMap<RoleId, PermMask> = all.into_iter().map(|r| (r.id, r.perms)).collect();
 
         // 3. OR
         let mut mask = PermMask::none();
         for link in links {
-            if let Some(perms) = map.get(&link.role_id()) {
+            if let Some(perms) = map.get(&link.role_id) {
                 mask = mask | *perms;
             }
         }
         Ok(mask)
     }
 
-    async fn finalize<R: UserRow>(
+    async fn finalize(
         &self,
-        row: R,
+        row: UserIdentity,
         requested_perms: Option<PermMask>,
     ) -> Result<ValidatedUser> {
-        if row.is_deleted() {
+        if row.is_deleted {
             return Err(Error::Auth(NotFoundError::User.into()));
         }
-        if !row.is_active() {
+        if !row.is_active {
             return Err(Error::Auth(LoginError::UserDeactivated.into()));
         }
 
-        let tenant_id = row.tenant_id();
-        let perms = self.aggregate_user_perms(tenant_id, row.id()).await?;
+        let perms = self.aggregate_user_perms(row.tenant_id, row.id).await?;
 
         if let Some(req) = requested_perms {
             if !perms.has_all_mask(req) {
@@ -199,16 +193,16 @@ impl UserService {
         }
 
         let attributes = Attributes {
-            tenant_id: row.tenant_id(),
-            region: row.region(),
-            trust_level: row.trust_level(),
-            flags: row.flags(),
+            tenant_id: row.tenant_id,
+            region: row.region,
+            trust_level: row.trust_level,
+            flags: row.flags,
             _reserved: 0,
         };
 
         Ok(ValidatedUser {
-            id: row.id(),
-            username: row.username().to_string(),
+            id: row.id,
+            username: row.username,
             perms,
             attributes,
         })
@@ -225,7 +219,6 @@ mod tests {
         identifiers::{IdUuid, UserId},
     };
 
-    use super::UserService;
     use crate::test_utils::*;
 
     // =============================================================

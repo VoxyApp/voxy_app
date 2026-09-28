@@ -1,5 +1,5 @@
 use crate::{
-    Error, OPUS_MAX_PACKET_SIZE, Result,
+    OPUS_MAX_PACKET_SIZE, Result,
     bus::{
         AudioFormat, AudioFrame,
         ult_bus::{AudioReceiver, AudioSender, Identity, PubBusSender},
@@ -65,7 +65,7 @@ impl NetSource {
                             if let Some(receiver) = self.receivers.get(&identity) {
                                 match receiver.tx.send(dtg) {
                                     Ok(_) => {}
-                                    Err(e) => {
+                                    Err(_e) => {
                                         tracing::warn!(
                                             "failed to send dtg from NetSource to NetReceiver({:?})",
                                             identity

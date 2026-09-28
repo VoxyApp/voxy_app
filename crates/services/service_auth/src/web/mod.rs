@@ -1,8 +1,3 @@
-use crate::state::AppState;
-use axum::extract::State;
-use axum::routing::get;
-use axum::{Json, Router};
-use serde_json::json;
 
 pub mod allowed_clients;
 pub mod cookie;

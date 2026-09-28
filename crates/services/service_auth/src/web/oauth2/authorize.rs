@@ -26,24 +26,21 @@
 use std::sync::Arc;
 
 use axum::{
-    Extension, Router,
+    Extension,
     extract::{Query, State},
     response::{IntoResponse, Redirect},
-    routing::get,
 };
 use lib_auth::utils::UriBuilder;
 use lib_protocol::identifiers::TenantId;
 use tower_cookies::Cookies;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::services::OAuth2Service;
 use crate::state::AppState;
-use crate::web::cookie;
-use crate::web::validate;
-use crate::{Error, Result};
-use crate::{ctx::Ctx, services::AuthorizeOutcome};
+use crate::Result;
+use crate::services::AuthorizeOutcome;
 use crate::{
-    oauth2::{AuthorizeContinueParams, AuthorizeFirstParams, PackedAuthorizeState, StateSecret},
+    oauth2::{AuthorizeContinueParams, AuthorizeFirstParams},
     services::ContinueOutcome,
 };
 

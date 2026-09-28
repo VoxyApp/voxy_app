@@ -23,12 +23,11 @@
 //!    - Остальные методы принимают доменные типы.
 //!
 //! 4. **Акцессоры** для каждого поля с `#[db_type(...)]` — методы с тем же
-//!    именем, что и поле, но возвращающие доменный тип:
+//!    именем, что и поле, но возвращающие доменный тип.
 //!
-//!    ```ignore
-//!    session.tenant_id   // i64        (поле)
-//!    session.tenant_id() // TenantId   (сгенерированный акцессор)
-//!    ```
+//! 5. **Доменная проекция** (опционально) — если указан `#[repo(domain(User))]`,
+//!    то `find_*` возвращают `User` вместо `DbUser`, а `find_*_raw` — сырой
+//!    `DbUser`. Генерируется `From<DbUser> for User`.
 //!
 //! ## Пример
 //!
@@ -39,73 +38,22 @@
 //! #[derive(Debug, Clone, sqlx::FromRow, Repo)]
 //! #[table("users")]
 //! #[pk(tenant_id, id)]
+//! #[repo(domain(User))]
 //! pub struct DbUser {
+//!     #[domain]
 //!     #[db_type(TenantId)]
 //!     pub tenant_id: i64,
 //!
+//!     #[domain]
 //!     #[repo(returning)]
 //!     #[db_type(UserId)]
 //!     pub id: uuid::Uuid,
 //!
+//!     #[domain]
 //!     pub username: String,
-//!
-//!     #[sqlx_type("[u8; 16]")]
-//!     pub perms: [u8; 16],
 //!
 //!     #[repo(audit)]
 //!     pub created_at: chrono::DateTime<chrono::Utc>,
-//!
-//!     #[repo(insert_skip)]
-//!     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
-//! }
-//! ```
-//!
-//! Сгенерировано (сокращённо):
-//!
-//! ```ignore
-//! // Проекция вставки — без returning/insert_skip/audit
-//! #[derive(Debug, Clone)]
-//! pub struct NewUser {
-//!     pub tenant_id: TenantId,
-//!     pub username: String,
-//!     pub perms: [u8; 16],
-//! }
-//!
-//! // Проекция обновления — PK + изменяемые поля
-//! #[derive(Debug, Clone)]
-//! pub struct UpdateUser {
-//!     pub tenant_id: TenantId,   // PK
-//!     pub id: UserId,            // PK + returning, но нужен для WHERE
-//!     pub username: String,
-//!     pub perms: [u8; 16],
-//!     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
-//! }
-//!
-//! impl DbUser {
-//!     pub const SQL_SELECT: &'static str = "...";
-//!     pub const SQL_SELECT_BY_PK: &'static str = "...";
-//!     pub const SQL_INSERT: &'static str = "...";
-//!     pub const SQL_UPDATE: &'static str = "...";
-//!     // ...
-//!
-//!     pub async fn find_by_pk(
-//!         pool: &sqlx::PgPool,
-//!         tenant_id: TenantId,
-//!         id: UserId,
-//!     ) -> sqlx::Result<Option<Self>>;
-//!
-//!     pub async fn insert(
-//!         pool: &sqlx::PgPool,
-//!         item: NewUser,
-//!     ) -> sqlx::Result<UserId>;
-//!
-//!     pub async fn update(
-//!         pool: &sqlx::PgPool,
-//!         item: UpdateUser,
-//!     ) -> sqlx::Result<bool>;
-//!
-//!     #[inline] pub fn tenant_id(&self) -> TenantId { ... }
-//!     #[inline] pub fn id(&self) -> UserId { ... }
 //! }
 //! ```
 //!
@@ -118,18 +66,19 @@
 //! | `#[table("...")]`      | Имя таблицы (обязательно).                                   |
 //! | `#[pk(field, ...)]`    | Компоненты PK в порядке следования (обязательно).            |
 //! | `#[repo(partial)]`     | Не генерировать `NewXxx`/`insert` (проекция без полного набора NOT NULL). |
+//! | `#[repo(domain(User))]` | Активирует доменную проекцию: `find_*` возвращают `User`, `find_*_raw` — `DbUser`. |
 //!
 //! ### На поле
 //!
-//! | Атрибут                     | `NewX`? | `UpdateX`? | INSERT bind? | SET bind? | RETURNING? | WHERE? |
-//! |-----------------------------|:-------:|:----------:|:------------:|:---------:|:----------:|:------:|
-//! | PK                          | да      | да         | да           | нет       | нет        | да     |
-//! | PK + `returning`            | нет     | да         | нет          | нет       | да         | да     |
-//! | обычное                     | да      | да         | да           | да        | нет        | нет    |
-//! | `#[repo(returning)]`        | нет     | нет        | нет          | нет       | да         | нет    |
-//! | `#[repo(insert_skip)]`      | нет     | да         | нет          | да        | нет        | —      |
-//! | `#[repo(update_skip)]`      | да      | нет        | да           | нет       | нет        | —      |
-//! | `#[repo(audit)]`            | нет     | нет        | нет          | нет       | нет        | —      |
+//! | Атрибут                     | `NewX`? | `UpdateX`? | INSERT bind? | SET bind? | RETURNING? | WHERE? | `Domain`? |
+//! |-----------------------------|:-------:|:----------:|:------------:|:---------:|:----------:|:------:|:---------:|
+//! | PK                          | да      | да         | да           | нет       | нет        | да     | по `#[domain]` |
+//! | PK + `returning`            | нет     | да         | нет          | нет       | да         | да     | по `#[domain]` |
+//! | обычное                     | да      | да         | да           | да        | нет        | нет    | по `#[domain]` |
+//! | `#[repo(returning)]`        | нет     | нет        | нет          | нет       | да         | нет    | по `#[domain]` |
+//! | `#[repo(insert_skip)]`      | нет     | да         | нет          | да        | нет        | —      | по `#[domain]` |
+//! | `#[repo(update_skip)]`      | да      | нет        | да           | нет       | нет        | —      | по `#[domain]` |
+//! | `#[repo(audit)]`            | нет     | нет        | нет          | нет       | нет        | —      | по `#[domain]` |
 //!
 //! Плюс:
 //!
@@ -141,6 +90,9 @@
 //! | `#[no_accessor]`       | Не генерировать акцессор для `#[db_type]`-поля.               |
 //! | `#[unique]`            | Генерировать `find_by_<field>`.                                |
 //! | `#[index]`             | Генерировать `find_all_by_<field>`.                            |
+//! | `#[domain]`            | Поле попадает в доменную проекцию. Только вместе с `#[repo(domain(...))]`. |
+//! | `#[domain(convert = "fn")]` | Пост-обработка **поверх** `db_type`. Полезно для кастомной логики поверх `FromDb`. |
+//! | `#[domain(rename = "name")]` | Переименование поля в доменной проекции. |
 //!
 //! ### Про `#[repo(audit)]`
 //!
@@ -151,31 +103,33 @@
 //! ### Про `#[repo(insert_skip)]` в одиночку
 //!
 //! Поле не пишется при `INSERT` (DEFAULT в миграции), но **может** писаться
-//! при `UPDATE`. Пример — `deleted_at` / `deleted_by`: заполняются при
-//! soft-delete.
+//! при `UPDATE`. Пример — `deleted_at` / `deleted_by`.
 //!
 //! ### Про `#[repo(update_skip)]` в одиночку
 //!
 //! Поле пишется при `INSERT`, но **никогда не меняется** при `UPDATE`.
 //! Пример — `created_by`.
 //!
+//! ### Про `#[domain]`
+//!
+//! **Только поля с `#[domain]` попадают в доменную структуру.**
+//!
+//! - `#[domain]` без `#[repo(domain(...))]` — ошибка компиляции.
+//! - `#[repo(domain(...))]` без хотя бы одного `#[domain]` — ошибка компиляции.
+//! - `convert` применяется **после** `db_type`:
+//!   `db.field → db_type (FromDb/TryFromDb) → convert`.
+//!
 //! ### Запрещённые комбинации
 //!
-//! - `returning` + `insert_skip` — поле не может одновременно возвращаться
-//!   из `RETURNING` и заполняться через `DEFAULT` без возврата.
-//! - `returning` + `update_skip` — `returning`-поля никогда не апдейтятся.
-//! - `insert_skip` на PK — PK либо явный, либо `returning`.
+//! - `returning` + `insert_skip`.
+//! - `returning` + `update_skip`.
+//! - `insert_skip` на PK.
 //! - `returning`/`insert_skip`/`update_skip` на `partial`-структуре.
 //!
 //! ## Про `partial`
 //!
 //! `partial` означает «проекция не содержит всех полей, нужных для `INSERT`».
-//! Через неё нельзя делать `insert`, потому что SQL был бы невалиден
-//! (часть `NOT NULL`-колонок без `DEFAULT` осталась бы незаполненной).
-//!
-//! При этом `update` через `partial` **разрешён** — это осмысленный способ
-//! точечно менять поля. Пример: `DbUserPassword` (смена пароля),
-//! `DbSessionRevoke` (отзыв сессии).
+//! Через неё нельзя делать `insert`, но можно `update`.
 //!
 //! ## Требования к доменным типам
 //!
@@ -185,28 +139,19 @@
 //! - `impl FromDb<U> for T` — DB-представление `U` → `T`.
 //! - `impl TryFromDb<U> for T` (если `safe`) — как `FromDb`, но с ошибкой.
 //!
-//! Для `Option`-полей есть blanket-impl'ы в `lib_sqlx_core`:
-//!
-//! ```ignore
-//! impl<T, U> AsDb<Option<U>> for Option<T> where T: AsDb<U> { ... }
-//! impl<T, U> FromDb<Option<U>> for Option<T> where T: FromDb<U> { ... }
-//! ```
-//!
 //! ## Compile-time SQL
 //!
 //! Все методы идут через `sqlx::query_as!` / `sqlx::query_scalar!` /
-//! `sqlx::query!`, поэтому SQL проверяется на этапе компиляции. Нужен либо
-//! `DATABASE_URL` в окружении, либо подготовленный `.sqlx/` (см. `cargo sqlx prepare`).
+//! `sqlx::query!`, поэтому SQL проверяется на этапе компиляции.
 
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, DeriveInput};
 
 mod attrs;
-mod domain;
 mod fields;
 mod generate;
 
-/// Derive SQL constants + CRUD methods + `NewX`/`UpdateX` projections.
+/// Derive SQL constants + CRUD methods + `NewX`/`UpdateX` + optional domain.
 ///
 /// См. документацию crate для деталей.
 #[proc_macro_derive(
@@ -220,36 +165,13 @@ mod generate;
         index,
         db_type,
         safe,
-        no_accessor
+        no_accessor,
+        domain
     )
 )]
 pub fn derive_repo(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     match generate::expand(input) {
-        Ok(ts) => ts.into(),
-        Err(e) => e.to_compile_error().into(),
-    }
-}
-
-/// Derive `From<Db> for Domain` + `as_domain` / `into_domain`.
-///
-/// ```ignore
-/// #[derive(AsDomain)]
-/// #[domain(User)]
-/// pub struct DbUser {
-///     #[domain(convert = "UserId::from_uuid")]
-///     pub id: uuid::Uuid,
-///
-///     #[domain]
-///     pub username: String,
-///
-///     pub pwd_hash: Option<String>,  // НЕ попадёт в User
-/// }
-/// ```
-#[proc_macro_derive(AsDomain, attributes(domain))]
-pub fn derive_db_to_domain(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    match domain::expand(input) {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }

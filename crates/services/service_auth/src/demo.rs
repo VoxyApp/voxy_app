@@ -6,13 +6,11 @@
 //!
 //! Проверяет, что роли одного тенанта не видны в другом.
 
-use chrono::Utc;
 use lib_protocol::{
     Flags, PermMask, Region, TrustLevel,
     identifiers::{IdUuid, TenantId, UserId},
-    uuid,
 };
-use lib_sqlx::{AsDb, sqlx::PgPool};
+use lib_sqlx::sqlx::PgPool;
 
 use crate::db::models::user_roles::{DbUserRole, DbUserRoleId};
 use crate::db::models::{role::NewDbRole, tenant::DbTenant};
@@ -25,7 +23,6 @@ use crate::db::models::{
     user_roles::NewDbUserRole,
 };
 use crate::error::Result;
-use crate::services::UserService;
 
 /// Helper: берёт perms юзера напрямую через модели (без UserService),
 /// чтобы demo не зависело от пароля. Использует те же шаги, что
@@ -41,7 +38,7 @@ async fn user_perms(pool: &PgPool, tenant_id: TenantId, user_id: UserId) -> Resu
     let mut mask = PermMask::none();
     for link in links {
         if let Some(role) = all.iter().find(|r| r.id == link.role_id) {
-            mask = mask | role.perms();
+            mask = mask | role.perms;
         }
     }
     Ok(mask)

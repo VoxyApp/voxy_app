@@ -1,10 +1,8 @@
 //! Main Crate Error
 
-use std::sync::Arc;
-
 use derive_more::derive::From;
 use serde::Serialize;
-use strum_macros::{AsRefStr, Display, EnumString};
+use strum_macros::{AsRefStr, Display};
 
 use crate::errors::{
     AuthorizeError, ConfirmationError, FormatError, LoginError, MatchingError, MissingError,
@@ -61,6 +59,7 @@ pub enum Error {
 #[cfg(feature = "axum")]
 impl axum_core::response::IntoResponse for Error {
     fn into_response(self) -> axum_core::response::Response {
+        use std::sync::Arc;
         tracing::debug!("{:<12} - model::Error {self:?}", "INTO_RES");
 
         // Create a placeholder Axum reponse.

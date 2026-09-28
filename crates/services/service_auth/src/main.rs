@@ -1,24 +1,12 @@
-use grapple_pwd::Hasher;
-use grapple_utils::envs;
 use lib_crypto::StateCrypto;
-use lib_protocol::identifiers::{IdUuid, KeyId, TenantId, UserId};
-use lib_protocol::{Flags, Region, TrustLevel, uuid};
-use lib_sqlx::macros::Repo;
-use lib_token::keystore::{KeyFile, KeyStore, KeyStoreConfig};
-use service_auth::db::models::{role::DbRole, tenant::DbTenant, user::DbUser};
-use service_auth::state::{AppState, Hashers};
+use service_auth::state::AppState;
 use service_auth::web::init;
-use service_auth::{Error, Result, db, demo, web};
-use service_auth::{ServiceConfig, service_config};
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
+use service_auth::{Result, db, web};
+use service_auth::service_config;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::signal;
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 #[tokio::main]
 async fn main() -> Result<()> {

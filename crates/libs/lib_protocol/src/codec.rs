@@ -1,6 +1,6 @@
 //! Кодек для MessagePack с поддержкой streaming
 
-use bytes::{Buf, BufMut, Bytes, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 

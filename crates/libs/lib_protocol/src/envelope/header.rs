@@ -3,9 +3,9 @@
 use thiserror::Error;
 
 use crate::{
+    CommandType, EventType, ServiceType,
     envelope::EnvelopeKind,
     identifiers::{RequestId, UserId},
-    CommandType, EventType, ServiceType,
 };
 
 // TODO: Выделить Header трейт и поместить его в Envelope как generic
@@ -170,6 +170,7 @@ fn parse_uuid_field<T: From<uuid::Uuid>>(
 }
 
 /// Парсинг optional UUID поля (nil, bin8 или bin16)
+#[allow(unused)]
 fn parse_optional_uuid_field(
     bytes: &[u8],
     offset: usize,
@@ -326,14 +327,13 @@ pub enum EnvelopeHeaderError {
 mod tests {
     use super::*;
     use crate::{
+        Envelope, EventType,
         commands::chat::ChatCommand,
         envelope::EnvelopeKind,
         events::chat::ChatTarget,
         identifiers::{ChannelId, IdUuid, RequestId, UserId},
-        Envelope, EventType,
     };
     use bytes::Bytes;
-    use serde::{Deserialize, Serialize};
 
     // ==================== ТЕСТЫ ДЛЯ КОМАНД ====================
     #[test]

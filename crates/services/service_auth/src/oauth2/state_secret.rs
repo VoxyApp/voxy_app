@@ -6,14 +6,10 @@
 //! На каждом шаге flow проверяется `state.cookie_hash == hash(cookie)`,
 //! что отсекает подмену packed-блоба (например, из Referer-заголовка).
 
-use crate::consts::oauth2;
 use crate::error::{Error, Result};
 use grapple_utils::b64u;
-use lib_auth::State;
 use lib_crypto::random::TryRandom;
 use lib_crypto::{hash::Sha256Hash, secret::Secret32};
-use tower_cookies::Cookies;
-use tower_cookies::cookie::{Cookie, SameSite};
 
 // =============================================================
 // StateSecret

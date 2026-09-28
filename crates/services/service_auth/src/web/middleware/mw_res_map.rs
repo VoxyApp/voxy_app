@@ -2,10 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    body::Body,
-    extract::Request,
     http::{Method, Uri},
-    middleware::Next,
     response::{IntoResponse, Response},
 };
 use serde_json::{json, to_value};

@@ -3,13 +3,11 @@
 //! Заполняется один раз при старте из PostgreSQL. Используется
 //! `tenant_middleware` для резолва `X-Tenant-Id` → `TenantId`.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use dashmap::DashMap;
 use dashmap::mapref::one::Ref;
 use lib_protocol::identifiers::TenantId;
-use tokio::sync::RwLock;
 use tracing::debug;
 
 #[derive(Debug, Clone, Default)]
@@ -116,8 +114,8 @@ mod tests {
 
     #[test]
     fn from_prebuilt_maps() {
-        let mut by_sub = DashMap::new();
-        let mut by_id = DashMap::new();
+        let by_sub = DashMap::new();
+        let by_id = DashMap::new();
         by_sub.insert("acme".into(), TenantId::new(1));
         by_id.insert(TenantId::new(1), "acme".into());
 

@@ -3,7 +3,6 @@
 use super::identifiers::{ChannelId, GuildId, UserId};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_repr::{Deserialize_repr, Serialize_repr};
 
 pub use command_type::CommandType;
 pub use event_type::EventType;

@@ -7,8 +7,6 @@ use lib_protocol::identifiers::UserId;
 use lib_sqlx::{SqlFilter, SqlOrder};
 use sqlx::{Postgres, QueryBuilder};
 
-use crate::db::models::user::DbUser;
-
 // =============================================================
 // Фильтры
 // =============================================================
@@ -86,7 +84,7 @@ impl SqlOrder for UserOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::*;
+    use crate::{db::models::user::DbUser, test_utils::*};
     use lib_protocol::identifiers::TenantId;
     use lib_sqlx::Page;
 

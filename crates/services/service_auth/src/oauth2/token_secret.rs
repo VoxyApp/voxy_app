@@ -4,12 +4,12 @@
 //! извлекается через `GETDEL`, чтобы code был одноразовым. Если Redis
 //! недоступен — code невалиден (fail-closed).
 
-use grapple_db::redis::{AsyncCommands, Client as RedisClient};
+use grapple_db::redis::Client as RedisClient;
 use lib_auth::Nonce;
 use lib_crypto::{hash::Sha256Hash, random::TryRandom, secret::Secret32};
 
 use crate::consts::oauth2;
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 const KEY_PREFIX: &[u8] = b"oauth2:code:";
 const KEY_PREFIX_LEN: usize = KEY_PREFIX.len();

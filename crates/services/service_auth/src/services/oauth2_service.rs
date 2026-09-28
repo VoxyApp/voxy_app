@@ -14,14 +14,14 @@ use std::sync::Arc;
 
 use grapple_db::redis::Client as RedisClient;
 use lib_auth::{
-    ClientSecret, CodeVerifier, RedirectUri, TokenType,
+    ClientSecret, CodeVerifier, TokenType,
     errors::{MatchingError, TokenError},
     token::TokenResponse,
 };
 use lib_crypto::sym::StateCrypto;
 use lib_protocol::{
     Flags, PermMask, Region, TrustLevel,
-    identifiers::{ClientId, IdUuid, SessionId, TenantId},
+    identifiers::{ClientId, TenantId},
 };
 use lib_token::Attributes;
 use tower_cookies::Cookies;
@@ -145,7 +145,7 @@ impl OAuth2Service {
             .await?;
 
         // 9. Defense in depth: пересекаем всё
-        let granted = token_state.granted_perms & client.perms() & user.perms;
+        let granted = token_state.granted_perms & client.perms & user.perms;
 
         // 10. Create session
         let validated = ValidatedUser {
@@ -154,15 +154,9 @@ impl OAuth2Service {
             perms: granted,
             attributes: user.attributes,
         };
-        let client_id_typed = client.id();
         let (session, refresh_secret) = self
             .sessions
-            .create(
-                &validated,
-                client_id_typed,
-                ip.as_deref(),
-                user_agent.as_deref(),
-            )
+            .create(&validated, client.id, ip.as_deref(), user_agent.as_deref())
             .await?;
 
         let session_id = session.id;
@@ -170,7 +164,7 @@ impl OAuth2Service {
         // 11. Issue tokens
         let access = self.tokens.generate_access(
             Some(user.id),
-            client_id_typed,
+            client.id,
             session_id,
             granted,
             user.attributes,
@@ -178,7 +172,7 @@ impl OAuth2Service {
 
         let refresh = self.tokens.generate_refresh(
             Some(user.id),
-            client_id_typed,
+            client.id,
             session_id,
             user.attributes.tenant_id,
             &refresh_secret,
@@ -249,7 +243,7 @@ impl OAuth2Service {
             PermMask::all()
         };
 
-        let new_perms = client.perms() & user_perms;
+        let new_perms = client.perms & user_perms;
 
         // 6. Rotate — verify secret + extend + rotate + сохранить новые perms.
         let old_secret = SessionSecret::from_bytes(refresh_payload.secret);
@@ -327,7 +321,6 @@ impl OAuth2Service {
             flags: Flags(0),
             _reserved: 0,
         };
-        let perms = client.perms();
 
         // 3. Session without user
         let (session, refresh_secret) = self
@@ -335,7 +328,7 @@ impl OAuth2Service {
             .create_for_client(
                 client_id,
                 attrs,
-                perms,
+                client.perms,
                 ip.as_deref(),
                 user_agent.as_deref(),
             )
@@ -344,9 +337,9 @@ impl OAuth2Service {
         let session_id = session.id;
 
         // 4. Tokens
-        let access = self
-            .tokens
-            .generate_access(None, client_id, session_id, perms, attrs)?;
+        let access =
+            self.tokens
+                .generate_access(None, client_id, session_id, client.perms, attrs)?;
 
         let refresh = self.tokens.generate_refresh(
             None,
@@ -363,7 +356,7 @@ impl OAuth2Service {
             session_id,
             id_token: None,
             nonce: None,
-            perms,
+            perms: client.perms,
             expires_in: service_config().ACCESS_TOKEN_DURATION_SEC,
         })
     }
@@ -407,7 +400,7 @@ impl OAuth2Service {
 
         // 2. Клиент не может запросить больше, чем ему разрешено.
         if let Some(requested) = params.perms {
-            if !client.perms().has_all_mask(requested) {
+            if !client.perms.has_all_mask(requested) {
                 return Err(Error::Auth(
                     lib_auth::errors::AuthorizeError::InsufficientClientPermissions.into(),
                 ));
@@ -1241,7 +1234,7 @@ mod tests {
             .await
             .unwrap();
 
-        let client_perms = found.perms();
+        let client_perms = found.perms;
         assert!(client_perms.has_all_mask(PermMask::from_bits(0b0001)));
         assert!(!client_perms.has_all_mask(PermMask::from_bits(0b0011)));
     }
@@ -1438,7 +1431,7 @@ mod tests {
     async fn continue_invalid_packed(pool: sqlx::PgPool) {
         let redis = make_redis().await;
         let tenant = make_tenant(&pool, "t1").await;
-        let client = make_client(&pool, tenant).await;
+        let _client = make_client(&pool, tenant).await;
 
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
@@ -1462,7 +1455,7 @@ mod tests {
         let svc = make_oauth2_service(pool, redis).await;
         let cookies_with_secret = empty_cookies();
 
-        let (packed, verifier) = make_packed_authorize_state(
+        let (packed, _verifier) = make_packed_authorize_state(
             &svc,
             &cookies_with_secret,
             tenant,
@@ -1507,7 +1500,7 @@ mod tests {
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
 
-        let (packed, verifier) = make_packed_authorize_state(
+        let (packed, _verifier) = make_packed_authorize_state(
             &svc,
             &cookies,
             tenant,
@@ -1546,7 +1539,7 @@ mod tests {
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
 
-        let (packed, verifier) = make_packed_authorize_state(
+        let (packed, _verifier) = make_packed_authorize_state(
             &svc,
             &cookies,
             tenant,
@@ -1571,7 +1564,7 @@ mod tests {
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
 
-        let (packed, verifier) = make_packed_authorize_state(
+        let (packed, _verifier) = make_packed_authorize_state(
             &svc,
             &cookies,
             tenant,
@@ -1612,7 +1605,7 @@ mod tests {
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
 
-        let (packed, verifier) = make_packed_authorize_state(
+        let (packed, _verifier) = make_packed_authorize_state(
             &svc,
             &cookies,
             tenant,
@@ -1720,7 +1713,7 @@ mod tests {
         let svc = make_oauth2_service(pool, redis).await;
         let cookies = empty_cookies();
 
-        let (packed, verifier) = make_packed_authorize_state(
+        let (packed, _verifier) = make_packed_authorize_state(
             &svc,
             &cookies,
             tenant,

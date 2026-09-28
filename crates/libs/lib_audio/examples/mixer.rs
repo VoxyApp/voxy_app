@@ -113,8 +113,8 @@ async fn run_client(
     let mp3_publisher = Mp3Publisher::new(file, mp3_sender, clock.create_waiter(), mp3_identity);
 
     // 2. Аудио устройства
-    let (mic_writer, mic_reader) = create_pair::<{ 4096 }, f32>();
-    let (speakers_writer, speakers_reader) = create_pair::<{ 4096 }, f32>();
+    let (mic_writer, mic_reader) = create_pair::<4096, f32>();
+    let (speakers_writer, speakers_reader) = create_pair::<4096, f32>();
 
     let mic_config = AudioConfig::new(48000, Channels::Stereo, 10_000);
     let mut mic = Mic::new(mic_config)?;

@@ -1,14 +1,16 @@
+#![allow(unused)]
+
 use bytes::Bytes;
 use scylla::deserialize::value::{
     BuiltinDeserializationError, BuiltinDeserializationErrorKind, DeserializeValue,
 };
 use scylla::deserialize::{DeserializationError, FrameSlice, TypeCheckError};
 use scylla::frame::response::result::{ColumnType, NativeType};
+use scylla::serialize::SerializationError;
 use scylla::serialize::value::{
     BuiltinSerializationError, BuiltinSerializationErrorKind, SerializeValue,
 };
 use scylla::serialize::writers::CellWriter;
-use scylla::serialize::SerializationError;
 
 pub fn ensure_not_null_frame_slice<'frame, T>(
     typ: &ColumnType,

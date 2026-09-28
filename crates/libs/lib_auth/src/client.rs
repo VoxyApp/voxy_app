@@ -4,7 +4,7 @@ use crate::utils::UriBuilder;
 use crate::{ClientSecret, CodeChallengeMethod, CodeVerifier, Prompt, ResponseType, State};
 use crate::{Error, Result};
 use grapple_utils::b64u;
-use lib_crypto::random::{Random, TryRandom};
+use lib_crypto::random::TryRandom;
 use lib_protocol::Lang;
 use reqwest::Client as HttpClient;
 use serde_json::Value;

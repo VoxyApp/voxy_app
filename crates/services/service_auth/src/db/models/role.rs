@@ -1,29 +1,24 @@
-use chrono::{DateTime, Utc};
 use lib_protocol::{
     PermMask,
-    identifiers::{IdUuid, RoleId, TenantId, UserId},
+    identifiers::{RoleId, TenantId, UserId},
     uuid,
 };
 use lib_sqlx::macros::Repo;
 
-#[cfg(feature = "dev")]
-#[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
-#[table("roles")]
-#[pk(tenant_id, id)]
-pub struct DbRoleDev {
-    #[db_type(TenantId)]
-    pub tenant_id: i64,
-    #[db_type(RoleId)]
-    pub id: uuid::Uuid,
-    #[unique]
-    pub title: String,
-    pub description: Option<String>,
-    #[sqlx_type("[u8; 16]")]
-    #[db_type(PermMask)]
-    pub perms: [u8; 16],
-    #[db_type(UserId)]
-    pub created_by: lib_protocol::uuid::Uuid,
+// =============================================================
+// Домен
+// =============================================================
+
+#[derive(Debug, Clone)]
+pub struct RolePerms {
+    pub tenant_id: TenantId,
+    pub id: RoleId,
+    pub perms: PermMask,
 }
+
+// =============================================================
+// Полная строка (INSERT/RETURNING)
+// =============================================================
 
 #[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
 #[table("roles")]
@@ -44,38 +39,53 @@ pub struct DbRole {
     #[db_type(PermMask)]
     pub perms: [u8; 16],
 
-    // --- audit ---
-    #[repo(audit)]
-    pub created_at: DateTime<Utc>,
-
-    // created_by задаётся при INSERT, никогда не меняется
     #[repo(update_skip)]
     #[db_type(UserId)]
     pub created_by: uuid::Uuid,
-
-    #[repo(audit)]
-    pub updated_at: Option<DateTime<Utc>>,
-
-    // updated_by меняется при UPDATE (insert не задаёт)
-    #[repo(insert_skip)]
-    #[db_type(UserId)]
-    pub updated_by: Option<uuid::Uuid>,
 }
 
 // =============================================================
-// Проекция: только perms (для агрегации ролей)
+// Проекция: только perms (агрегация ролей)
 // =============================================================
 
 #[derive(Debug, Clone, sqlx::FromRow, Repo)]
 #[table("roles")]
-#[repo(partial)]
+#[repo(partial, domain(RolePerms))]
 #[pk(tenant_id, id)]
 pub struct DbRolePerms {
+    #[domain]
+    #[db_type(TenantId)]
+    pub tenant_id: i64,
+
+    #[domain]
+    #[db_type(RoleId)]
+    pub id: uuid::Uuid,
+
+    #[domain]
+    #[sqlx_type("[u8; 16]")]
+    #[db_type(PermMask)]
+    pub perms: [u8; 16],
+}
+
+// =============================================================
+// Dev-зеркало
+// =============================================================
+
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, lib_sqlx::sqlx::FromRow, Repo)]
+#[table("roles")]
+#[pk(tenant_id, id)]
+pub struct DbRoleDev {
     #[db_type(TenantId)]
     pub tenant_id: i64,
     #[db_type(RoleId)]
     pub id: uuid::Uuid,
+    #[unique]
+    pub title: String,
+    pub description: Option<String>,
     #[sqlx_type("[u8; 16]")]
     #[db_type(PermMask)]
     pub perms: [u8; 16],
+    #[db_type(UserId)]
+    pub created_by: lib_protocol::uuid::Uuid,
 }

@@ -1,12 +1,12 @@
 #![allow(async_fn_in_trait)]
 
 use futures::{StreamExt, TryStreamExt};
-use lib_protocol::{codec::CodecError, handler::Handler};
-use tracing::{error, info};
+use lib_protocol::handler::Handler;
+use tracing::error;
 
 use crate::{
-    message::{Core, JetStream, NatsMessage},
     Error, NatsClient, Result,
+    message::{Core, JetStream, NatsMessage},
 };
 
 pub trait CoreMessageHandler: Sized + Send + Sync + 'static {
@@ -19,6 +19,7 @@ pub trait JetStreamMessageHandler: Sized + Send + Sync + 'static {
 
 // ========== JETSTREAM CONSUMER ==========
 pub struct JsConsumer<H: JetStreamMessageHandler> {
+    #[allow(unused)]
     name: String,
     handler: H,
     consumer: async_nats::jetstream::consumer::PullConsumer,
@@ -112,6 +113,7 @@ impl<H: JetStreamMessageHandler> Handler for JsConsumer<H> {
 
 // ========== CORE CONSUMER ==========
 pub struct CoreConsumer<H: CoreMessageHandler> {
+    #[allow(unused)]
     name: String,
     handler: H,
     subscriber: async_nats::Subscriber,

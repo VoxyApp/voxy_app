@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 use lib_quic::{
     Ssrc,
     datagram::{Datagram, DatagramType},

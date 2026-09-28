@@ -1,10 +1,10 @@
 //! Генерация CRUD-методов.
 //!
-//! - `find_*` — без изменений (принимают доменные типы).
-//! - `insert` — принимает `NewXxx` (генерируется, если `!partial`).
-//! - `update` — принимает `UpdateXxx` (генерируется, если есть SET-поля).
+//! - `find_*` — принимают доменные типы; возвращают `User` или `DbUser`.
+//! - `insert` — принимает `NewXxx`.
+//! - `update` — принимает `UpdateXxx`.
 //! - `delete_by_pk`, `exists_by_pk` — без изменений.
-//! - `find_by_<field>`/`find_all_by_<field>` — без изменений.
+//! - `find_by_<field>`/`find_all_by_<field>` — то же правило domain/raw.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -27,7 +27,7 @@ pub fn generate(
     pk_indices: &[usize],
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
-    let find = find::generate(struct_ident, table, fields, pk_indices)?;
+    let find = find::generate(struct_ident, table, fields, pk_indices, attrs)?;
     let delete = delete::generate(struct_ident, table, fields, pk_indices)?;
 
     let update = if sql::has_set_fields(fields, pk_indices) {
@@ -60,6 +60,7 @@ pub fn generate(
                 kind,
                 i,
                 scope_idx,
+                attrs,
             )?);
         }
     }

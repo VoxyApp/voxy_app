@@ -1,12 +1,11 @@
 //! Startup initializers: KeyStore, tenant cache, allowed-clients cache.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use dashmap::DashMap;
 use grapple_db::redis::Client as RedisClient;
 use lib_protocol::{
-    identifiers::{ClientId, IdUuid, TenantId},
+    identifiers::{ClientId, TenantId},
     uuid,
 };
 use lib_sqlx::FromDb;
@@ -85,11 +84,10 @@ pub async fn init_tenants(pool: &PgPool) -> Result<TenantCache> {
 
     let mut count = 1usize;
     for t in tenants {
-        if t.is_deleted || t.id == 0 {
+        if t.is_deleted || t.id == TenantId::SERVICE {
             continue;
         }
-        let tid = t.id();
-        tenant_cache.insert(t.subdomain, tid);
+        tenant_cache.insert(t.subdomain, t.id);
         count += 1;
     }
 
