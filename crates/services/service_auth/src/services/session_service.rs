@@ -4,16 +4,18 @@ use lib_protocol::identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId};
 use lib_token::Attributes;
 use sqlx::PgPool;
 
-use lib_auth::errors::{MatchingError, SessionError};
+use lib_auth::errors::SessionError;
 
 use crate::config::service_config;
 use crate::consts::session as session_consts;
 use crate::db::models::session::{
     DbSession, DbSessionByUser, DbSessionRefreshCheck, DbSessionRefreshUpdate, DbSessionRevoke,
-    NewDbSession, SessionRefreshCheck, UpdateDbSessionRefreshUpdate, UpdateDbSessionRevoke,
+    NewDbSession, RefreshValidation, SessionRefreshCheck, UpdateDbSessionRefreshUpdate,
+    UpdateDbSessionRevoke,
 };
 use crate::error::{Error, Result};
 use crate::oauth2::SessionSecret;
+use crate::oauth2::expectations::SessionExpectations;
 use crate::services::ValidatedUser;
 
 pub struct SessionService {
@@ -30,18 +32,9 @@ impl SessionService {
         &self,
         user: &ValidatedUser,
         client_id: ClientId,
-        ip: Option<&'a str>,
-        user_agent: Option<&'a str>,
-    ) -> Result<(NewDbSession<'a>, SessionSecret)> {
-        self.insert_new(
-            Some(user.id),
-            client_id,
-            user.attributes,
-            user.perms,
-            ip,
-            user_agent,
-        )
-        .await
+    ) -> Result<(NewDbSession, SessionSecret)> {
+        self.insert_new(Some(user.id), client_id, user.attributes, user.perms)
+            .await
     }
 
     /// Сессия для client_credentials — без `user_id`.
@@ -50,11 +43,8 @@ impl SessionService {
         client_id: ClientId,
         attributes: Attributes,
         perms: PermMask,
-        ip: Option<&'a str>,
-        user_agent: Option<&'a str>,
-    ) -> Result<(NewDbSession<'a>, SessionSecret)> {
-        self.insert_new(None, client_id, attributes, perms, ip, user_agent)
-            .await
+    ) -> Result<(NewDbSession, SessionSecret)> {
+        self.insert_new(None, client_id, attributes, perms).await
     }
 
     pub async fn find_by_id(&self, tenant_id: TenantId, id: SessionId) -> Result<DbSession> {
@@ -76,6 +66,10 @@ impl SessionService {
     /// Полный refresh-flow: verify → extend (rolling + hard cap) → rotate+update.
     /// Возвращает новый `SessionSecret`.
     ///
+    /// Все проверки — в `SessionRefreshCheck::validate`. Здесь только
+    /// оркестрация: если `Compromised` — делаем revoke; если `Dead` — ошибка;
+    /// если `Valid` — extend + rotate.
+    ///
     /// Один UPDATE в конце, чтобы при падении предыдущих шагов сессия осталась
     /// в исходном состоянии — старый refresh остаётся валидным.
     pub async fn refresh(
@@ -83,29 +77,25 @@ impl SessionService {
         session: &SessionRefreshCheck,
         old_secret: &SessionSecret,
         new_perms: PermMask,
-        expected_client_id: ClientId,
+        expected: SessionExpectations,
     ) -> Result<SessionSecret> {
-        if session.client_id != expected_client_id {
-            return Err(Error::Auth(MatchingError::ClientIdNotMatching.into()));
-        }
-        if session.is_revoked {
-            return Err(Error::Auth(SessionError::Revoked.into()));
-        }
-        let now = Utc::now();
-        if session.expires_at <= now {
-            return Err(Error::Auth(SessionError::Expired.into()));
+        match session.validate(old_secret, expected) {
+            RefreshValidation::Valid => {}
+            RefreshValidation::Compromised => {
+                tracing::warn!(
+                    tenant_id = %session.tenant_id,
+                    session_id = %session.id,
+                    "refresh secret mismatch — session compromised, revoking",
+                );
+                self.revoke_by_pk(session.tenant_id, session.id).await?;
+                return Err(Error::Auth(SessionError::Compromised.into()));
+            }
+            RefreshValidation::Dead(e) => {
+                return Err(Error::Auth(e));
+            }
         }
 
-        // Compromise check: несовпадение = сигнал утечки, убиваем сессию.
-        if !old_secret.hash().ct_eq_bytes(&session.refresh_hash) {
-            tracing::warn!(
-                tenant_id = %session.tenant_id,
-                session_id = %session.id,
-                "refresh secret mismatch — session compromised, revoking"
-            );
-            self.revoke_by_pk(session.tenant_id, session.id).await?;
-            return Err(Error::Auth(SessionError::Compromised.into()));
-        }
+        let now = Utc::now();
 
         // Extend: rolling expiration + hard cap. Если продление не нужно —
         // `expires_at` остаётся прежним.
@@ -121,7 +111,7 @@ impl SessionService {
                 tracing::warn!(
                     tenant_id = %session.tenant_id,
                     session_id = %session.id,
-                    "session reached max lifetime, revoking"
+                    "session reached max lifetime, revoking",
                 );
                 self.revoke_by_pk(session.tenant_id, session.id).await?;
                 return Err(Error::Auth(SessionError::Expired.into()));
@@ -131,13 +121,13 @@ impl SessionService {
             session.expires_at
         };
 
-        // Rotate
+        // Rotate.
         let new_secret = SessionSecret::try_rand()?;
         let new_hash = new_secret.hash().as_bytes_array();
         let new_rotation = session.rotation_count + 1;
 
-        // Один UPDATE: hash, rotation, expires_at, last_activity.
-        // Не трогает ip/ua/perms/client_id — они не меняются при refresh.
+        // Один UPDATE: hash, rotation, expires_at, last_activity, perms.
+        // Не трогает ip/ua/client_id — они не меняются при refresh.
         DbSessionRefreshUpdate::update(
             &self.pool,
             UpdateDbSessionRefreshUpdate {
@@ -153,6 +143,25 @@ impl SessionService {
         .await?;
 
         Ok(new_secret)
+    }
+
+    /// Инвалидирует сессию по требованию OIDC `prompt=login`.
+    ///
+    /// Семантически — то же, что `revoke_by_pk`, но отдельное имя,
+    /// чтобы:
+    /// 1. Было видно в логах, **почему** сессия отозвана.
+    /// 2. Можно было добавить аудит/метрики, не трогая refresh-flow.
+    ///
+    /// Если сессии нет — no-op, не ошибка (юзер мог прийти без cookie).
+    pub async fn invalidate_for_reauth(&self, tenant_id: TenantId, id: SessionId) -> Result<()> {
+        tracing::info!(
+            tenant_id = %tenant_id,
+            session_id = %id,
+            reason = "prompt=login",
+            "invalidating session for forced re-authentication",
+        );
+
+        self.revoke_by_pk(tenant_id, id).await
     }
 
     /// Отозвать конкретную сессию.
@@ -206,9 +215,7 @@ impl SessionService {
         client_id: ClientId,
         attributes: Attributes,
         perms: PermMask,
-        ip: Option<&'a str>,
-        user_agent: Option<&'a str>,
-    ) -> Result<(NewDbSession<'a>, SessionSecret)> {
+    ) -> Result<(NewDbSession, SessionSecret)> {
         let session_id = SessionId::now_v7();
         let secret = SessionSecret::try_rand()?;
         let now = Utc::now();
@@ -224,8 +231,6 @@ impl SessionService {
             trust_level: attributes.trust_level,
             flags: attributes.flags,
             perms,
-            ip_address: ip,
-            user_agent,
             rotation_count: 0,
             is_revoked: false,
             expires_at,
@@ -240,6 +245,7 @@ impl SessionService {
 
 #[cfg(test)]
 mod tests {
+    use crate::{oauth2::expectations::SessionExpectations, test_utils::*};
     use lib_auth::errors::{MatchingError, SessionError};
     use lib_protocol::{
         PermMask,
@@ -247,7 +253,17 @@ mod tests {
     };
     use lib_sqlx::AsDb;
 
-    use crate::test_utils::*;
+    fn exp_for(
+        tenant: lib_protocol::identifiers::TenantId,
+        client: lib_protocol::identifiers::ClientId,
+        user: Option<lib_protocol::identifiers::UserId>,
+    ) -> SessionExpectations {
+        SessionExpectations {
+            tenant_id: tenant,
+            client_id: client,
+            user_id: user,
+        }
+    }
 
     // =============================================================
     // create
@@ -261,12 +277,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -286,7 +297,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, _secret) = svc
-            .create_for_client(client, attrs(tenant), PermMask::none(), None, None)
+            .create_for_client(client, attrs(tenant), PermMask::none())
             .await
             .unwrap();
 
@@ -307,12 +318,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -362,19 +368,19 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, old_secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
         let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
 
         let new_secret = svc
-            .refresh(&check, &old_secret, DEFAULT_SESSION_PERMS, client)
+            .refresh(
+                &check,
+                &old_secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap();
 
@@ -398,19 +404,19 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client_a,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client_a)
             .await
             .unwrap();
 
         let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
 
         let err = svc
-            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client_b)
+            .refresh(
+                &check,
+                &secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client_b, Some(user_id)),
+            )
             .await
             .unwrap_err();
 
@@ -423,6 +429,39 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn refresh_rejects_wrong_tenant(pool: sqlx::PgPool) {
+        let ta = make_tenant(&pool, "a").await;
+        let tb = make_tenant(&pool, "b").await;
+        let client = make_client(&pool, ta).await;
+        let user_id = make_user(&pool, ta).await;
+
+        let svc = make_session_service(pool.clone());
+        let (session, secret) = svc
+            .create(&validated(user_id, ta, DEFAULT_SESSION_PERMS), client)
+            .await
+            .unwrap();
+
+        let check = svc.find_for_refresh(ta, session.id).await.unwrap();
+
+        let err = svc
+            .refresh(
+                &check,
+                &secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tb, client, Some(user_id)),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            crate::Error::Auth(lib_auth::Error::Matching(
+                MatchingError::TenantIdNotMatching
+            ))
+        ));
+    }
+
+    #[sqlx::test]
     async fn refresh_updates_perms(pool: sqlx::PgPool) {
         let tenant = make_tenant(&pool, "t1").await;
         let client = make_client(&pool, tenant).await;
@@ -430,12 +469,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, old_secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -445,7 +479,12 @@ mod tests {
 
         let new_perms = PermMask::from_bits(0b0001);
         let _ = svc
-            .refresh(&check, &old_secret, new_perms, client)
+            .refresh(
+                &check,
+                &old_secret,
+                new_perms,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap();
 
@@ -461,24 +500,22 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                Some("10.0.0.1".into()),
-                Some("Agent/1.0".into()),
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
         let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let _ = svc
-            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
+            .refresh(
+                &check,
+                &secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap();
 
         let after = svc.find_by_id(tenant, session.id).await.unwrap();
-        assert_eq!(after.ip_address.as_deref(), Some("10.0.0.1"));
-        assert_eq!(after.user_agent.as_deref(), Some("Agent/1.0"));
         assert_eq!(after.client_id(), session.client_id);
         assert_eq!(after.tenant_id(), session.tenant_id);
         assert_eq!(after.user_id(), session.user_id);
@@ -496,26 +533,31 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, old_secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
         // first refresh
         let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let _ = svc
-            .refresh(&check, &old_secret, DEFAULT_SESSION_PERMS, client)
+            .refresh(
+                &check,
+                &old_secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap();
 
         // replay old
         let check2 = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let err = svc
-            .refresh(&check2, &old_secret, DEFAULT_SESSION_PERMS, client)
+            .refresh(
+                &check2,
+                &old_secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap_err();
 
@@ -536,12 +578,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -549,7 +586,12 @@ mod tests {
 
         let wrong = make_session_secret();
         let err = svc
-            .refresh(&check, &wrong, DEFAULT_SESSION_PERMS, client)
+            .refresh(
+                &check,
+                &wrong,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap_err();
 
@@ -567,12 +609,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -582,7 +619,12 @@ mod tests {
 
         let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let err = svc
-            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
+            .refresh(
+                &check,
+                &secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap_err();
 
@@ -600,16 +642,10 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
-        // форсим expires_at в прошлое
         sqlx::query(
             "UPDATE sessions SET expires_at = now() - interval '1 hour'
              WHERE tenant_id = $1 AND id = $2",
@@ -622,7 +658,12 @@ mod tests {
 
         let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
         let err = svc
-            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
+            .refresh(
+                &check,
+                &secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap_err();
 
@@ -640,12 +681,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, secret) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -678,7 +714,6 @@ mod tests {
 
         let check = svc.find_for_refresh(tenant, session.id).await.unwrap();
 
-        // Sanity check: created_at реально сдвинулся в прошлое.
         assert!(
             check.created_at < chrono::Utc::now() - chrono::Duration::days(700),
             "trigger disable failed: created_at = {}, expected < {}",
@@ -687,7 +722,12 @@ mod tests {
         );
 
         let err = svc
-            .refresh(&check, &secret, DEFAULT_SESSION_PERMS, client)
+            .refresh(
+                &check,
+                &secret,
+                DEFAULT_SESSION_PERMS,
+                exp_for(tenant, client, Some(user_id)),
+            )
             .await
             .unwrap_err();
 
@@ -712,12 +752,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (session, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -739,30 +774,15 @@ mod tests {
         let svc = make_session_service(pool.clone());
 
         let (s1, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
         let (s2, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
         let (s3, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -786,12 +806,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (s, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
@@ -808,31 +823,17 @@ mod tests {
         let svc = make_session_service(pool.clone());
 
         let (s1, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
         let (s2, _) = svc
-            .create(
-                &validated(user_id, tenant, DEFAULT_SESSION_PERMS),
-                client,
-                None,
-                None,
-            )
+            .create(&validated(user_id, tenant, DEFAULT_SESSION_PERMS), client)
             .await
             .unwrap();
 
-        // already revoked
         svc.revoke_by_pk(s1.tenant_id, s1.id).await.unwrap();
 
-        // s2 — current
         let revoked = svc.revoke_all_except(tenant, user_id, s2.id).await.unwrap();
-
-        // s1 уже был revoked — не считаем
         assert_eq!(revoked, 0);
     }
 
@@ -849,7 +850,7 @@ mod tests {
 
         let svc = make_session_service(pool.clone());
         let (s, _) = svc
-            .create(&validated(ua, ta, DEFAULT_SESSION_PERMS), ca, None, None)
+            .create(&validated(ua, ta, DEFAULT_SESSION_PERMS), ca)
             .await
             .unwrap();
 

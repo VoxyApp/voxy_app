@@ -6,6 +6,9 @@
 //! - `cookie_hash` связывает state с cookie `auth_secret`, которая
 //!   генерируется на первом `/authorize` и живёт 10 минут.
 //! - `rnd_nonce` делает каждый packed-блоб уникальным.
+//!
+//! Все проверки собраны в `validate` / `validate_with_user` /
+//! `validate_creation`. Ожидания описаны в `expectations.rs`.
 
 use lib_auth::{
     CodeChallenge, CodeChallengeMethod, Nonce, Prompt, RedirectUri, ResponseType, State,
@@ -13,13 +16,16 @@ use lib_auth::{
 use lib_crypto::{hash::Sha256Hash, random::TryRandom, sym::StateCrypto};
 use lib_protocol::{
     PermMask,
-    identifiers::{ClientId, UserId},
+    identifiers::{ClientId, TenantId, UserId},
 };
 use lib_token::Attributes;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::oauth2::StateSecret;
+use crate::oauth2::expectations::{
+    AuthorizeExpectations, AuthorizeRequestExpectations, AuthorizeUserExpectations,
+};
 
 // =============================================================
 // PackedAuthorizeState
@@ -51,8 +57,80 @@ pub struct PackedAuthorizeState {
 }
 
 impl PackedAuthorizeState {
+    /// Единственный метод валидации для случая «user ещё не известен».
+    ///
+    /// Проверяет:
+    /// 1. `exp` — state не просрочен.
+    /// 2. `cookie_hash == hash(secret)` — state привязан к браузеру.
+    /// 3. `attributes.tenant_id == expected.tenant_id` — tenant не подменён.
+    pub fn validate(&self, expected: AuthorizeExpectations<'_>) -> Result<()> {
+        if self.is_expired() {
+            return Err(Error::Auth(
+                lib_auth::errors::AuthorizeError::StateExpired.into(),
+            ));
+        }
+
+        if !self.verify_secret(expected.secret) {
+            return Err(Error::Auth(
+                lib_auth::errors::FormatError::InvalidAuthSecret.into(),
+            ));
+        }
+
+        if self.tenant_id() != expected.tenant_id {
+            tracing::warn!(
+                expected_tenant = %expected.tenant_id,
+                state_tenant = %self.tenant_id(),
+                "authorize state tenant mismatch",
+            );
+            return Err(Error::Auth(
+                lib_auth::errors::MatchingError::TenantIdNotMatching.into(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Валидация с привязкой к конкретному user.
+    ///
+    /// Дополнительно сверяет `self.user_id == Some(expected.user_id)`.
+    /// Это защита от подмены state между шагами flow: если state
+    /// сгенерирован для user A, а на /authorize/continue пришёл
+    /// запрос от user B — получим ошибку.
+    pub fn validate_with_user(&self, expected: AuthorizeUserExpectations<'_>) -> Result<()> {
+        self.validate(AuthorizeExpectations {
+            tenant_id: expected.tenant_id,
+            secret: expected.secret,
+        })?;
+
+        match self.user_id {
+            Some(state_user) if state_user == expected.user_id => Ok(()),
+            Some(state_user) => {
+                tracing::warn!(
+                    expected_user = %expected.user_id,
+                    state_user = %state_user,
+                    "authorize state user mismatch",
+                );
+                Err(Error::Auth(
+                    lib_auth::errors::MatchingError::UserIdNotMatching.into(),
+                ))
+            }
+            None => {
+                tracing::warn!("authorize state has no user_id, but validate_with_user was called");
+                Err(Error::Auth(
+                    lib_auth::errors::AuthorizeError::LoginRequired.into(),
+                ))
+            }
+        }
+    }
+}
+
+impl PackedAuthorizeState {
     /// Создать новое состояние на `/authorize`.
-    pub fn new(params: AuthorizeFirstParams, secret: &StateSecret) -> Result<Self> {
+    pub fn new(
+        params: AuthorizeFirstParams,
+        tenant_id: TenantId,
+        secret: &StateSecret,
+    ) -> Result<Self> {
         let exp = chrono::Utc::now().timestamp() + crate::consts::oauth2::AUTHORIZE_STATE_TTL_SEC;
 
         Ok(Self {
@@ -68,7 +146,7 @@ impl PackedAuthorizeState {
 
             user_id: None,
             granted_perms: PermMask::none(),
-            attributes: Attributes::default(),
+            attributes: Attributes::new(tenant_id),
             is_confirmed: false,
 
             exp,
@@ -115,32 +193,6 @@ impl PackedAuthorizeState {
         Ok(())
     }
 
-    /// Проверить state без пользователя: срок + cookie.
-    pub fn check(&self, secret: &StateSecret) -> Result<()> {
-        if self.is_expired() {
-            return Err(Error::Auth(
-                lib_auth::errors::AuthorizeError::StateExpired.into(),
-            ));
-        }
-        if !self.verify_secret(secret) {
-            return Err(Error::Auth(
-                lib_auth::errors::FormatError::InvalidAuthSecret.into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Проверить state + совпадение user_id.
-    pub fn check_with_user(&self, secret: &StateSecret, expected: UserId) -> Result<()> {
-        self.check(secret)?;
-        if self.user_id != Some(expected) {
-            return Err(Error::Auth(
-                lib_auth::errors::MatchingError::UserIdNotMatching.into(),
-            ));
-        }
-        Ok(())
-    }
-
     pub fn verify_secret(&self, secret: &StateSecret) -> bool {
         secret.hash().ct_eq(&self.cookie_hash)
     }
@@ -151,12 +203,12 @@ impl PackedAuthorizeState {
 
     /// Упаковать в строку. Шифруется через `StateCrypto`.
     pub fn pack(&self, crypto: &StateCrypto) -> Result<String> {
-        crypto.pack(self).map_err(|e| Error::Crypto(e))
+        crypto.pack(self).map_err(Error::Crypto)
     }
 
     /// Распаковать из строки.
     pub fn unpack(s: &str, crypto: &StateCrypto) -> Result<Self> {
-        crypto.unpack(s).map_err(|e| Error::Crypto(e))
+        crypto.unpack(s).map_err(Error::Crypto)
     }
 
     // --- Getters ---
@@ -165,7 +217,7 @@ impl PackedAuthorizeState {
         self.client_id
     }
 
-    pub fn tenant_id(&self) -> lib_protocol::identifiers::TenantId {
+    pub fn tenant_id(&self) -> TenantId {
         self.attributes.tenant_id
     }
 
@@ -256,7 +308,9 @@ mod tests {
         let secret = StateSecret::try_rand().unwrap();
         let client = ClientId::now_v7();
 
-        let state = PackedAuthorizeState::new(params(client, Prompt::Submit), &secret).unwrap();
+        let state =
+            PackedAuthorizeState::new(params(client, Prompt::Submit), TenantId::new(7), &secret)
+                .unwrap();
 
         let packed = state.pack(&crypto).unwrap();
         let unpacked = PackedAuthorizeState::unpack(&packed, &crypto).unwrap();
@@ -275,7 +329,9 @@ mod tests {
         let client = ClientId::now_v7();
         let user_id = UserId::now_v7();
 
-        let state = PackedAuthorizeState::new(params(client, Prompt::Submit), &secret1).unwrap();
+        let state =
+            PackedAuthorizeState::new(params(client, Prompt::Submit), TenantId::new(7), &secret1)
+                .unwrap();
 
         let original_hash = state.cookie_hash;
         let original_nonce = state.rnd_nonce.clone();
@@ -301,7 +357,7 @@ mod tests {
         let mut p = params(client, Prompt::Submit);
         p.perms = Some(PermMask::from_bits(0b1111));
 
-        let state = PackedAuthorizeState::new(p, &secret).unwrap();
+        let state = PackedAuthorizeState::new(p, TenantId::new(7), &secret).unwrap();
         let updated = state
             .with_user(user_id, PermMask::from_bits(0b0011), attrs(), &secret)
             .unwrap();
@@ -316,10 +372,11 @@ mod tests {
         let client = ClientId::now_v7();
         let user_id = UserId::now_v7();
 
-        let state = PackedAuthorizeState::new(params(client, Prompt::Submit), &secret1)
-            .unwrap()
-            .with_user(user_id, PermMask::from_bits(0b1111), attrs(), &secret1)
-            .unwrap();
+        let state =
+            PackedAuthorizeState::new(params(client, Prompt::Submit), TenantId::new(7), &secret1)
+                .unwrap()
+                .with_user(user_id, PermMask::from_bits(0b1111), attrs(), &secret1)
+                .unwrap();
 
         let updated = state
             .with_consent(PermMask::from_bits(0b0011), &secret2)
@@ -332,38 +389,143 @@ mod tests {
     }
 
     #[test]
-    fn check_rejects_expired() {
+    fn validate_rejects_expired() {
         let secret = StateSecret::try_rand().unwrap();
-        let mut state =
-            PackedAuthorizeState::new(params(ClientId::now_v7(), Prompt::Submit), &secret).unwrap();
+        let mut state = PackedAuthorizeState::new(
+            params(ClientId::now_v7(), Prompt::Submit),
+            TenantId::new(7),
+            &secret,
+        )
+        .unwrap();
         state.exp = chrono::Utc::now().timestamp() - 1;
 
-        assert!(state.check(&secret).is_err());
+        let err = state
+            .validate(AuthorizeExpectations {
+                tenant_id: TenantId::new(7),
+                secret: &secret,
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Auth(lib_auth::Error::Authorize(
+                lib_auth::errors::AuthorizeError::StateExpired
+            ))
+        ));
     }
 
     #[test]
-    fn check_rejects_wrong_secret() {
+    fn validate_rejects_wrong_secret() {
         let secret1 = StateSecret::try_rand().unwrap();
         let secret2 = StateSecret::try_rand().unwrap();
-        let state = PackedAuthorizeState::new(params(ClientId::now_v7(), Prompt::Submit), &secret1)
-            .unwrap();
+        let state = PackedAuthorizeState::new(
+            params(ClientId::now_v7(), Prompt::Submit),
+            TenantId::new(7),
+            &secret1,
+        )
+        .unwrap();
 
-        assert!(state.check(&secret1).is_ok());
-        assert!(state.check(&secret2).is_err());
+        assert!(
+            state
+                .validate(AuthorizeExpectations {
+                    tenant_id: TenantId::new(7),
+                    secret: &secret1,
+                })
+                .is_ok()
+        );
+        assert!(
+            state
+                .validate(AuthorizeExpectations {
+                    tenant_id: TenantId::new(7),
+                    secret: &secret2,
+                })
+                .is_err()
+        );
     }
 
     #[test]
-    fn check_with_user_rejects_mismatch() {
+    fn validate_rejects_wrong_tenant() {
+        let secret = StateSecret::try_rand().unwrap();
+        let state = PackedAuthorizeState::new(
+            params(ClientId::now_v7(), Prompt::Submit),
+            TenantId::new(7),
+            &secret,
+        )
+        .unwrap();
+
+        // state записан с tenant_id = 7 (из attrs()), проверим с tenant_id = 8
+        let err = state
+            .validate(AuthorizeExpectations {
+                tenant_id: TenantId::new(8),
+                secret: &secret,
+            })
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Auth(lib_auth::Error::Matching(
+                lib_auth::errors::MatchingError::TenantIdNotMatching
+            ))
+        ));
+    }
+
+    #[test]
+    fn validate_with_user_rejects_mismatch() {
         let secret = StateSecret::try_rand().unwrap();
         let user_a = UserId::now_v7();
         let user_b = UserId::now_v7();
 
-        let state = PackedAuthorizeState::new(params(ClientId::now_v7(), Prompt::Submit), &secret)
-            .unwrap()
-            .with_user(user_a, PermMask::none(), attrs(), &secret)
-            .unwrap();
+        let state = PackedAuthorizeState::new(
+            params(ClientId::now_v7(), Prompt::Submit),
+            TenantId::new(7),
+            &secret,
+        )
+        .unwrap()
+        .with_user(user_a, PermMask::none(), attrs(), &secret)
+        .unwrap();
 
-        assert!(state.check_with_user(&secret, user_a).is_ok());
-        assert!(state.check_with_user(&secret, user_b).is_err());
+        assert!(
+            state
+                .validate_with_user(AuthorizeUserExpectations {
+                    tenant_id: TenantId::new(7),
+                    secret: &secret,
+                    user_id: user_a,
+                })
+                .is_ok()
+        );
+
+        assert!(
+            state
+                .validate_with_user(AuthorizeUserExpectations {
+                    tenant_id: TenantId::new(7),
+                    secret: &secret,
+                    user_id: user_b,
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn validate_with_user_rejects_no_user() {
+        let secret = StateSecret::try_rand().unwrap();
+        let state = PackedAuthorizeState::new(
+            params(ClientId::now_v7(), Prompt::Submit),
+            TenantId::new(7),
+            &secret,
+        )
+        .unwrap();
+
+        let err = state
+            .validate_with_user(AuthorizeUserExpectations {
+                tenant_id: TenantId::new(7),
+                secret: &secret,
+                user_id: UserId::now_v7(),
+            })
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            Error::Auth(lib_auth::Error::Authorize(
+                lib_auth::errors::AuthorizeError::LoginRequired
+            ))
+        ));
     }
 }

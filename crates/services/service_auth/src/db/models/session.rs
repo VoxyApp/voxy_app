@@ -5,6 +5,8 @@ use lib_protocol::{
 };
 use lib_sqlx::macros::Repo;
 
+use crate::oauth2::{SessionSecret, expectations::SessionExpectations};
+
 // =============================================================
 // Домены
 // =============================================================
@@ -30,9 +32,64 @@ pub struct SessionRefreshCheck {
     pub client_id: ClientId,
     pub refresh_hash: [u8; 32],
     pub is_revoked: bool,
+    pub perms: PermMask,
     pub expires_at: chrono::DateTime<chrono::Utc>,
     pub rotation_count: i32,
     pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Результат валидации сессии для refresh.
+pub enum RefreshValidation {
+    /// Сессия валидна, можно ротировать.
+    Valid,
+    /// Сессия скомпрометирована — надо revoke.
+    Compromised,
+    /// Сессия мертва (revoked/expired/не тот tenant/client) — просто ошибка.
+    Dead(lib_auth::Error),
+}
+
+impl SessionRefreshCheck {
+    /// Валидирует сессию против ожиданий.
+    ///
+    /// Возвращает `Compromised` при несовпадении секрета — вызывающий
+    /// должен сделать revoke. Для остальных ошибок — `Dead(err)`.
+    pub fn validate(
+        &self,
+        old_secret: &SessionSecret,
+        expected: SessionExpectations,
+    ) -> RefreshValidation {
+        if self.tenant_id != expected.tenant_id {
+            return RefreshValidation::Dead(
+                lib_auth::errors::MatchingError::TenantIdNotMatching.into(),
+            );
+        }
+
+        if self.client_id != expected.client_id {
+            return RefreshValidation::Dead(
+                lib_auth::errors::MatchingError::ClientIdNotMatching.into(),
+            );
+        }
+
+        if self.user_id != expected.user_id {
+            return RefreshValidation::Dead(
+                lib_auth::errors::MatchingError::UserIdNotMatching.into(),
+            );
+        }
+
+        if self.is_revoked {
+            return RefreshValidation::Dead(lib_auth::errors::SessionError::Revoked.into());
+        }
+
+        if self.expires_at <= chrono::Utc::now() {
+            return RefreshValidation::Dead(lib_auth::errors::SessionError::Expired.into());
+        }
+
+        if !old_secret.hash().ct_eq_bytes(&self.refresh_hash) {
+            return RefreshValidation::Compromised;
+        }
+
+        RefreshValidation::Valid
+    }
 }
 
 // =============================================================
@@ -74,8 +131,6 @@ pub struct DbSession {
     #[db_type(PermMask)]
     pub perms: [u8; 16],
 
-    pub ip_address: Option<String>,
-    pub user_agent: Option<String>,
     pub rotation_count: i32,
     pub is_revoked: bool,
     pub expires_at: chrono::DateTime<chrono::Utc>,
@@ -115,6 +170,11 @@ pub struct DbSessionRefreshCheck {
     #[domain]
     #[sqlx_type("[u8; 32]")]
     pub refresh_hash: [u8; 32],
+
+    #[domain]
+    #[sqlx_type("[u8; 16]")]
+    #[db_type(PermMask)]
+    pub perms: [u8; 16],
 
     #[domain]
     pub is_revoked: bool,

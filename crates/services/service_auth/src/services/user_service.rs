@@ -36,13 +36,12 @@ impl UserService {
         &self,
         user_id: UserId,
         tenant_id: TenantId,
-        requested_perms: Option<PermMask>,
     ) -> Result<ValidatedUser> {
         let db = DbUserValidate::find_by_pk(&self.pool, tenant_id, user_id)
             .await?
             .ok_or_else(|| Error::Auth(NotFoundError::User.into()))?;
 
-        self.finalize(db, requested_perms).await
+        self.finalize(db).await
     }
 
     pub async fn add_role(
@@ -80,7 +79,6 @@ impl UserService {
         username: &str,
         password: &[u8],
         tenant_id: TenantId,
-        requested_perms: Option<PermMask>,
     ) -> Result<ValidatedUser> {
         let login = DbUserLogin::find_by_username_raw(&self.pool, tenant_id, username)
             .await?
@@ -115,7 +113,7 @@ impl UserService {
                 .await?;
         }
 
-        self.finalize(login.into(), requested_perms).await
+        self.finalize(login.into()).await
     }
 
     /// Hash new password + save. Uses `DbUserPassword` projection so the
@@ -172,11 +170,7 @@ impl UserService {
         Ok(mask)
     }
 
-    async fn finalize(
-        &self,
-        row: UserIdentity,
-        requested_perms: Option<PermMask>,
-    ) -> Result<ValidatedUser> {
+    async fn finalize(&self, row: UserIdentity) -> Result<ValidatedUser> {
         if row.is_deleted {
             return Err(Error::Auth(NotFoundError::User.into()));
         }
@@ -185,12 +179,6 @@ impl UserService {
         }
 
         let perms = self.aggregate_user_perms(row.tenant_id, row.id).await?;
-
-        if let Some(req) = requested_perms {
-            if !perms.has_all_mask(req) {
-                return Err(Error::Auth(AuthorizeError::InsufficientPermissions.into()));
-            }
-        }
 
         let attributes = Attributes {
             tenant_id: row.tenant_id,
@@ -212,7 +200,7 @@ impl UserService {
 #[cfg(test)]
 mod tests {
     use grapple_pwd::ContentToHash;
-    use lib_auth::errors::{AuthorizeError, LoginError};
+    use lib_auth::errors::LoginError;
     use lib_protocol::{
         PermMask,
         bytes::Bytes,
@@ -232,7 +220,7 @@ mod tests {
         link_role(&pool, tenant, user, PermMask::from_bits(0b0011)).await;
 
         let svc = make_user_service(pool);
-        let v = svc.validate_by_id(user, tenant, None).await.unwrap();
+        let v = svc.validate_by_id(user, tenant).await.unwrap();
 
         assert_eq!(v.id, user);
         assert_eq!(v.perms.to_bits(), 0b0011);
@@ -245,7 +233,7 @@ mod tests {
         let user = make_user(&pool, tenant).await;
 
         let svc = make_user_service(pool);
-        let v = svc.validate_by_id(user, tenant, None).await.unwrap();
+        let v = svc.validate_by_id(user, tenant).await.unwrap();
         assert_eq!(v.perms.to_bits(), 0);
     }
 
@@ -255,7 +243,7 @@ mod tests {
         let svc = make_user_service(pool);
 
         let err = svc
-            .validate_by_id(UserId::now_v7(), tenant, None)
+            .validate_by_id(UserId::now_v7(), tenant)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -270,7 +258,7 @@ mod tests {
         let user = make_user_full(&pool, tenant, "alice", None, None, true, true).await;
 
         let svc = make_user_service(pool);
-        let err = svc.validate_by_id(user, tenant, None).await.unwrap_err();
+        let err = svc.validate_by_id(user, tenant).await.unwrap_err();
         assert!(matches!(
             err,
             crate::Error::Auth(lib_auth::Error::NotFound(_))
@@ -283,59 +271,11 @@ mod tests {
         let user = make_user_full(&pool, tenant, "alice", None, None, false, false).await;
 
         let svc = make_user_service(pool);
-        let err = svc.validate_by_id(user, tenant, None).await.unwrap_err();
+        let err = svc.validate_by_id(user, tenant).await.unwrap_err();
         assert!(matches!(
             err,
             crate::Error::Auth(lib_auth::Error::Login(LoginError::UserDeactivated))
         ));
-    }
-
-    #[sqlx::test]
-    async fn validate_by_id_insufficient_perms(pool: sqlx::PgPool) {
-        let tenant = make_tenant(&pool, "t1").await;
-        let user = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user, PermMask::from_bits(0b0001)).await;
-
-        let svc = make_user_service(pool);
-        let err = svc
-            .validate_by_id(user, tenant, Some(PermMask::from_bits(0b0011)))
-            .await
-            .unwrap_err();
-
-        assert!(matches!(
-            err,
-            crate::Error::Auth(lib_auth::Error::Authorize(
-                AuthorizeError::InsufficientPermissions
-            ))
-        ));
-    }
-
-    #[sqlx::test]
-    async fn validate_by_id_exact_match(pool: sqlx::PgPool) {
-        let tenant = make_tenant(&pool, "t1").await;
-        let user = make_user(&pool, tenant).await;
-        link_role(&pool, tenant, user, PermMask::from_bits(0b0011)).await;
-
-        let svc = make_user_service(pool);
-        let v = svc
-            .validate_by_id(user, tenant, Some(PermMask::from_bits(0b0011)))
-            .await
-            .unwrap();
-        assert_eq!(v.perms.to_bits(), 0b0011);
-    }
-
-    #[sqlx::test]
-    async fn validate_by_id_zero_requested_ok(pool: sqlx::PgPool) {
-        let tenant = make_tenant(&pool, "t1").await;
-        let user = make_user(&pool, tenant).await;
-        // никаких ролей
-        let svc = make_user_service(pool);
-
-        let v = svc
-            .validate_by_id(user, tenant, Some(PermMask::none()))
-            .await
-            .unwrap();
-        assert_eq!(v.perms.to_bits(), 0);
     }
 
     #[sqlx::test]
@@ -346,7 +286,7 @@ mod tests {
         make_role(&pool, tenant, PermMask::from_bits(0b1111)).await;
 
         let svc = make_user_service(pool);
-        let v = svc.validate_by_id(user, tenant, None).await.unwrap();
+        let v = svc.validate_by_id(user, tenant).await.unwrap();
         assert_eq!(v.perms.to_bits(), 0);
     }
 
@@ -362,7 +302,7 @@ mod tests {
 
         let svc = make_user_service(pool);
         let v = svc
-            .validate_by_credentials("alice", b"password1", tenant, None)
+            .validate_by_credentials("alice", b"password1", tenant)
             .await
             .unwrap();
 
@@ -377,7 +317,7 @@ mod tests {
 
         let svc = make_user_service(pool);
         let err = svc
-            .validate_by_credentials("alice", b"wrong", tenant, None)
+            .validate_by_credentials("alice", b"wrong", tenant)
             .await
             .unwrap_err();
 
@@ -393,7 +333,7 @@ mod tests {
         let svc = make_user_service(pool);
 
         let err = svc
-            .validate_by_credentials("nobody", b"whatever", tenant, None)
+            .validate_by_credentials("nobody", b"whatever", tenant)
             .await
             .unwrap_err();
 
@@ -416,7 +356,7 @@ mod tests {
 
         let svc = make_user_service(pool);
         let err = svc
-            .validate_by_credentials("alice", b"password1", tenant, None)
+            .validate_by_credentials("alice", b"password1", tenant)
             .await
             .unwrap_err();
 
@@ -440,7 +380,7 @@ mod tests {
 
         let svc = make_user_service(pool);
         let err = svc
-            .validate_by_credentials("alice", b"password1", tenant, None)
+            .validate_by_credentials("alice", b"password1", tenant)
             .await
             .unwrap_err();
 
@@ -457,7 +397,7 @@ mod tests {
 
         let svc = make_user_service(pool);
         let err = svc
-            .validate_by_credentials("alice", b"whatever", tenant, None)
+            .validate_by_credentials("alice", b"whatever", tenant)
             .await
             .unwrap_err();
 
@@ -479,7 +419,7 @@ mod tests {
         link_role(&pool, tenant, user, PermMask::from_bits(0b0100)).await;
 
         let svc = make_user_service(pool);
-        let v = svc.validate_by_id(user, tenant, None).await.unwrap();
+        let v = svc.validate_by_id(user, tenant).await.unwrap();
         assert_eq!(v.perms.to_bits(), 0b0101);
     }
 
@@ -494,7 +434,7 @@ mod tests {
 
         // без ролей
         assert_eq!(
-            svc.validate_by_id(user, tenant, None)
+            svc.validate_by_id(user, tenant)
                 .await
                 .unwrap()
                 .perms
@@ -505,7 +445,7 @@ mod tests {
         // добавили
         svc.add_role(tenant, user, role_id, actor).await.unwrap();
         assert_eq!(
-            svc.validate_by_id(user, tenant, None)
+            svc.validate_by_id(user, tenant)
                 .await
                 .unwrap()
                 .perms
@@ -516,7 +456,7 @@ mod tests {
         // убрали
         svc.remove_role(tenant, user, role_id).await.unwrap();
         assert_eq!(
-            svc.validate_by_id(user, tenant, None)
+            svc.validate_by_id(user, tenant)
                 .await
                 .unwrap()
                 .perms
@@ -539,7 +479,7 @@ mod tests {
         let svc = make_user_service(pool);
 
         assert_eq!(
-            svc.validate_by_id(user_a, ta, None)
+            svc.validate_by_id(user_a, ta)
                 .await
                 .unwrap()
                 .perms
@@ -547,7 +487,7 @@ mod tests {
             0b0001
         );
         assert_eq!(
-            svc.validate_by_id(user_b, tb, None)
+            svc.validate_by_id(user_b, tb)
                 .await
                 .unwrap()
                 .perms
@@ -572,7 +512,7 @@ mod tests {
 
         // старый не работает
         let err = svc
-            .validate_by_credentials("alice", b"old_password", tenant, None)
+            .validate_by_credentials("alice", b"old_password", tenant)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -581,7 +521,7 @@ mod tests {
         ));
 
         // новый работает
-        svc.validate_by_credentials("alice", b"new_password", tenant, None)
+        svc.validate_by_credentials("alice", b"new_password", tenant)
             .await
             .unwrap();
     }

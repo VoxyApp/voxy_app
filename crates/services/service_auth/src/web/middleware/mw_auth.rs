@@ -1,11 +1,17 @@
 //! `mw_ctx_resolver` — resolve `Ctx` from the access token.
 //!
 //! Вариант с `State<Arc<AllowedClients>>` (изначальная версия).
+//!
+//! ВАЖНО: middleware предполагает, что `mw_tenant` уже выполнился
+//! и положил `TenantId` в extensions. Сверяем этот tenant с tenant
+//! из access-токена — defence in depth.
 
+use axum::Extension;
 use axum::extract::State;
 use axum::http::Request;
 use axum::http::request::Parts;
 use axum::{body::Body, extract::FromRequestParts, middleware::Next, response::Response};
+use lib_protocol::identifiers::TenantId;
 use std::sync::Arc;
 use tower_cookies::Cookies;
 use tracing::debug;
@@ -26,6 +32,7 @@ pub async fn mw_ctx_resolver(
     State(ks): State<Arc<KeyStore>>,
     State(allowed_clients): State<Arc<AllowedClients>>,
     State(tenants): State<TenantCache>,
+    Extension(tenant_id): Extension<TenantId>,
     cookies: Cookies,
     req: Request<Body>,
     next: Next,
@@ -39,7 +46,8 @@ pub async fn mw_ctx_resolver(
         let token = token_cookie.value().to_string();
         debug!("TOKEN EXTRACTED FROM COOKIES");
 
-        let ctx_ext_result = ctx_resolve_with_token(&ks, &allowed_clients, &tenants, &token).await;
+        let ctx_ext_result =
+            ctx_resolve_with_token(&ks, &allowed_clients, &tenants, &token, tenant_id).await;
 
         if ctx_ext_result.is_err() {
             cookie::remove_access_token(&cookies);
@@ -60,7 +68,7 @@ pub async fn mw_ctx_resolver(
                 debug!("TOKEN EXTRACTED FROM HEADERS");
 
                 let ctx_ext_result =
-                    ctx_resolve_with_token(&ks, &allowed_clients, &tenants, token).await;
+                    ctx_resolve_with_token(&ks, &allowed_clients, &tenants, token, tenant_id).await;
 
                 let mut req = Request::from_parts(parts, body);
                 req.extensions_mut().insert(ctx_ext_result);
@@ -83,6 +91,7 @@ async fn ctx_resolve_with_token(
     allowed_clients: &AllowedClients,
     tenants_cache: &TenantCache,
     token: &str,
+    header_tenant: TenantId,
 ) -> CtxExtResult {
     // 1. Парсим base64 → Token.
     let token = lib_token::Token::from_base64(token).map_err(|_| CtxError::InvalidToken)?;
@@ -98,19 +107,32 @@ async fn ctx_resolve_with_token(
         _ => return Err(CtxError::InvalidToken),
     };
 
-    // 4. Tenant должен быть в кэше (service — всегда разрешён).
-    let tenant_id = access.attributes.tenant_id;
-    if !tenant_id.is_service() && !tenants_cache.contains_id(&tenant_id) {
-        debug!("tenant not found: {:?}", tenant_id);
+    let token_tenant = access.attributes.tenant_id;
+
+    // 4. X-Tenant-Id должен совпадать с tenant из access-токена.
+    //    Defence in depth: даже если хендлер забудет validate_tenant,
+    //    middleware отсечёт подмену.
+    if header_tenant != token_tenant {
+        debug!(
+            header_tenant = %header_tenant,
+            token_tenant = %token_tenant,
+            "X-Tenant-Id mismatch with access token tenant",
+        );
         return Err(CtxError::TenantNotFound);
     }
 
-    // 5. Client должен быть в allow-list.
-    if !allowed_clients.is_allowed(tenant_id, access.client_id) {
+    // 5. Tenant должен быть в кэше (service — всегда разрешён).
+    if !token_tenant.is_service() && !tenants_cache.contains_id(&token_tenant) {
+        debug!("tenant not found: {:?}", token_tenant);
+        return Err(CtxError::TenantNotFound);
+    }
+
+    // 6. Client должен быть в allow-list.
+    if !allowed_clients.is_allowed(token_tenant, access.client_id) {
         return Err(CtxError::ClientNotAllowed);
     }
 
-    // 6. Собираем Ctx.
+    // 7. Собираем Ctx.
     Ok(CtxW(Ctx::from_access_payload(&access)))
 }
 
@@ -180,12 +202,12 @@ mod tests {
         let ks = make_keystore().await;
         let client_id = ClientId::now_v7();
         let tenant_id = TenantId::SERVICE;
-        let token = access_token(&ks, client_id, TenantId::SERVICE).await;
+        let token = access_token(&ks, client_id, tenant_id).await;
 
         let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = TenantCache::new();
 
-        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token, tenant_id)
             .await
             .unwrap();
         assert_eq!(ctx.0.client_id(), client_id);
@@ -197,7 +219,7 @@ mod tests {
         let allowed = allowed_with([]);
         let tenants = TenantCache::new();
 
-        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, "not-a-token")
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, "not-a-token", TenantId::SERVICE)
             .await
             .unwrap_err();
         assert!(matches!(err, CtxError::InvalidToken));
@@ -207,12 +229,13 @@ mod tests {
     async fn token_for_unknown_client_rejected() {
         let ks = make_keystore().await;
         let client_id = ClientId::now_v7();
-        let token = access_token(&ks, client_id, TenantId::SERVICE).await;
+        let tenant_id = TenantId::SERVICE;
+        let token = access_token(&ks, client_id, tenant_id).await;
 
         let allowed = allowed_with([]);
         let tenants = TenantCache::new();
 
-        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token, tenant_id)
             .await
             .unwrap_err();
         assert!(matches!(err, CtxError::ClientNotAllowed));
@@ -226,9 +249,9 @@ mod tests {
         let token = access_token(&ks, client_id, tenant_id).await;
 
         let allowed = allowed_with([(tenant_id, client_id)]);
-        let tenants = TenantCache::new();
+        let tenants = TenantCache::new(); // пустой — tenant не в кэше
 
-        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token, tenant_id)
             .await
             .unwrap_err();
         assert!(matches!(err, CtxError::TenantNotFound));
@@ -244,7 +267,7 @@ mod tests {
         let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = tenants_with([tenant_id]);
 
-        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token, tenant_id)
             .await
             .unwrap();
         assert_eq!(ctx.0.tenant_id(), tenant_id);
@@ -255,7 +278,7 @@ mod tests {
         let ks = make_keystore().await;
         let client_id = ClientId::now_v7();
         let tenant_id = TenantId::new(42);
-        let token = access_token(&ks, client_id, TenantId::SERVICE).await;
+        let token = access_token(&ks, client_id, tenant_id).await;
 
         let mut chars: Vec<char> = token.chars().collect();
         let last = chars.len() - 1;
@@ -265,7 +288,7 @@ mod tests {
         let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = TenantCache::new();
 
-        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &tampered)
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &tampered, tenant_id)
             .await
             .unwrap_err();
         assert!(matches!(err, CtxError::InvalidToken));
@@ -284,7 +307,7 @@ mod tests {
             None,
             session_id,
             client_id,
-            TenantId::SERVICE,
+            tenant_id,
             secret.as_bytes(),
         );
         let token = ks
@@ -295,7 +318,7 @@ mod tests {
         let allowed = allowed_with([(tenant_id, client_id)]);
         let tenants = TenantCache::new();
 
-        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token, tenant_id)
             .await
             .unwrap_err();
         assert!(matches!(err, CtxError::InvalidToken));
@@ -309,11 +332,49 @@ mod tests {
         let token = access_token(&ks, client_id, TenantId::SERVICE).await;
 
         let allowed = allowed_with([(TenantId::SERVICE, client_id)]);
-        let tenants = TenantCache::new(); // пустой
+        let tenants = TenantCache::new();
 
-        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token)
+        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token, TenantId::SERVICE)
             .await
             .unwrap();
         assert_eq!(ctx.0.tenant_id(), TenantId::SERVICE);
+    }
+
+    // =============================================================
+    // X-Tenant-Id vs access-token tenant
+    // =============================================================
+
+    #[tokio::test]
+    async fn tenant_mismatch_between_header_and_token_rejected() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        let token_tenant = TenantId::new(42);
+        let header_tenant = TenantId::new(43);
+
+        let token = access_token(&ks, client_id, token_tenant).await;
+
+        let allowed = allowed_with([(token_tenant, client_id)]);
+        let tenants = tenants_with([token_tenant]);
+
+        let err = ctx_resolve_with_token(&ks, &allowed, &tenants, &token, header_tenant)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CtxError::TenantNotFound));
+    }
+
+    #[tokio::test]
+    async fn tenant_match_when_header_present() {
+        let ks = make_keystore().await;
+        let client_id = ClientId::now_v7();
+        let tenant_id = TenantId::new(42);
+        let token = access_token(&ks, client_id, tenant_id).await;
+
+        let allowed = allowed_with([(tenant_id, client_id)]);
+        let tenants = tenants_with([tenant_id]);
+
+        let ctx = ctx_resolve_with_token(&ks, &allowed, &tenants, &token, tenant_id)
+            .await
+            .unwrap();
+        assert_eq!(ctx.0.tenant_id(), tenant_id);
     }
 }

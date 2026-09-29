@@ -1,6 +1,7 @@
 use lib_protocol::{
     PermMask,
-    identifiers::{ClientId, IdUuid, KeyId, SessionId, TokenId, UserId},
+    crypto::random::Random,
+    identifiers::{ClientId, IdUuid, KeyId, SessionId, TenantId, TokenId, UserId},
 };
 use lib_token::{
     Attributes, Token,
@@ -54,6 +55,7 @@ async fn main() -> Result<()> {
     let client_id = ClientId::now_v7();
     let user_id = UserId::now_v7();
     let session_id = SessionId::now_v7();
+    let tenant_id = TenantId::rand();
     let ttl = 3600; // 1 час
 
     // Права доступа (битовая маска)
@@ -62,7 +64,7 @@ async fn main() -> Result<()> {
         (1 << 1), // WRITE
     );
 
-    let attributes = Attributes::new();
+    let attributes = Attributes::new(tenant_id);
 
     let payload = AccessPayload::new(
         now + ttl,

@@ -32,6 +32,10 @@ pub mod bytes {
     pub use bytes::*;
 }
 
+pub mod crypto {
+    pub use lib_crypto::*;
+}
+
 mod utils;
 
 // Реэкспорт основного

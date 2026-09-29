@@ -1,3 +1,4 @@
+use lib_crypto::random::{self, Random};
 use lib_sqlx::{AsDb, core::FromDb};
 use paste::paste;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -315,6 +316,15 @@ impl TokenId {
 // )]
 pub struct TenantId {
     value: u32,
+}
+
+impl Random for TenantId {
+    #[inline(always)]
+    fn rand() -> Self {
+        Self {
+            value: random::random(),
+        }
+    }
 }
 
 impl AsDb<i64> for TenantId {

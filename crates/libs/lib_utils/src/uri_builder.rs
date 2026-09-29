@@ -278,6 +278,7 @@ impl<'a> UriBuilder<'a> {
         code_challenge,
         code_challenge_method,
         error,
+        error_description,
         nonce,
     );
 }

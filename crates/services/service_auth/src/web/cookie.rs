@@ -119,7 +119,7 @@ pub fn extract_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
 // auth_secret (CSRF)
 // =========================================================================
 
-/// Установить `auth_secret` cookie. HttpOnly, Strict, живёт `oauth2::AUTH_SECRET_TTL_SEC`.
+/// Установить `auth_secret` cookie. HttpOnly, SameSite=Lax, живёт `oauth2::AUTH_SECRET_TTL_SEC`.
 pub fn set_auth_secret(cookies: &Cookies, secret: &StateSecret) {
     let cookie = Cookie::build((AUTH_SECRET_COOKIE, secret.to_base64()))
         .http_only(true)

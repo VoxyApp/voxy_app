@@ -23,7 +23,7 @@ workspace = true
 
 [dependencies]
 # -- My libs
-lib_protocol = { workspace = true }
+lib_protocol = { workspace = true, features = ["identifiers", "types", "codec"] }
 lib_utils = { workspace = true }
 grapple_utils = { workspace = true, optional = true }
 

@@ -28,7 +28,7 @@ workspace = true
 [dependencies]
 # -- Tracing
 tracing = { workspace = true }
-
+lib_crypto = { workspace = true }
 lib_sqlx = { workspace = true, features = ["core"] }
 
 # -- Serialization

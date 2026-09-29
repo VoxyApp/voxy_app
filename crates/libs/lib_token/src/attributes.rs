@@ -15,8 +15,11 @@ pub struct Attributes {
 impl Attributes {
     pub const SIZE: usize = mem::size_of::<Self>();
 
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(tenant_id: TenantId) -> Self {
+        Self {
+            tenant_id,
+            ..Self::default()
+        }
     }
 
     pub fn is_superuser(&self) -> bool {

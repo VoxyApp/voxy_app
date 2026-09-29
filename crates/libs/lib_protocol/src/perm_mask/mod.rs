@@ -126,6 +126,10 @@ impl PermMask {
     pub fn activity_view(&mut self) -> ActivityView<'_> {
         ActivityView::new(self)
     }
+
+    pub const fn is_empty(&self) -> bool {
+        self.count_bits() == 0
+    }
 }
 
 impl PermMask {

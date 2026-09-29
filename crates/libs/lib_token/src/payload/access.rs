@@ -1,8 +1,8 @@
 use super::{Error, Result};
-use crate::{header::PayloadType, payload::PayloadTrait, Attributes};
+use crate::{Attributes, header::PayloadType, payload::PayloadTrait};
 use lib_protocol::{
-    identifiers::{ClientId, IdUuid, SessionId, TenantId, TokenId, UserId},
     Flags, PermMask, Region, TrustLevel,
+    identifiers::{ClientId, IdUuid, SessionId, TenantId, TokenId, UserId},
 };
 use serde::{Deserialize, Serialize};
 use std::mem;
@@ -189,6 +189,7 @@ impl PayloadTrait for AccessPayload {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lib_protocol::crypto::random::Random;
     use lib_protocol::identifiers::{ClientId, SessionId, TenantId, UserId};
     use lib_protocol::{Flags, PermMask, Region, TrustLevel};
 
@@ -225,8 +226,7 @@ mod tests {
 
     #[test]
     fn test_access_payload_attributes() {
-        let mut attributes = Attributes::new();
-        attributes.tenant_id = TenantId::new(100);
+        let mut attributes = Attributes::new(TenantId::new(100));
         attributes.trust_level = TrustLevel::TenantAdmin;
         attributes.flags.set(Flags::MFA_VERIFIED);
 
@@ -248,9 +248,8 @@ mod tests {
 
     #[test]
     fn test_superuser() {
-        let mut attributes = Attributes::new();
+        let mut attributes = Attributes::new(TenantId::new(0));
         attributes.trust_level = TrustLevel::SuperUser;
-        attributes.tenant_id = TenantId::new(0);
 
         let payload = AccessPayload::now(
             3600,
@@ -277,7 +276,7 @@ mod tests {
             SessionId::now_v7(),
             ClientId::now_v7(),
             read | write,
-            Attributes::new(),
+            Attributes::new(TenantId::rand()),
         );
 
         assert!(payload.has_permission(read));
@@ -293,7 +292,7 @@ mod tests {
             SessionId::now_v7(),
             ClientId::now_v7(),
             PermMask::none(),
-            Attributes::new(),
+            Attributes::new(TenantId::rand()),
         );
 
         payload.exp = 0;

@@ -16,70 +16,85 @@ pub async fn token(
     Extension(tenant_id): Extension<TenantId>,
     headers: axum::http::HeaderMap,
     Form(req): Form<TokenRequest>,
-) -> Result<Json<TokenResponse>> {
+) -> std::result::Result<Json<TokenResponse>, OAuth2Error> {
     debug!(grant_type = ?req.grant_type, "token");
-
-    // IP и UA — опционально, для session logging
-    let ip = extract_client_ip(&headers);
-    let user_agent = headers
-        .get(axum::http::header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
 
     let secret_bytes: Option<&[u8]> = req.client_secret.as_ref().map(|s| s.as_ref());
 
     let resp = match req.grant_type {
         GrantType::AuthorizationCode => {
-            let code = req.code.ok_or_else(|| {
-                Error::OAuth2(OAuth2Error::InvalidRequest {
-                    field: Some("code"),
-                })
+            let code = req.code.ok_or(OAuth2Error::InvalidRequest {
+                field: Some("code"),
             })?;
-            let verifier = req.code_verifier.ok_or_else(|| {
-                Error::OAuth2(OAuth2Error::InvalidRequest {
-                    field: Some("code_verifier"),
-                })
+            let verifier = req.code_verifier.ok_or(OAuth2Error::InvalidRequest {
+                field: Some("code_verifier"),
             })?;
 
             oauth2_service
-                .handle_authorization_code(
-                    &code,
-                    req.client_id,
-                    secret_bytes,
-                    verifier,
-                    tenant_id,
-                    ip,
-                    user_agent,
-                )
-                .await?
+                .handle_authorization_code(&code, req.client_id, secret_bytes, verifier, tenant_id)
+                .await
+                .map_err(token_err_to_oauth2)?
         }
 
         GrantType::RefreshToken => {
-            let rt = req.refresh_token.ok_or_else(|| {
-                Error::OAuth2(OAuth2Error::InvalidRequest {
-                    field: Some("refresh_token"),
-                })
+            let rt = req.refresh_token.ok_or(OAuth2Error::InvalidRequest {
+                field: Some("refresh_token"),
             })?;
 
             oauth2_service
-                .handle_refresh_token(&rt, req.client_id, secret_bytes, tenant_id, ip, user_agent)
-                .await?
+                .handle_refresh_token(&rt, req.client_id, secret_bytes, tenant_id)
+                .await
+                .map_err(token_err_to_oauth2)?
         }
 
         GrantType::ClientCredentials => {
-            let secret = req.client_secret.ok_or_else(|| {
-                Error::OAuth2(OAuth2Error::InvalidRequest {
-                    field: Some("client_secret"),
-                })
+            let secret = req.client_secret.ok_or(OAuth2Error::InvalidRequest {
+                field: Some("client_secret"),
             })?;
 
             oauth2_service
-                .handle_client_credentials(req.client_id, &secret, tenant_id, ip, user_agent)
-                .await?
+                .handle_client_credentials(req.client_id, &secret, tenant_id)
+                .await
+                .map_err(token_err_to_oauth2)?
         }
     };
 
     Ok(Json(resp))
+}
+
+/// Конвертирует внутреннюю ошибку в OAuth2-формат (RFC 6749 §5.2).
+///
+/// Используется только эндпоинтом `/token`. Все остальные эндпоинты
+/// отдают `ClientError` через `mw_response_map`.
+fn token_err_to_oauth2(e: Error) -> OAuth2Error {
+    use lib_auth::Error as AuthError;
+
+    match e {
+        // Токен-специфичные ошибки — самый частый случай
+        Error::Auth(AuthError::Token(t)) => t.into(),
+
+        // Логин/деактивация/удаление юзера — invalid_grant
+        Error::Auth(AuthError::Login(_)) => OAuth2Error::InvalidGrant,
+
+        // Несовпадение tenant/client/user — invalid_request
+        Error::Auth(AuthError::Matching(_)) => OAuth2Error::InvalidRequest { field: None },
+
+        // Format — invalid_request
+        Error::Auth(AuthError::Format(_)) => OAuth2Error::InvalidRequest { field: None },
+
+        // Session errors — invalid_grant (revoked/expired/compromised)
+        Error::Auth(AuthError::Session(_)) => OAuth2Error::InvalidGrant,
+
+        // NotFound — client_not_found, значит invalid_client
+        Error::Auth(AuthError::NotFound(_)) => OAuth2Error::InvalidClient,
+
+        // Явные OAuth2-ошибки
+        Error::OAuth2(e) => e,
+
+        // Внутренние — не палим, отдаём invalid_request
+        // (в логах mw_response_map уже записал полный Debug)
+        _ => OAuth2Error::InvalidRequest { field: None },
+    }
 }
 
 // todo: вынести в middleware

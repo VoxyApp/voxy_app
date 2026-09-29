@@ -35,10 +35,10 @@ use lib_protocol::identifiers::TenantId;
 use tower_cookies::Cookies;
 use tracing::debug;
 
-use crate::services::OAuth2Service;
-use crate::state::AppState;
 use crate::Result;
 use crate::services::AuthorizeOutcome;
+use crate::services::OAuth2Service;
+use crate::state::AppState;
 use crate::{
     oauth2::{AuthorizeContinueParams, AuthorizeFirstParams},
     services::ContinueOutcome,
@@ -69,6 +69,7 @@ pub async fn first_authorize(
         AuthorizeOutcome::RedirectToContinue { packed } => Ok(Redirect::to(&format!(
             "/authorize/continue?packed={packed}"
         ))),
+        AuthorizeOutcome::RedirectToClientError(err) => Ok(Redirect::to(&err.to_url()?)),
     }
 }
 
@@ -78,6 +79,7 @@ pub async fn first_authorize(
 
 pub async fn continue_authorize(
     State(state): State<AppState>,
+    Extension(tenant_id): Extension<TenantId>,
     cookies: Cookies,
     Query(params): Query<AuthorizeContinueParams>,
 ) -> Result<impl IntoResponse> {
@@ -85,7 +87,7 @@ pub async fn continue_authorize(
 
     let outcome = state
         .oauth2
-        .handle_continue(&params.packed, &cookies)
+        .handle_continue(&params.packed, tenant_id, &cookies)
         .await?;
 
     match outcome {
@@ -100,12 +102,12 @@ pub async fn continue_authorize(
             code,
             state: client_state,
         } => {
-            // Склейка URL без лишней аллокации
             let url = UriBuilder::new(redirect_uri.as_str()?)
                 .with_code_str(&code)
                 .with_state_str(&client_state)
                 .build(true);
             Ok(Redirect::to(&url))
         }
+        ContinueOutcome::RedirectToClientError(err) => Ok(Redirect::to(&err.to_url()?)),
     }
 }

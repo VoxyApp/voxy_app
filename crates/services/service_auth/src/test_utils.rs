@@ -472,7 +472,7 @@ pub fn make_packed_authorize_state(
         code_challenge_method: CodeChallengeMethod::S256,
     };
 
-    let mut state = PackedAuthorizeState::new(params, &secret).unwrap();
+    let mut state = PackedAuthorizeState::new(params, tenant, &secret).unwrap();
     state = state
         .with_user(user_id, PermMask::from_bits(0b0001), attrs(tenant), &secret)
         .unwrap();

@@ -32,6 +32,23 @@ impl Ctx {
         }
     }
 
+    /// Проверить, что тенант контекста совпадает с ожидаемым.
+    ///
+    /// Используется в хендлерах, где есть `Extension<TenantId>` из
+    /// заголовка `X-Tenant-Id` — чтобы отсечь подмену между запросами.
+    #[inline]
+    pub fn validate_tenant(&self, expected: TenantId) -> Result<(), CtxError> {
+        if self.tenant_id() != expected {
+            tracing::warn!(
+                expected = %expected,
+                actual = %self.tenant_id(),
+                "ctx tenant mismatch",
+            );
+            return Err(CtxError::TenantNotFound);
+        }
+        Ok(())
+    }
+
     // ---- Getters ----------------------------------------------------------
 
     #[inline]

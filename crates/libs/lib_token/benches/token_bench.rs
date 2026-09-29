@@ -1,14 +1,15 @@
 // benches/token_bench.rs
 use bytes::Bytes;
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use ed25519_dalek::{Signer, SigningKey};
-use lib_protocol::identifiers::{ClientId, IdUuid, KeyId, SessionId, TokenId, UserId};
 use lib_protocol::PermMask;
+use lib_protocol::crypto::random::Random;
+use lib_protocol::identifiers::{ClientId, IdUuid, KeyId, SessionId, TenantId, TokenId, UserId};
 use lib_token::{
+    Attributes, Token,
     header::{Algorithm, Header, PayloadType, Version},
     payload::AccessPayload,
     signature::Signature,
-    Attributes, Token,
 };
 use rand::Rng;
 use std::hint::black_box;
@@ -56,7 +57,7 @@ fn setup() -> BenchContext {
         ClientId::now_v7(),
         PermMask::from_bits((1 << 0) | (1 << 1)),
         TokenId::now_v7(),
-        Attributes::new(),
+        Attributes::new(TenantId::rand()),
     );
 
     let payload_bytes = rmp_serde::to_vec(&payload).unwrap();
