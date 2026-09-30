@@ -411,11 +411,73 @@ pub async fn make_redis() -> Arc<RedisClient> {
 use lib_auth::{CodeChallengeMethod, CodeVerifier, Prompt, RedirectUri, ResponseType, State};
 use tower_cookies::Cookies;
 
-use crate::oauth2::{AuthorizeFirstParams, PackedAuthorizeState, StateSecret};
+use crate::oauth2::{AuthLevel, AuthStep, AuthorizeFirstParams, PackedAuthorizeState, StateSecret};
 
 /// Пустой `Cookies` для тестов.
 pub fn empty_cookies() -> Cookies {
     Cookies::default()
+}
+
+/// Собрать `PackedAuthorizeState` + tmp в cookie.
+///
+/// Возвращает `(packed, verifier)`. tmp в cookie — как в реальном flow,
+/// `handle_continue` берёт его оттуда.
+pub fn make_packed_authorize_state(
+    svc: &OAuth2Service,
+    cookies: &Cookies,
+    tenant: TenantId,
+    client: ClientId,
+    user_id: UserId,
+    prompt: Prompt,
+    is_confirmed: bool,
+) -> (String, CodeVerifier) {
+    let secret = StateSecret::try_rand().unwrap();
+    crate::web::cookie::set_auth_secret(cookies, &secret);
+
+    let (verifier, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+
+    let params = AuthorizeFirstParams {
+        client_id: client,
+        response_type: ResponseType::Code,
+        redirect_uri: RedirectUri::from_str("https://example.com/cb"),
+        state: State::try_rand().unwrap(),
+        prompt: Some(prompt),
+        perms: None,
+        nonce: None,
+        code_challenge: challenge,
+        code_challenge_method: CodeChallengeMethod::S256,
+    };
+
+    let mut state = PackedAuthorizeState::new(params, tenant, &secret).unwrap();
+
+    // сразу переводим в Ready или AwaitingConsent
+    let step = if is_confirmed {
+        AuthStep::Ready {
+            auth_level: AuthLevel::Password,
+        }
+    } else {
+        AuthStep::AwaitingConsent {
+            auth_level: AuthLevel::Password,
+        }
+    };
+    state.step = step;
+    state.is_confirmed = is_confirmed;
+
+    // tmp в cookie — как в реальном flow
+    let tmp = svc
+        .tokens
+        .generate_tmp(Some(user_id), client, tenant)
+        .unwrap();
+    crate::web::cookie::set_tmp_token(cookies, tmp);
+
+    (state.pack(svc.crypto()).unwrap(), verifier)
+}
+
+/// Собрать `Ctx` из tmp в cookie — для тестов `handle_continue`.
+pub fn ctx_from_tmp(svc: &OAuth2Service, cookies: &Cookies) -> Option<crate::ctx::Ctx> {
+    let c = crate::web::cookie::get_tmp_token(cookies)?;
+    let p = svc.tokens.verify_tmp(c.value()).ok()?;
+    Some(crate::ctx::Ctx::from_tmp_payload(&p))
 }
 
 /// Валидные `AuthorizeFirstParams` для указанного client.
@@ -442,56 +504,13 @@ pub fn authorize_params(
     }
 }
 
-/// Собрать `PackedAuthorizeState` и записать `auth_secret` в `cookies`.
-///
-/// Возвращает `packed` строку, которую можно передать в `handle_continue`.
-pub fn make_packed_authorize_state(
-    svc: &OAuth2Service,
-    cookies: &Cookies,
-    tenant: TenantId,
-    client: ClientId,
-    user_id: UserId,
-    prompt: Prompt,
-    is_confirmed: bool,
-) -> (String, CodeVerifier) {
-    let secret = StateSecret::try_rand().unwrap();
-    crate::web::cookie::set_auth_secret(cookies, &secret);
-
-    // Генерим пару verifier/challenge явно
-    let (verifier, challenge) = CodeChallengeMethod::S256.generate().unwrap();
-
-    let params = AuthorizeFirstParams {
-        client_id: client,
-        response_type: ResponseType::Code,
-        redirect_uri: RedirectUri::from_str("https://example.com/cb"),
-        state: State::try_rand().unwrap(),
-        prompt: Some(prompt),
-        perms: None,
-        nonce: None,
-        code_challenge: challenge,
-        code_challenge_method: CodeChallengeMethod::S256,
-    };
-
-    let mut state = PackedAuthorizeState::new(params, tenant, &secret).unwrap();
-    state = state
-        .with_user(user_id, PermMask::from_bits(0b0001), attrs(tenant), &secret)
-        .unwrap();
-
-    if is_confirmed {
-        state = state
-            .with_consent(PermMask::from_bits(0b0001), &secret)
-            .unwrap();
-    }
-
-    (state.pack(svc.crypto()).unwrap(), verifier)
-}
-
 /// Собрать `Ctx` для тестов (используется в `handle_authorize_first`).
 pub fn ctx_for(user_id: UserId, client_id: ClientId, tenant: TenantId) -> crate::ctx::Ctx {
     crate::ctx::Ctx {
+        kind: crate::ctx::CtxKind::Access,
         user_id: Some(user_id),
         client_id,
-        session_id: SessionId::now_v7(),
+        session_id: Some(SessionId::now_v7()),
         attributes: attrs(tenant),
         perms: PermMask::from_bits(0b0001),
     }

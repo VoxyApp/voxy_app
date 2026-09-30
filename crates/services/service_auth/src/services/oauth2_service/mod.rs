@@ -13,19 +13,20 @@
 #[cfg(test)]
 mod tests;
 
+use axum::response::Response;
 use grapple_db::redis::Client as RedisClient;
 use lib_auth::{
-    ClientSecret, CodeVerifier, TokenType,
-    errors::{MatchingError, TokenError},
+    ClientSecret, CodeVerifier, Prompt, TokenType,
+    errors::{AuthorizeError, MatchingError, TokenError},
     token::TokenResponse,
 };
 use lib_crypto::sym::StateCrypto;
 use lib_protocol::{
     Flags, PermMask, Region, TrustLevel,
-    identifiers::{ClientId, TenantId},
+    identifiers::{ClientId, TenantId, UserId},
 };
 use lib_token::Attributes;
-use std::sync::Arc;
+use std::{hint, sync::Arc};
 use tower_cookies::Cookies;
 
 use crate::{
@@ -33,16 +34,13 @@ use crate::{
     ctx::Ctx,
     error::{Error, Result},
     oauth2::{
-        AuthorizeFirstParams, PackedAuthorizeState, PackedTokenState, SessionSecret, StateSecret,
-        TokenSecret,
-        expectations::{
-            AuthorizeExpectations, AuthorizeRequestExpectations, AuthorizeUserExpectations,
-            SessionExpectations, TokenExpectations,
-        },
+        AuthLevel, AuthStep, AuthorizeFirstParams, PackedAuthorizeState, PackedTokenState,
+        SecondFactor, SessionSecret, StateSecret, TokenSecret,
+        expectations::{AuthorizeExpectations, SessionExpectations, TokenExpectations},
         store_token_secret, take_token_secret,
     },
     services::{ClientService, SessionService, TokenService, UserService, ValidatedUser},
-    web::cookie,
+    web::{cookie, oauth2::htmx},
 };
 
 // =============================================================
@@ -50,10 +48,10 @@ use crate::{
 // =============================================================
 
 pub struct OAuth2Service {
-    users: Arc<UserService>,
-    clients: Arc<ClientService>,
-    sessions: Arc<SessionService>,
-    tokens: Arc<TokenService>,
+    pub users: Arc<UserService>,
+    pub clients: Arc<ClientService>,
+    pub sessions: Arc<SessionService>,
+    pub tokens: Arc<TokenService>,
     redis: Arc<RedisClient>,
     crypto: Arc<StateCrypto>,
 }
@@ -344,29 +342,31 @@ impl OAuth2Service {
         ctx: Option<Ctx>,
         cookies: &Cookies,
     ) -> Result<AuthorizeOutcome> {
-        // 1. Валидируем клиента (tenant + redirect_uri).
+        // 1. Клиент
         let redirect_uri_str = params.redirect_uri.as_str()?;
         let client = self
             .clients
             .validate_for_authorize(params.client_id, tenant_id, redirect_uri_str)
             .await?;
 
-        // 2. Клиент не может запросить больше, чем ему разрешено.
         if let Some(requested) = params.perms {
             if !client.perms.has_all_mask(requested) {
                 return Err(Error::Auth(
-                    lib_auth::errors::AuthorizeError::InsufficientClientPermissions.into(),
+                    AuthorizeError::InsufficientClientPermissions.into(),
                 ));
             }
         }
 
-        // 3. Генерируем StateSecret + PackedAuthorizeState.
         let secret = StateSecret::try_rand()?;
         let mut auth_state = PackedAuthorizeState::new(params, tenant_id, &secret)?;
 
-        // 5. Решаем по prompt.
         match auth_state.prompt {
-            lib_auth::Prompt::None => {
+            // ────────────────────────────────────────────────────────
+            // prompt=none — silent flow. Требуем access-токен.
+            // tmp (password-only) не подходит: молча выдать code
+            // можно только полностью аутентифицированному юзеру.
+            // ────────────────────────────────────────────────────────
+            Prompt::None => {
                 let Some(ctx) = ctx else {
                     return Ok(AuthorizeOutcome::RedirectToClientError(
                         OidcErrorRedirect::new(
@@ -378,7 +378,29 @@ impl OAuth2Service {
                     ));
                 };
 
+                if !ctx.is_authenticated() {
+                    return Ok(AuthorizeOutcome::RedirectToClientError(
+                        OidcErrorRedirect::new(
+                            auth_state.redirect_uri.clone(),
+                            "login_required",
+                            None,
+                            &auth_state.original_state,
+                        ),
+                    ));
+                }
+
                 ctx.validate_tenant(tenant_id).map_err(Error::CtxError)?;
+
+                if ctx.client_id() != auth_state.client_id() {
+                    return Ok(AuthorizeOutcome::RedirectToClientError(
+                        OidcErrorRedirect::new(
+                            auth_state.redirect_uri.clone(),
+                            "login_required",
+                            None,
+                            &auth_state.original_state,
+                        ),
+                    ));
+                }
 
                 let Some(user_id) = ctx.user_id() else {
                     return Ok(AuthorizeOutcome::RedirectToClientError(
@@ -394,79 +416,106 @@ impl OAuth2Service {
                 let user = match self.users.validate_by_id(user_id, tenant_id).await {
                     Ok(u) => u,
                     Err(e) => {
-                        // prompt=none → всё, что требует вмешательства юзера,
-                        // возвращается как OIDC-ошибка в redirect_uri, не как HTTP-ошибка.
-                        tracing::warn!(
-                            error = ?e,
-                            user_id = %user_id,
-                            "authorize_first prompt=none: user validation failed",
-                        );
+                        tracing::warn!(error = ?e, "prompt=none: user validation failed");
                         return Ok(AuthorizeOutcome::RedirectToClientError(
                             OidcErrorRedirect::new(
                                 auth_state.redirect_uri.clone(),
                                 "login_required",
-                                Some("User is not eligible for silent authentication"),
+                                None,
                                 &auth_state.original_state,
                             ),
                         ));
                     }
                 };
 
-                auth_state = auth_state.with_user(user.id, user.perms, user.attributes, &secret)?;
-            }
-
-            lib_auth::Prompt::Login => {
-                // Если есть активный ctx с session_id — отзываем серверную сессию.
-                if let Some(ctx) = ctx {
-                    if let Err(e) = self
-                        .sessions
-                        .invalidate_for_reauth(tenant_id, ctx.session_id())
-                        .await
-                    {
-                        // Не блокируем flow — юзер всё равно пойдёт логиниться заново.
-                        // Но логируем, чтобы видеть проблемы с БД/Redis.
-                        tracing::warn!(
-                            error = ?e,
-                            session_id = %ctx.session_id(),
-                            "prompt=login: failed to revoke previous session",
-                        );
-                    }
-                }
-
-                // prompt=login — принудительная переаутентификация.
-                // Удаляем текущую cookie access_token, чтобы middleware
-                // не подхватил старую сессию, если юзер вернётся на /authorize.
-                cookie::remove_access_token(cookies);
-                cookie::remove_refresh_token(cookies);
+                // access выдан после полного flow — silent можно
+                auth_state.step = AuthStep::Ready {
+                    auth_level: AuthLevel::Access,
+                };
+                auth_state.granted_perms =
+                    auth_state.requested_perms.unwrap_or(user.perms) & client.perms & user.perms;
+                auth_state.is_confirmed = true;
 
                 cookie::set_auth_secret(cookies, &secret);
                 let packed = auth_state.pack(&self.crypto)?;
-                return Ok(AuthorizeOutcome::RedirectToLogin { packed });
+                Ok(AuthorizeOutcome::RedirectToContinue { packed })
             }
 
-            lib_auth::Prompt::Submit => {
+            // ────────────────────────────────────────────────────────
+            // prompt=login — форсируем переаутентификацию.
+            // ────────────────────────────────────────────────────────
+            Prompt::Login => {
                 if let Some(ctx) = ctx {
-                    ctx.validate_tenant(tenant_id).map_err(Error::CtxError)?;
-
-                    if let Some(user_id) = ctx.user_id() {
-                        let user = self.users.validate_by_id(user_id, tenant_id).await?;
-
-                        auth_state =
-                            auth_state.with_user(user.id, user.perms, user.attributes, &secret)?;
+                    if let Some(session_id) = ctx.session_id() {
+                        let _ = self
+                            .sessions
+                            .invalidate_for_reauth(tenant_id, session_id)
+                            .await;
                     }
                 }
+
+                cookie::remove_access_token(cookies);
+                cookie::remove_refresh_token(cookies);
+                cookie::remove_tmp_token(cookies);
+
+                cookie::set_auth_secret(cookies, &secret);
+                let packed = auth_state.pack(&self.crypto)?;
+                Ok(AuthorizeOutcome::RedirectToLogin { packed })
+            }
+
+            // ────────────────────────────────────────────────────────
+            // prompt=submit — дефолт.
+            // ────────────────────────────────────────────────────────
+            Prompt::Submit => {
+                if let Some(ctx) = ctx.as_ref() {
+                    ctx.validate_tenant(tenant_id).map_err(Error::CtxError)?;
+                }
+
+                cookie::set_auth_secret(cookies, &secret);
+
+                if let Some(ctx) = ctx.as_ref() {
+                    // tmp от другого клиента — на login
+                    if ctx.is_tmp() && ctx.client_id() != auth_state.client_id() {
+                        let packed = auth_state.pack(&self.crypto)?;
+                        return Ok(AuthorizeOutcome::RedirectToLogin { packed });
+                    }
+
+                    // tmp для этого клиента — идём в continue.
+                    // ВАЖНО: выставляем step, иначе handle_continue уйдёт в Anonymous.
+                    if ctx.is_tmp() && ctx.user_id().is_some() {
+                        auth_state.set_authenticated(AuthLevel::Password, None);
+                        let packed = auth_state.pack(&self.crypto)?;
+                        return Ok(AuthorizeOutcome::RedirectToContinue { packed });
+                    }
+
+                    // access для другого клиента — на login
+                    if ctx.is_authenticated() && ctx.client_id() != auth_state.client_id() {
+                        let packed = auth_state.pack(&self.crypto)?;
+                        return Ok(AuthorizeOutcome::RedirectToLogin { packed });
+                    }
+
+                    // access для этого клиента — выпускаем tmp (один раз)
+                    if ctx.is_authenticated() {
+                        if let Some(user_id) = ctx.user_id() {
+                            let user = self.users.validate_by_id(user_id, tenant_id).await?;
+                            let tmp = self.tokens.generate_tmp(
+                                Some(user.id),
+                                auth_state.client_id(),
+                                tenant_id,
+                            )?;
+                            cookie::set_tmp_token(cookies, tmp);
+
+                            auth_state.set_authenticated(AuthLevel::Access, None);
+                            let packed = auth_state.pack(&self.crypto)?;
+                            return Ok(AuthorizeOutcome::RedirectToContinue { packed });
+                        }
+                    }
+                }
+
+                let packed = auth_state.pack(&self.crypto)?;
+                Ok(AuthorizeOutcome::RedirectToLogin { packed })
             }
         }
-
-        // 6. Cookie + packed.
-        cookie::set_auth_secret(cookies, &secret);
-        let packed = auth_state.pack(&self.crypto)?;
-
-        if auth_state.user_id().is_none() {
-            return Ok(AuthorizeOutcome::RedirectToLogin { packed });
-        }
-
-        Ok(AuthorizeOutcome::RedirectToContinue { packed })
     }
 
     // =========================================================
@@ -474,25 +523,26 @@ impl OAuth2Service {
     // =========================================================
 
     /// `/authorize/continue` — финализатор flow.
-    pub async fn handle_continue(
+    pub async fn handle_continue<'a>(
         &self,
-        packed: &str,
+        packed: &'a str,
         tenant_id: TenantId,
+        ctx: Option<Ctx>,
         cookies: &Cookies,
-    ) -> Result<ContinueOutcome> {
-        // 1. Unpack + cookie.
+    ) -> Result<ContinueOutcome<'a>> {
         let auth_state = PackedAuthorizeState::unpack(packed, &self.crypto)?;
         let secret = cookie::get_auth_secret(cookies)?;
 
-        // 2. Базовые проверки: exp, cookie, tenant.
         auth_state.validate(AuthorizeExpectations {
             tenant_id,
             secret: &secret,
         })?;
 
-        // 3. user обязателен на этом шаге.
-        let Some(user_id) = auth_state.user_id() else {
-            if auth_state.prompt == lib_auth::Prompt::None {
+        // ────────────────────────────────────────────────────────
+        // user из tmp
+        // ────────────────────────────────────────────────────────
+        let Some(ctx) = ctx else {
+            if auth_state.prompt == Prompt::None {
                 return Ok(ContinueOutcome::RedirectToClientError(
                     OidcErrorRedirect::new(
                         auth_state.redirect_uri.clone(),
@@ -502,19 +552,49 @@ impl OAuth2Service {
                     ),
                 ));
             }
-            return Ok(ContinueOutcome::RedirectToLogin {
-                packed: packed.to_string(),
-            });
+            return Ok(ContinueOutcome::RedirectToLogin { packed });
         };
 
-        // 4. Дополнительно сверяем user.
-        auth_state.validate_with_user(AuthorizeUserExpectations {
-            tenant_id,
-            secret: &secret,
-            user_id,
-        })?;
+        if !ctx.is_tmp() {
+            if auth_state.prompt == Prompt::None {
+                return Ok(ContinueOutcome::RedirectToClientError(
+                    OidcErrorRedirect::new(
+                        auth_state.redirect_uri.clone(),
+                        "login_required",
+                        None,
+                        &auth_state.original_state,
+                    ),
+                ));
+            }
+            return Ok(ContinueOutcome::RedirectToLogin { packed });
+        }
 
-        // 5. Проверяем клиента (актуальность).
+        let Some(user_id) = ctx.user_id() else {
+            if auth_state.prompt == Prompt::None {
+                return Ok(ContinueOutcome::RedirectToClientError(
+                    OidcErrorRedirect::new(
+                        auth_state.redirect_uri.clone(),
+                        "login_required",
+                        None,
+                        &auth_state.original_state,
+                    ),
+                ));
+            }
+            return Ok(ContinueOutcome::RedirectToLogin { packed });
+        };
+
+        // ────────────────────────────────────────────────────────
+        // сверки tmp ↔ packed
+        // ────────────────────────────────────────────────────────
+        if ctx.client_id() != auth_state.client_id() {
+            return Err(Error::Auth(MatchingError::ClientIdNotMatching.into()));
+        }
+        if ctx.tenant_id() != auth_state.tenant_id() {
+            return Err(Error::Auth(MatchingError::TenantIdNotMatching.into()));
+        }
+
+        let user = self.users.validate_by_id(user_id, tenant_id).await?;
+
         let client = self
             .clients
             .validate_for_authorize(
@@ -524,57 +604,141 @@ impl OAuth2Service {
             )
             .await?;
 
-        // 6. require_consent.
-        if client.require_consent && !auth_state.is_confirmed() {
-            if auth_state.prompt == lib_auth::Prompt::None {
-                return Ok(ContinueOutcome::RedirectToClientError(
-                    OidcErrorRedirect::new(
-                        auth_state.redirect_uri.clone(),
-                        "consent_required",
-                        Some("Consent is required but prompt=none was requested"),
-                        &auth_state.original_state,
-                    ),
-                ));
+        // ────────────────────────────────────────────────────────
+        // Решение по step
+        // ────────────────────────────────────────────────────────
+        match auth_state.step {
+            AuthStep::Anonymous => {
+                if auth_state.prompt == Prompt::None {
+                    return Ok(ContinueOutcome::RedirectToClientError(
+                        OidcErrorRedirect::new(
+                            auth_state.redirect_uri.clone(),
+                            "login_required",
+                            None,
+                            &auth_state.original_state,
+                        ),
+                    ));
+                }
+                Ok(ContinueOutcome::RedirectToLogin { packed })
             }
-            return Ok(ContinueOutcome::RedirectToConfirm {
-                packed: packed.to_string(),
-            });
+
+            AuthStep::AwaitingSecondFactor { factor, .. } => {
+                if auth_state.prompt == Prompt::None {
+                    return Ok(ContinueOutcome::RedirectToClientError(
+                        OidcErrorRedirect::new(
+                            auth_state.redirect_uri.clone(),
+                            "interaction_required",
+                            Some("Second factor required but prompt=none was requested"),
+                            &auth_state.original_state,
+                        ),
+                    ));
+                }
+                Ok(ContinueOutcome::RedirectToSecondFactor { packed, factor })
+            }
+
+            AuthStep::AwaitingConsent { auth_level } => {
+                // granted считаем от того, что юзер согласовал (если consent уже был),
+                // иначе — от requested. Пересекаем с client и user.
+                let base = if auth_state.is_confirmed {
+                    auth_state.granted_perms
+                } else {
+                    auth_state.requested_perms.unwrap_or(user.perms)
+                };
+                let granted = base & client.perms & user.perms;
+
+                if granted.is_empty() && auth_state.requested_perms.is_some() {
+                    return Err(Error::Auth(AuthorizeError::NoPermissions.into()));
+                }
+
+                if client.require_consent && !auth_state.is_confirmed {
+                    if auth_state.prompt == Prompt::None {
+                        return Ok(ContinueOutcome::RedirectToClientError(
+                            OidcErrorRedirect::new(
+                                auth_state.redirect_uri.clone(),
+                                "consent_required",
+                                Some("Consent is required but prompt=none was requested"),
+                                &auth_state.original_state,
+                            ),
+                        ));
+                    }
+
+                    let mut updated = auth_state;
+                    updated.granted_perms = granted;
+                    updated.step = AuthStep::AwaitingConsent { auth_level };
+                    let packed = updated.pack(&self.crypto)?;
+                    return Ok(ContinueOutcome::RedirectToConfirm { packed });
+                }
+
+                // consent не требуется (или уже пройден) — сразу Ready
+                let mut updated = auth_state;
+                updated.step = AuthStep::Ready { auth_level };
+                updated.granted_perms = granted;
+
+                let issued = self
+                    .issue_code(updated, user_id, granted, user.attributes)
+                    .await?;
+                Ok(ContinueOutcome::RedirectToClient {
+                    redirect_uri: issued.redirect_uri,
+                    code: issued.code,
+                    state: issued.state,
+                })
+            }
+
+            AuthStep::Ready { .. } => {
+                // защита: если consent нужен, но не пройден — нештатная ситуация
+                if client.require_consent && !auth_state.is_confirmed {
+                    return Err(Error::Auth(AuthorizeError::ConsentRequired.into()));
+                }
+
+                let base = if auth_state.is_confirmed {
+                    auth_state.granted_perms
+                } else {
+                    auth_state.requested_perms.unwrap_or(user.perms)
+                };
+                let granted = base & client.perms & user.perms;
+
+                if granted.is_empty() && auth_state.requested_perms.is_some() {
+                    return Err(Error::Auth(AuthorizeError::NoPermissions.into()));
+                }
+
+                let mut updated = auth_state;
+                updated.granted_perms = granted;
+
+                let issued = self
+                    .issue_code(updated, user_id, granted, user.attributes)
+                    .await?;
+                Ok(ContinueOutcome::RedirectToClient {
+                    redirect_uri: issued.redirect_uri,
+                    code: issued.code,
+                    state: issued.state,
+                })
+            }
         }
-
-        // 7. Всё ок — выдаём код.
-        let issued = self.issue_code(auth_state).await?;
-
-        Ok(ContinueOutcome::RedirectToClient {
-            redirect_uri: issued.redirect_uri,
-            code: issued.code,
-            state: issued.state,
-        })
     }
 
     // =========================================================
     // issue_code
     // =========================================================
 
-    pub async fn issue_code(&self, auth_state: PackedAuthorizeState) -> Result<IssuedCode> {
-        let user_id = auth_state
-            .user_id()
-            .ok_or_else(|| Error::Auth(lib_auth::errors::MissingError::UserId.into()))?;
-
-        // 1. Одноразовый TokenSecret.
+    pub async fn issue_code(
+        &self,
+        auth_state: PackedAuthorizeState,
+        user_id: UserId,
+        granted_perms: PermMask,
+        user_attributes: Attributes,
+    ) -> Result<IssuedCode> {
         let token_secret = TokenSecret::try_rand()?;
 
-        // 2. PackedTokenState.
         let token_state = PackedTokenState::new(
-            auth_state.client_id,
+            auth_state.client_id(),
             user_id,
             auth_state.redirect_uri.clone(),
-            auth_state.granted_perms,
+            granted_perms,
             auth_state.code_challenge.clone(),
-            auth_state.attributes,
+            user_attributes,
             &token_secret,
         )?;
 
-        // 3. Pack + store.
         let code = token_state.pack(&self.crypto)?;
         store_token_secret(&self.redis, &token_state.nonce, &token_secret).await?;
 
@@ -583,6 +747,16 @@ impl OAuth2Service {
             code,
             state: auth_state.original_state.to_base64(),
         })
+    }
+
+    pub fn oidc_error_url(
+        &self,
+        redirect_uri: lib_auth::RedirectUri,
+        error: &'static str,
+        description: Option<&'static str>,
+        original_state: &lib_auth::State,
+    ) -> Result<String> {
+        OidcErrorRedirect::new(redirect_uri, error, description, original_state).to_url()
     }
 }
 
@@ -598,9 +772,13 @@ pub enum AuthorizeOutcome {
 }
 
 #[derive(Debug)]
-pub enum ContinueOutcome {
+pub enum ContinueOutcome<'a> {
+    RedirectToSecondFactor {
+        packed: &'a str,
+        factor: SecondFactor,
+    },
     RedirectToLogin {
-        packed: String,
+        packed: &'a str,
     },
     RedirectToConfirm {
         packed: String,

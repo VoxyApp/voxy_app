@@ -233,11 +233,6 @@ impl<'a> UriBuilder<'a> {
         result
     }
 
-    #[inline(always)]
-    const fn needs_encoding(b: u8) -> bool {
-        !matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b' ')
-    }
-
     /// Пишет закодированный параметр прямо в строку, без промежуточных аллокаций
     #[inline(always)]
     fn encode_directly(&self, bytes: &[u8], output: &mut String) {
@@ -248,7 +243,11 @@ impl<'a> UriBuilder<'a> {
                     output.push(b as char);
                 }
                 // space -> '+'
-                b' ' => output.push('+'),
+                b' ' => {
+                    output.push('%');
+                    output.push('2');
+                    output.push('0');
+                }
                 // everything else -> %XX
                 _ => {
                     output.push('%');
@@ -280,6 +279,7 @@ impl<'a> UriBuilder<'a> {
         error,
         error_description,
         nonce,
+        packed
     );
 }
 

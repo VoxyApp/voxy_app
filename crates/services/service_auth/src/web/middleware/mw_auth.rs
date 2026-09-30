@@ -41,9 +41,26 @@ pub async fn mw_ctx_resolver(
 
     let (parts, body) = req.into_parts();
 
-    // ==================== ВЕТКА 1: ТОКЕН ИЗ КУКИ ====================
+    // ==================== ВЕТКА 0: TMP ТОКЕН ИЗ КУКИ ====================
+    if let Some(token_cookie) = cookie::get_tmp_token(&cookies) {
+        let token = token_cookie.value();
+        debug!("TMP TOKEN EXTRACTED FROM COOKIES");
+
+        let ctx_ext_result =
+            ctx_resolve_with_token(&ks, &allowed_clients, &tenants, token, tenant_id).await;
+
+        if ctx_ext_result.is_err() {
+            cookie::remove_tmp_token(&cookies);
+        }
+
+        let mut req = Request::from_parts(parts, body);
+        req.extensions_mut().insert(ctx_ext_result);
+        return next.run(req).await;
+    }
+
+    // ==================== ВЕТКА 1: ACCESS ТОКЕН ИЗ КУКИ ====================
     if let Some(token_cookie) = cookie::get_access_token(&cookies) {
-        let token = token_cookie.value().to_string();
+        let token = token_cookie.value();
         debug!("TOKEN EXTRACTED FROM COOKIES");
 
         let ctx_ext_result =
@@ -101,62 +118,110 @@ async fn ctx_resolve_with_token(
         .verify_token(&token)
         .map_err(|_| CtxError::InvalidToken)?;
 
-    // 3. Только Access payload.
-    let access = match payload {
-        Payload::Access(p) => p,
-        _ => return Err(CtxError::InvalidToken),
-    };
+    // 3. Access или Tmp payload.
+    match payload {
+        Payload::Access(p) => {
+            let token_tenant = p.attributes.tenant_id;
+            if header_tenant != token_tenant {
+                debug!(
+                    header_tenant = %header_tenant,
+                    token_tenant = %token_tenant,
+                    "X-Tenant-Id mismatch with access token tenant",
+                );
 
-    let token_tenant = access.attributes.tenant_id;
+                return Err(CtxError::TenantNotFound);
+            }
+            if !token_tenant.is_service() && !tenants_cache.contains_id(&token_tenant) {
+                debug!("tenant not found: {:?}", token_tenant);
+                return Err(CtxError::TenantNotFound);
+            }
 
-    // 4. X-Tenant-Id должен совпадать с tenant из access-токена.
-    //    Defence in depth: даже если хендлер забудет validate_tenant,
-    //    middleware отсечёт подмену.
-    if header_tenant != token_tenant {
-        debug!(
-            header_tenant = %header_tenant,
-            token_tenant = %token_tenant,
-            "X-Tenant-Id mismatch with access token tenant",
-        );
-        return Err(CtxError::TenantNotFound);
+            if !allowed_clients.is_allowed(token_tenant, p.client_id) {
+                return Err(CtxError::ClientNotAllowed);
+            }
+
+            Ok(CtxW(Ctx::from_access_payload(&p)))
+        }
+        Payload::Tmp(t) => {
+            let token_tenant = t.tenant_id;
+            if header_tenant != token_tenant {
+                debug!(
+                    header_tenant = %header_tenant,
+                    token_tenant = %token_tenant,
+                    "X-Tenant-Id mismatch with access token tenant",
+                );
+                return Err(CtxError::TenantNotFound);
+            }
+            if !token_tenant.is_service() && !tenants_cache.contains_id(&token_tenant) {
+                debug!("tenant not found: {:?}", token_tenant);
+                return Err(CtxError::TenantNotFound);
+            }
+
+            if !allowed_clients.is_allowed(token_tenant, t.client_id) {
+                return Err(CtxError::ClientNotAllowed);
+            }
+
+            Ok(CtxW(Ctx::from_tmp_payload(&t)))
+        }
+        _ => Err(CtxError::InvalidToken),
     }
-
-    // 5. Tenant должен быть в кэше (service — всегда разрешён).
-    if !token_tenant.is_service() && !tenants_cache.contains_id(&token_tenant) {
-        debug!("tenant not found: {:?}", token_tenant);
-        return Err(CtxError::TenantNotFound);
-    }
-
-    // 6. Client должен быть в allow-list.
-    if !allowed_clients.is_allowed(token_tenant, access.client_id) {
-        return Err(CtxError::ClientNotAllowed);
-    }
-
-    // 7. Собираем Ctx.
-    Ok(CtxW(Ctx::from_access_payload(&access)))
 }
 
 // =============================================================
 // Extractor
 // =============================================================
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct CtxW(pub Ctx);
 
 impl<S: Send + Sync> FromRequestParts<S> for CtxW {
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self> {
-        parts
+        let ctx = parts
             .extensions
             .get::<CtxExtResult>()
             .ok_or(Error::CtxError(CtxError::NotInRequestExt))?
-            .clone()
-            .map_err(Error::CtxError)
+            .map_err(Error::CtxError)?;
+
+        // tmp — только для authorize-flow, не для API
+        if ctx.0.is_tmp() {
+            return Err(Error::CtxError(CtxError::InvalidToken));
+        }
+
+        Ok(ctx)
     }
 }
 
 type CtxExtResult = core::result::Result<CtxW, CtxError>;
+
+/// Контекст из tmp_token — для authorize-flow.
+///
+/// Отвергает access-токены и анонимные запросы.
+#[derive(Debug, Clone)]
+pub struct AuthorizeCtxW(pub Ctx);
+
+impl<S: Send + Sync> FromRequestParts<S> for AuthorizeCtxW {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self> {
+        let ctx = parts
+            .extensions
+            .get::<CtxExtResult>()
+            .ok_or(Error::CtxError(CtxError::NotInRequestExt))?
+            .clone()
+            .map_err(Error::CtxError)?;
+
+        if !ctx.0.is_tmp() {
+            return Err(Error::CtxError(CtxError::NoToken));
+        }
+        if ctx.0.user_id().is_none() {
+            return Err(Error::CtxError(CtxError::NoToken));
+        }
+
+        Ok(AuthorizeCtxW(ctx.0))
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -1,10 +1,10 @@
 use std::ops::Deref;
 
 use crate::{
-    header::{Algorithm, Header, PayloadType},
-    payload::{AccessPayload, CsrfPayload, IdPayload, Payload, RefreshPayload},
-    signature::Signature,
     Error, Result,
+    header::{Algorithm, Header, PayloadType},
+    payload::{AccessPayload, CsrfPayload, IdPayload, Payload, RefreshPayload, TmpPayload},
+    signature::Signature,
 };
 use bytes::Bytes;
 use ed25519_dalek::{Signature as DalekSignature, Verifier, VerifyingKey};
@@ -143,6 +143,11 @@ impl Token {
                     .map_err(|e| Error::Deserialization(e.to_string()))?;
                 Ok(Payload::Csrf(p))
             }
+            PayloadType::Tmp => {
+                let p: TmpPayload = rmp_serde::from_slice(&self.payload)
+                    .map_err(|e| Error::Deserialization(e.to_string()))?;
+                Ok(Payload::Tmp(p))
+            }
         }
     }
 
@@ -212,6 +217,7 @@ impl Token {
                 Payload::Refresh(p) => serde_json::to_value(p)?,
                 Payload::Id(p) => serde_json::to_value(p)?,
                 Payload::Csrf(p) => serde_json::to_value(p)?,
+                Payload::Tmp(p) => serde_json::to_value(p)?,
             },
             "signature": hex::encode(self.signature.0),
         }))

@@ -1,3 +1,5 @@
+use crate::ctx::CtxKind;
+
 use super::*;
 
 // =============================================================
@@ -257,9 +259,10 @@ async fn prompt_none_with_client_session_redirects_to_client_error(pool: sqlx::P
 
     // ctx есть, но user_id = None (client_credentials-сессия)
     let ctx = crate::ctx::Ctx {
+        kind: CtxKind::Access,
         user_id: None,
         client_id: client,
-        session_id: SessionId::now_v7(),
+        session_id: Some(SessionId::now_v7()),
         attributes: attrs_for(tenant),
         perms: PermMask::none(),
     };

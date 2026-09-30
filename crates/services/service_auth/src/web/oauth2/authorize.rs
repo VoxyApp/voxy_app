@@ -35,10 +35,10 @@ use lib_protocol::identifiers::TenantId;
 use tower_cookies::Cookies;
 use tracing::debug;
 
-use crate::Result;
-use crate::services::AuthorizeOutcome;
 use crate::services::OAuth2Service;
 use crate::state::AppState;
+use crate::{Result, web::cookie};
+use crate::{oauth2::SecondFactor, services::AuthorizeOutcome};
 use crate::{
     oauth2::{AuthorizeContinueParams, AuthorizeFirstParams},
     services::ContinueOutcome,
@@ -64,11 +64,21 @@ pub async fn first_authorize(
 
     match outcome {
         AuthorizeOutcome::RedirectToLogin { packed } => {
-            Ok(Redirect::to(&format!("/login?packed={packed}")))
+            let url = UriBuilder::new("/login")
+                .with_packed_str(&packed)
+                .build(false);
+
+            Ok(Redirect::to(&url))
         }
-        AuthorizeOutcome::RedirectToContinue { packed } => Ok(Redirect::to(&format!(
-            "/authorize/continue?packed={packed}"
-        ))),
+
+        AuthorizeOutcome::RedirectToContinue { packed } => {
+            let url = UriBuilder::new("/authorize/continue")
+                .with_packed_str(&packed)
+                .build(false);
+
+            Ok(Redirect::to(&url))
+        }
+
         AuthorizeOutcome::RedirectToClientError(err) => Ok(Redirect::to(&err.to_url()?)),
     }
 }
@@ -81,33 +91,60 @@ pub async fn continue_authorize(
     State(state): State<AppState>,
     Extension(tenant_id): Extension<TenantId>,
     cookies: Cookies,
+    ctx: Result<crate::web::middleware::AuthorizeCtxW>,
     Query(params): Query<AuthorizeContinueParams>,
 ) -> Result<impl IntoResponse> {
     debug!("continue_authorize");
 
+    let ctx_opt = ctx.ok().map(|c| c.0);
+
     let outcome = state
         .oauth2
-        .handle_continue(&params.packed, tenant_id, &cookies)
+        .handle_continue(&params.packed, tenant_id, ctx_opt, &cookies)
         .await?;
 
     match outcome {
         ContinueOutcome::RedirectToLogin { packed } => {
-            Ok(Redirect::to(&format!("/login?packed={packed}")))
+            cookie::remove_tmp_token(&cookies);
+
+            let url = UriBuilder::new("/login")
+                .with_packed_str(&packed)
+                .build(false);
+
+            Ok(Redirect::to(&url))
+        }
+        ContinueOutcome::RedirectToSecondFactor { packed, factor } => {
+            // tmp НЕ удаляем — flow продолжается
+            let path = match factor {
+                SecondFactor::Totp { .. } => "/authorize/totp",
+            };
+            let url = UriBuilder::new(path).with_packed_str(&packed).build(false);
+
+            Ok(Redirect::to(&url))
         }
         ContinueOutcome::RedirectToConfirm { packed } => {
-            Ok(Redirect::to(&format!("/authorize/confirm?packed={packed}")))
+            // tmp НЕ удаляем — flow продолжается
+            let url = UriBuilder::new("/authorize/confirm")
+                .with_packed_str(&packed)
+                .build(false);
+
+            Ok(Redirect::to(&url))
         }
         ContinueOutcome::RedirectToClient {
             redirect_uri,
             code,
             state: client_state,
         } => {
+            cookie::remove_tmp_token(&cookies);
             let url = UriBuilder::new(redirect_uri.as_str()?)
                 .with_code_str(&code)
                 .with_state_str(&client_state)
                 .build(true);
             Ok(Redirect::to(&url))
         }
-        ContinueOutcome::RedirectToClientError(err) => Ok(Redirect::to(&err.to_url()?)),
+        ContinueOutcome::RedirectToClientError(err) => {
+            cookie::remove_tmp_token(&cookies);
+            Ok(Redirect::to(&err.to_url()?))
+        }
     }
 }

@@ -1,5 +1,5 @@
 use super::Result;
-use crate::{header::PayloadType, Error};
+use crate::{Error, header::PayloadType};
 use bytes::{BufMut, Bytes, BytesMut};
 use lib_protocol::identifiers::{IdUuid, TokenId};
 use serde::{Deserialize, Serialize};
@@ -9,11 +9,13 @@ mod access;
 mod csrf;
 mod id;
 mod refresh;
+mod tmp;
 
 pub use access::AccessPayload;
 pub use csrf::CsrfPayload;
 pub use id::IdPayload;
 pub use refresh::RefreshPayload;
+pub use tmp::TmpPayload;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Payload {
@@ -21,33 +23,37 @@ pub enum Payload {
     Refresh(RefreshPayload),
     Id(IdPayload),
     Csrf(CsrfPayload),
+    Tmp(TmpPayload),
 }
 
 impl Payload {
-    pub fn payload_type(&self) -> PayloadType {
+    pub const fn payload_type(&self) -> PayloadType {
         match self {
             Payload::Access(_) => PayloadType::Access,
             Payload::Refresh(_) => PayloadType::Refresh,
             Payload::Id(_) => PayloadType::Id,
             Payload::Csrf(_) => PayloadType::Csrf,
+            Payload::Tmp(_) => PayloadType::Tmp,
         }
     }
 
-    pub fn exp(&self) -> i64 {
+    pub const fn exp(&self) -> i64 {
         match self {
             Payload::Access(p) => p.exp,
             Payload::Refresh(p) => p.exp,
             Payload::Id(p) => p.exp,
             Payload::Csrf(p) => p.exp,
+            Payload::Tmp(p) => p.exp,
         }
     }
 
-    pub fn jti(&self) -> TokenId {
+    pub const fn jti(&self) -> TokenId {
         match self {
             Payload::Access(p) => p.jti,
             Payload::Refresh(p) => p.jti,
             Payload::Id(p) => p.jti,
             Payload::Csrf(p) => p.jti,
+            Payload::Tmp(p) => p.jti,
         }
     }
 
@@ -61,6 +67,7 @@ impl Payload {
             Payload::Refresh(p) => p.is_valid_now(),
             Payload::Id(p) => p.is_valid_now(),
             Payload::Csrf(p) => p.is_valid_now(),
+            Payload::Tmp(p) => p.is_valid_now(),
         }
     }
 
@@ -98,6 +105,13 @@ impl Payload {
         }
     }
 
+    pub fn as_tmp(&self) -> Option<&TmpPayload> {
+        match self {
+            Payload::Tmp(p) => Some(p),
+            _ => None,
+        }
+    }
+
     pub fn into_access(self) -> Option<AccessPayload> {
         match self {
             Payload::Access(p) => Some(p),
@@ -112,6 +126,7 @@ impl Payload {
             Payload::Refresh(p) => p.validate(),
             Payload::Id(p) => p.validate(),
             Payload::Csrf(p) => p.validate(),
+            Payload::Tmp(p) => p.validate(),
         }
     }
 }

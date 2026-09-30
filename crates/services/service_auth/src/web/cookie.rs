@@ -15,6 +15,7 @@ use tower_cookies::cookie::{Cookie, SameSite};
 
 pub const ACCESS_TOKEN: &str = "access_token";
 pub const REFRESH_TOKEN: &str = "refresh_token";
+pub const TMP_TOKEN: &str = "tmp_token";
 
 pub const AUTH_HEADER: HeaderName = HeaderName::from_static("authorization");
 pub const BEARER_PREFIX: &str = "Bearer ";
@@ -102,6 +103,31 @@ pub fn remove_refresh_token(cookies: &Cookies) {
 }
 
 // =========================================================================
+// Tmp token
+// =========================================================================
+
+#[inline(always)]
+pub fn get_tmp_token<'a>(cookies: &'a Cookies) -> Option<Cookie<'a>> {
+    cookies.get(TMP_TOKEN)
+}
+
+#[inline(always)]
+pub fn set_tmp_token(cookies: &Cookies, token: String) {
+    cookies.add(build_cookie(
+        TMP_TOKEN,
+        token,
+        "/",
+        StdDuration::from_secs(crate::consts::oauth2::TMP_TOKEN_TTL_SEC as u64),
+        SameSite::Lax,
+    ));
+}
+
+#[inline(always)]
+pub fn remove_tmp_token(cookies: &Cookies) {
+    cookies.remove(Cookie::build(TMP_TOKEN).path("/").build());
+}
+
+// =========================================================================
 // Bearer header
 // =========================================================================
 
@@ -164,6 +190,13 @@ mod tests {
         let cookies = Cookies::default();
         set_refresh_token(&cookies, "xyz".into(), 7200);
         assert_eq!(get_refresh_token(&cookies).unwrap().value(), "xyz");
+    }
+
+    #[test]
+    fn tmop_token_roundtrip() {
+        let cookies = Cookies::default();
+        set_tmp_token(&cookies, "abc".into());
+        assert_eq!(get_tmp_token(&cookies).unwrap().value(), "abc");
     }
 
     #[test]

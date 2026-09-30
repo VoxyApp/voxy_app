@@ -1,0 +1,62 @@
+<form
+    id="confirm-form"
+    hx-post="/authorize/confirm"
+    hx-target="#confirm-form"
+    hx-swap="outerHTML"
+    hx-disabled-elt="button[type=submit]"
+    hx-vals='js:{approved_perms: collectPermsHex()}'
+>
+    <input type="hidden" name="packed" value="{{ packed }}" />
+
+    {% for perm in permissions %}
+    <div class="no-select pretty p-default p-curve p-smooth p-fill">
+        <input
+            type="checkbox"
+            class="perm-checkbox"
+            value="{{ perm.value_hex }}"
+            checked
+        />
+        <div class="state p-success">
+            <label>{{ perm.name }}: {{ perm.description }}</label>
+        </div>
+    </div>
+    {% endfor %}
+
+    <div class="button-container">
+        <button type="submit" name="confirmed" value="false">Cancel</button>
+        <button type="submit" name="confirmed" value="true">Confirm</button>
+    </div>
+
+    {% if let Some(err) = error %}
+    <div id="error-message" style="color: red">{{ err }}</div>
+    {% endif %}
+</form>
+
+<script>
+    // Собираем PermMask из чекбоксов и упаковываем в hex (LE, 16 байт).
+    function collectPermsHex() {
+        const boxes = document.querySelectorAll(".perm-checkbox");
+        let mask = 0n;
+
+        boxes.forEach(cb => {
+            if (!cb.checked) return;
+
+            // value_hex — LE 16 байт hex, читаем как bigint.
+            const bytes = new Uint8Array(
+                cb.value.match(/../g).map(h => parseInt(h, 16))
+            );
+            const view = new DataView(bytes.buffer);
+            const lo = view.getBigUint64(0, true);
+            const hi = view.getBigUint64(8, true);
+            mask |= (hi << 64n) | lo;
+        });
+
+        // Обратно в LE 16 байт hex.
+        const bytes = new Uint8Array(16);
+        const view = new DataView(bytes.buffer);
+        view.setBigUint64(0, mask & 0xFFFFFFFFFFFFFFFFn, true);
+        view.setBigUint64(8, mask >> 64n, true);
+
+        return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    }
+</script>

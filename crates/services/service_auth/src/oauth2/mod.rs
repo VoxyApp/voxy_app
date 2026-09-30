@@ -7,11 +7,11 @@ mod state_secret;
 mod token_secret;
 mod token_state;
 
-pub use authorize_state::{AuthorizeContinueParams, AuthorizeFirstParams, PackedAuthorizeState};
-pub use expectations::{
-    AuthorizeExpectations, AuthorizeRequestExpectations, AuthorizeUserExpectations,
-    SessionExpectations, TokenExpectations,
+pub use authorize_state::{
+    AuthLevel, AuthStep, AuthorizeContinueParams, AuthorizeFirstParams, PackedAuthorizeState,
+    SecondFactor,
 };
+pub use expectations::{AuthorizeExpectations, SessionExpectations, TokenExpectations};
 pub use login::LoginParams;
 pub use session_secret::SessionSecret;
 pub use state_secret::StateSecret;

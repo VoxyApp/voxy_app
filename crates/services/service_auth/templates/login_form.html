@@ -1,0 +1,36 @@
+<form
+    id="login-form"
+    hx-post="/login"
+    hx-target="#login-form"
+    hx-swap="outerHTML"
+    hx-disabled-elt="button[type=submit]"
+>
+    <input type="hidden" name="packed" value="{{ packed }}" />
+
+    <label for="username">Username:</label>
+    <input
+        type="text"
+        id="username"
+        name="username"
+        required
+        autocomplete="username"
+        {% if let Some(u) = username %}value="{{ u }}"{% endif %}
+    />
+
+    <label for="password">Password:</label>
+    <input
+        type="password"
+        id="password"
+        name="password"
+        required
+        autocomplete="current-password"
+    />
+
+    <div class="button-container">
+        <button type="submit">Login</button>
+    </div>
+
+    {% if let Some(err) = error %}
+    <div id="error-message" style="color: red">{{ err }}</div>
+    {% endif %}
+</form>

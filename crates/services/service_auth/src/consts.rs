@@ -39,6 +39,9 @@ pub mod session {
 }
 
 pub mod oauth2 {
+    /// TTL для tmp token (секунды).
+    pub const TMP_TOKEN_TTL_SEC: i64 = 900;
+
     /// TTL для packed authorize state (секунды).
     pub const AUTHORIZE_STATE_TTL_SEC: i64 = 300;
 

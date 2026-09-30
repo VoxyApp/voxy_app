@@ -1,11 +1,11 @@
 use crate::{
+    Attributes, Token,
     keystore::KeyStore,
     payload::{AccessPayload, PayloadTrait},
-    Attributes, Token,
 };
 use lib_protocol::{
-    identifiers::{ClientId, IdUuid, SessionId, TokenId, UserId},
     PermMask,
+    identifiers::{ClientId, IdUuid, SessionId, TenantId, TokenId, UserId},
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -39,7 +39,7 @@ fn setup_bench() -> Result<BenchContext> {
         ClientId::now_v7(),
         PermMask::from_bits(0b0011),
         TokenId::now_v7(),
-        Attributes::new(),
+        Attributes::new(TenantId::new(7)),
     );
 
     Ok(BenchContext {
@@ -97,7 +97,7 @@ fn benchmark_token_operations() -> Result<()> {
             ClientId::now_v7(),
             PermMask::from_bits(0b0011),
             TokenId::now_v7(),
-            Attributes::new(),
+            Attributes::new(TenantId::new(7)),
         );
         Ok(())
     });
@@ -109,7 +109,7 @@ fn benchmark_token_operations() -> Result<()> {
             SessionId::now_v7(),
             ClientId::now_v7(),
             PermMask::from_bits(0b0011),
-            Attributes::new(),
+            Attributes::new(TenantId::new(7)),
         );
         Ok(())
     });
@@ -223,7 +223,7 @@ fn benchmark_token_operations() -> Result<()> {
                 SessionId::now_v7(),
                 ClientId::now_v7(),
                 PermMask::from_bits(0b0011),
-                Attributes::new(),
+                Attributes::new(TenantId::new(7)),
             );
             let token = ctx.keystore.sign_token(ctx.key_id, payload)?;
             let _verified = ctx.keystore.verify_token(&token)?;

@@ -2,9 +2,15 @@ use lib_protocol::{
     Flags, PermMask, Region, TrustLevel,
     identifiers::{ClientId, SessionId, TenantId, UserId},
 };
-use lib_token::Attributes;
 use lib_token::payload::AccessPayload;
+use lib_token::{Attributes, payload::TmpPayload};
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CtxKind {
+    Access,
+    Tmp,
+}
 
 /// Request-scoped context, извлечённый из access-токена.
 ///
@@ -12,9 +18,10 @@ use serde::{Deserialize, Serialize};
 /// Дальше хендлеры достают копию через `CtxW` extractor.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Ctx {
+    pub kind: CtxKind,
     pub user_id: Option<UserId>,
     pub client_id: ClientId,
-    pub session_id: SessionId,
+    pub session_id: Option<SessionId>,
     pub attributes: Attributes,
     pub perms: PermMask,
 }
@@ -24,11 +31,25 @@ impl Ctx {
     #[inline]
     pub fn from_access_payload(payload: &AccessPayload) -> Self {
         Self {
+            kind: CtxKind::Access,
             user_id: payload.user_id,
             client_id: payload.client_id,
-            session_id: payload.session_id,
+            session_id: Some(payload.session_id),
             attributes: payload.attributes,
             perms: payload.perm_mask,
+        }
+    }
+
+    /// Собрать `Ctx` из верифицированного tmp-токена.
+    #[inline]
+    pub fn from_tmp_payload(payload: &TmpPayload) -> Self {
+        Self {
+            kind: CtxKind::Tmp,
+            user_id: payload.user_id,
+            client_id: payload.client_id,
+            session_id: None,
+            attributes: Attributes::new(payload.tenant_id),
+            perms: PermMask::none(),
         }
     }
 
@@ -52,6 +73,16 @@ impl Ctx {
     // ---- Getters ----------------------------------------------------------
 
     #[inline]
+    pub const fn is_authenticated(&self) -> bool {
+        matches!(self.kind, CtxKind::Access)
+    }
+
+    #[inline]
+    pub const fn is_tmp(&self) -> bool {
+        matches!(self.kind, CtxKind::Tmp)
+    }
+
+    #[inline]
     pub const fn user_id(&self) -> Option<UserId> {
         self.user_id
     }
@@ -62,7 +93,7 @@ impl Ctx {
     }
 
     #[inline]
-    pub const fn session_id(&self) -> SessionId {
+    pub const fn session_id(&self) -> Option<SessionId> {
         self.session_id
     }
 
@@ -179,7 +210,7 @@ mod tests {
 
         assert_eq!(ctx.user_id(), p.user_id);
         assert_eq!(ctx.client_id(), p.client_id);
-        assert_eq!(ctx.session_id(), p.session_id);
+        assert_eq!(ctx.session_id(), Some(p.session_id));
         assert_eq!(ctx.perms(), p.perm_mask);
         assert_eq!(ctx.tenant_id(), TenantId::new(7));
         assert_eq!(ctx.region(), Region::Russia);

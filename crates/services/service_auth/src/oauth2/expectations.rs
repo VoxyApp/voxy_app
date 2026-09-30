@@ -29,26 +29,6 @@ pub struct AuthorizeExpectations<'a> {
     pub secret: &'a StateSecret,
 }
 
-/// Полные ожидания для `PackedAuthorizeState`, включая user.
-///
-/// Используется там, где user уже известен:
-/// `POST /login`, `GET/POST /authorize/confirm`, `/authorize/continue`.
-#[derive(Debug, Clone, Copy)]
-pub struct AuthorizeUserExpectations<'a> {
-    pub tenant_id: TenantId,
-    pub secret: &'a StateSecret,
-    pub user_id: UserId,
-}
-
-/// Ожидания при создании нового `PackedAuthorizeState` на `/authorize`.
-///
-/// Здесь мы ещё не распаковали state — валидируем, что он записан
-/// с правильным tenant'ом.
-#[derive(Debug, Clone, Copy)]
-pub struct AuthorizeRequestExpectations {
-    pub tenant_id: TenantId,
-}
-
 // =============================================================
 // PackedTokenState
 // =============================================================

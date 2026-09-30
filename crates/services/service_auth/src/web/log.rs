@@ -161,9 +161,10 @@ mod tests {
 
         let user_id = UserId::now_v7();
         let ctx = Ctx {
+            kind: crate::ctx::CtxKind::Access,
             user_id: Some(user_id),
             client_id: ClientId::now_v7(),
-            session_id: SessionId::now_v7(),
+            session_id: Some(SessionId::now_v7()),
             attributes: Attributes {
                 tenant_id: TenantId::new(1),
                 region: Region::Europe,

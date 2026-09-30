@@ -5,21 +5,21 @@ mod confirm;
 pub use confirm::{get_confirm_form, post_confirm_handler};
 
 use axum::{
+    Extension,
     extract::{Query, State},
     response::{IntoResponse, Redirect},
-    Extension,
 };
 use lib_web::{
+    Error, Result,
     auth::{
+        Prompt,
         errors::{AuthorizeError, MissingError},
         token::Attributes,
-        Prompt,
     },
     middleware::mw_auth::CtxW,
     oauth2::tenants::TenantCache,
-    protocol::{identifiers::TenantId, Flags, Region, TrustLevel},
+    protocol::{Flags, Region, TrustLevel, identifiers::TenantId},
     validate::Validated,
-    Error, Result,
 };
 use tower_cookies::Cookies;
 use tracing::debug;

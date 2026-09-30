@@ -14,7 +14,7 @@ async fn invalid_packed(pool: sqlx::PgPool) {
     let cookies = empty_cookies();
 
     let err = svc
-        .handle_continue("not-a-valid-packed", tenant, &cookies)
+        .handle_continue("not-a-valid-packed", tenant, None, &cookies)
         .await
         .unwrap_err();
 
@@ -42,9 +42,10 @@ async fn missing_cookie(pool: sqlx::PgPool) {
         false,
     );
 
+    // cookies без auth_secret, но с tmp — их и передаём
     let cookies_empty = empty_cookies();
     let err = svc
-        .handle_continue(&packed, tenant, &cookies_empty)
+        .handle_continue(&packed, tenant, None, &cookies_empty)
         .await
         .unwrap_err();
 
@@ -70,9 +71,10 @@ async fn tenant_mismatch(pool: sqlx::PgPool) {
 
     let (packed, _verifier) =
         make_packed_authorize_state(&svc, &cookies, ta, client, user_id, Prompt::Submit, false);
+    let ctx = ctx_from_tmp(&svc, &cookies).unwrap();
 
     let err = svc
-        .handle_continue(&packed, tb, &cookies)
+        .handle_continue(&packed, tb, Some(ctx), &cookies)
         .await
         .unwrap_err();
 
@@ -114,9 +116,10 @@ async fn require_consent_redirects_to_confirm(pool: sqlx::PgPool) {
         Prompt::Submit,
         false,
     );
+    let ctx = ctx_from_tmp(&svc, &cookies).unwrap();
 
     let outcome = svc
-        .handle_continue(&packed, tenant, &cookies)
+        .handle_continue(&packed, tenant, Some(ctx), &cookies)
         .await
         .unwrap();
     assert!(matches!(outcome, ContinueOutcome::RedirectToConfirm { .. }));
@@ -142,9 +145,10 @@ async fn no_consent_required_issues_code(pool: sqlx::PgPool) {
         Prompt::Submit,
         false,
     );
+    let ctx = ctx_from_tmp(&svc, &cookies).unwrap();
 
     let outcome = svc
-        .handle_continue(&packed, tenant, &cookies)
+        .handle_continue(&packed, tenant, Some(ctx), &cookies)
         .await
         .unwrap();
     match outcome {
@@ -186,9 +190,10 @@ async fn confirmed_with_require_consent_issues_code(pool: sqlx::PgPool) {
         Prompt::Submit,
         true,
     );
+    let ctx = ctx_from_tmp(&svc, &cookies).unwrap();
 
     let outcome = svc
-        .handle_continue(&packed, tenant, &cookies)
+        .handle_continue(&packed, tenant, Some(ctx), &cookies)
         .await
         .unwrap();
     assert!(matches!(outcome, ContinueOutcome::RedirectToClient { .. }));
@@ -214,9 +219,10 @@ async fn issues_one_shot_code(pool: sqlx::PgPool) {
         Prompt::Submit,
         false,
     );
+    let ctx = ctx_from_tmp(&svc, &cookies).unwrap();
 
     let outcome = svc
-        .handle_continue(&packed, tenant, &cookies)
+        .handle_continue(&packed, tenant, Some(ctx), &cookies)
         .await
         .unwrap();
     let code = match outcome {
@@ -255,9 +261,10 @@ async fn prompt_none_no_consent_issues_code(pool: sqlx::PgPool) {
 
     let (packed, _verifier) =
         make_packed_authorize_state(&svc, &cookies, tenant, client, user_id, Prompt::None, false);
+    let ctx = ctx_from_tmp(&svc, &cookies).unwrap();
 
     let outcome = svc
-        .handle_continue(&packed, tenant, &cookies)
+        .handle_continue(&packed, tenant, Some(ctx), &cookies)
         .await
         .unwrap();
     assert!(matches!(outcome, ContinueOutcome::RedirectToClient { .. }));
@@ -290,9 +297,10 @@ async fn prompt_none_require_consent_redirects_to_client_error(pool: sqlx::PgPoo
 
     let (packed, _verifier) =
         make_packed_authorize_state(&svc, &cookies, tenant, client, user_id, Prompt::None, false);
+    let ctx = ctx_from_tmp(&svc, &cookies).unwrap();
 
     let outcome = svc
-        .handle_continue(&packed, tenant, &cookies)
+        .handle_continue(&packed, tenant, Some(ctx), &cookies)
         .await
         .unwrap();
 
@@ -316,11 +324,12 @@ async fn prompt_none_no_user_redirects_to_client_error(pool: sqlx::PgPool) {
     let svc = make_oauth2_service(pool, redis).await;
     let cookies = empty_cookies();
 
-    // state без user — собираем вручную
+    // state без user — собираем вручную (без tmp в cookie)
     let packed = make_state_no_user(&cookies, &svc, tenant, client, Prompt::None);
 
+    // tmp нет — ctx = None
     let outcome = svc
-        .handle_continue(&packed, tenant, &cookies)
+        .handle_continue(&packed, tenant, None, &cookies)
         .await
         .unwrap();
 
@@ -349,6 +358,7 @@ async fn prompt_none_expired_state_returns_error(pool: sqlx::PgPool) {
 
     let (packed, _verifier) =
         make_packed_authorize_state(&svc, &cookies, tenant, client, user_id, Prompt::None, false);
+    let ctx = ctx_from_tmp(&svc, &cookies).unwrap();
 
     // Распакуем, сломаем exp, запакуем обратно.
     let mut state = PackedAuthorizeState::unpack(&packed, svc.crypto()).unwrap();
@@ -356,7 +366,7 @@ async fn prompt_none_expired_state_returns_error(pool: sqlx::PgPool) {
     let packed = state.pack(svc.crypto()).unwrap();
 
     let err = svc
-        .handle_continue(&packed, tenant, &cookies)
+        .handle_continue(&packed, tenant, Some(ctx), &cookies)
         .await
         .unwrap_err();
 
@@ -391,7 +401,7 @@ async fn prompt_none_missing_cookie_returns_error(pool: sqlx::PgPool) {
     let cookies_empty = empty_cookies();
 
     let err = svc
-        .handle_continue(&packed, tenant, &cookies_empty)
+        .handle_continue(&packed, tenant, None, &cookies_empty)
         .await
         .unwrap_err();
 

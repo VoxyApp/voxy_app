@@ -4,19 +4,24 @@ use sqlx::PgPool;
 
 #[cfg(feature = "dev")]
 pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
+    use axum::body::Bytes;
+    use grapple_pwd::ContentToHash;
     use lib_protocol::{
         Flags, PermMask, Region, TrustLevel,
         identifiers::{RoleId, UserId},
     };
-    
+
     use tracing::debug;
 
-    use crate::db::models::{
-        client::{DbClientDev, NewDbClientDev},
-        role::{DbRoleDev, NewDbRoleDev},
-        tenant::{DbTenantDev, NewDbTenantDev},
-        user::{DbUserDev, NewDbUserDev},
-        user_roles::DbUserRoleIdDev,
+    use crate::{
+        db::models::{
+            client::{DbClientDev, NewDbClientDev},
+            role::{DbRoleDev, NewDbRoleDev},
+            tenant::{DbTenantDev, NewDbTenantDev},
+            user::{DbUserDev, NewDbUserDev},
+            user_roles::DbUserRoleIdDev,
+        },
+        state::Hashers,
     };
 
     let tenant_id = TenantId::SERVICE;
@@ -102,6 +107,12 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
 
     // seed users
     debug!("seed users");
+    let hashers = Hashers::from_config()?;
+    let password = b"password1";
+    let content = ContentToHash::with_random_salt(Bytes::copy_from_slice(password));
+    let pwd_salt = content.salt;
+    let pwd_hash = hashers.pwd.hash(content).await?;
+
     DbUserDev::insert(
         pool,
         NewDbUserDev {
@@ -114,8 +125,8 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
             flags: Flags(0),
             is_active: true,
             is_deleted: false,
-            pwd_hash: None,
-            pwd_salt: None,
+            pwd_hash: Some(&pwd_hash),
+            pwd_salt,
             deleted_by: None,
         },
     )

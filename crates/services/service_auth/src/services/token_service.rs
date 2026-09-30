@@ -28,7 +28,7 @@ use lib_protocol::{
 use lib_token::{
     Attributes, Token, UserDataMask,
     keystore::KeyStore,
-    payload::{AccessPayload, CsrfPayload, IdPayload, Payload, RefreshPayload},
+    payload::{AccessPayload, CsrfPayload, IdPayload, Payload, RefreshPayload, TmpPayload},
 };
 
 use crate::config::service_config;
@@ -52,6 +52,26 @@ impl TokenService {
     // =====================================================================
     // Generate
     // =====================================================================
+
+    pub fn generate_tmp(
+        &self,
+        user_id: Option<UserId>,
+        client_id: ClientId,
+        tenant_id: TenantId,
+    ) -> Result<String> {
+        let ttl = crate::consts::oauth2::TMP_TOKEN_TTL_SEC;
+        let payload = TmpPayload::now(ttl, user_id, tenant_id, client_id);
+        self.sign(key_id::TMP, payload)
+    }
+
+    pub fn verify_tmp(&self, token_b64: &str) -> Result<TmpPayload> {
+        match self.verify(token_b64)? {
+            Payload::Tmp(p) => Ok(p),
+            _ => Err(Error::Token(lib_token::Error::InvalidToken(
+                "expected tmp token".into(),
+            ))),
+        }
+    }
 
     /// Access token — short-lived, carries perms + attributes.
     pub fn generate_access(

@@ -1,6 +1,6 @@
 use bytes::{Buf, Bytes};
 use lib_protocol::identifiers::KeyId;
-use serde::{de::Visitor, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::Visitor};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug)]
@@ -29,49 +29,45 @@ impl Header {
 
     #[inline(always)]
     pub const fn from_bytes(bytes: &[u8; Self::SIZE]) -> Option<Self> {
+        let Some(version) = Version::from_u8(bytes[0]) else {
+            return None;
+        };
+        let Some(payload_type) = PayloadType::from_u8(bytes[1]) else {
+            return None;
+        };
+        let Some(algorithm) = Algorithm::from_u8(bytes[2]) else {
+            return None;
+        };
+
         Some(Self {
-            version: match bytes[0] {
-                1 => Version::V1,
-                _ => return None,
-            },
-            payload_type: match bytes[1] {
-                1 => PayloadType::Access,
-                2 => PayloadType::Refresh,
-                3 => PayloadType::Id,
-                4 => PayloadType::Csrf,
-                _ => return None,
-            },
-            algorithm: match bytes[2] {
-                1 => Algorithm::Ed25519,
-                _ => return None,
-            },
+            version,
+            payload_type,
+            algorithm,
             key_id: KeyId(bytes[3]),
             flags: bytes[4],
         })
     }
 
     /// Извлечь Header из среза байт
-    pub fn from_slice(slice: &[u8]) -> Option<Self> {
+    pub const fn from_slice(slice: &[u8]) -> Option<Self> {
         if slice.len() < Self::SIZE {
             return None;
         }
 
+        let Some(version) = Version::from_u8(slice[0]) else {
+            return None;
+        };
+        let Some(payload_type) = PayloadType::from_u8(slice[1]) else {
+            return None;
+        };
+        let Some(algorithm) = Algorithm::from_u8(slice[2]) else {
+            return None;
+        };
+
         Some(Self {
-            version: match slice[0] {
-                1 => Version::V1,
-                _ => return None,
-            },
-            payload_type: match slice[1] {
-                1 => PayloadType::Access,
-                2 => PayloadType::Refresh,
-                3 => PayloadType::Id,
-                4 => PayloadType::Csrf,
-                _ => return None,
-            },
-            algorithm: match slice[2] {
-                1 => Algorithm::Ed25519,
-                _ => return None,
-            },
+            version,
+            payload_type,
+            algorithm,
             key_id: KeyId(slice[3]),
             flags: slice[4],
         })
@@ -129,22 +125,17 @@ impl<'de> Deserialize<'de> for Header {
                     return Err(E::invalid_length(bytes.len(), &self));
                 }
 
+                let version =
+                    Version::from_u8(bytes[0]).ok_or_else(|| E::custom("Invalid version"))?;
+                let payload_type = PayloadType::from_u8(bytes[1])
+                    .ok_or_else(|| E::custom("Invalid token type"))?;
+                let algorithm =
+                    Algorithm::from_u8(bytes[2]).ok_or_else(|| E::custom("Invalid algorithm"))?;
+
                 Ok(Header {
-                    version: match bytes[0] {
-                        1 => Version::V1,
-                        _ => return Err(E::custom("Invalid version")),
-                    },
-                    payload_type: match bytes[1] {
-                        1 => PayloadType::Access,
-                        2 => PayloadType::Refresh,
-                        3 => PayloadType::Id,
-                        4 => PayloadType::Csrf,
-                        _ => return Err(E::custom("Invalid token type")),
-                    },
-                    algorithm: match bytes[2] {
-                        1 => Algorithm::Ed25519,
-                        _ => return Err(E::custom("Invalid algorithm")),
-                    },
+                    version,
+                    payload_type,
+                    algorithm,
                     key_id: KeyId(bytes[3]),
                     flags: bytes[4],
                 })
@@ -161,10 +152,28 @@ pub enum Algorithm {
     Ed25519 = 1,
 }
 
+impl Algorithm {
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Ed25519),
+            _ => None,
+        }
+    }
+}
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum Version {
     V1 = 1,
+}
+
+impl Version {
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::V1),
+            _ => None,
+        }
+    }
 }
 
 #[repr(u8)]
@@ -174,13 +183,32 @@ pub enum PayloadType {
     Refresh = 2,
     Id = 3,
     Csrf = 4,
+    Tmp = 5,
+}
+
+impl PayloadType {
+    #[inline(always)]
+    const fn all_types() -> [Self; 5] {
+        [Self::Access, Self::Refresh, Self::Id, Self::Csrf, Self::Tmp]
+    }
+
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Access),
+            2 => Some(Self::Refresh),
+            3 => Some(Self::Id),
+            4 => Some(Self::Csrf),
+            5 => Some(Self::Tmp),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use lib_protocol::codec::{decode, encode, from_bytes, to_bytes, Encoder};
+    use lib_protocol::codec::{Encoder, decode, encode, from_bytes, to_bytes};
 
     // Вспомогательная функция для создания тестового header
     fn test_header() -> Header {
@@ -405,12 +433,7 @@ mod tests {
 
     #[test]
     fn test_all_token_types() {
-        let token_types = [
-            PayloadType::Access,
-            PayloadType::Refresh,
-            PayloadType::Id,
-            PayloadType::Csrf,
-        ];
+        let token_types = PayloadType::all_types();
 
         for &token_type in &token_types {
             let header = Header {
