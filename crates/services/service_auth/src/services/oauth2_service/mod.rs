@@ -13,7 +13,6 @@
 #[cfg(test)]
 mod tests;
 
-use axum::response::Response;
 use grapple_db::redis::Client as RedisClient;
 use lib_auth::{
     ClientSecret, CodeVerifier, Prompt, TokenType,
@@ -26,7 +25,7 @@ use lib_protocol::{
     identifiers::{ClientId, TenantId, UserId},
 };
 use lib_token::Attributes;
-use std::{hint, sync::Arc};
+use std::sync::Arc;
 use tower_cookies::Cookies;
 
 use crate::{
@@ -40,7 +39,7 @@ use crate::{
         store_token_secret, take_token_secret,
     },
     services::{ClientService, SessionService, TokenService, UserService, ValidatedUser},
-    web::{cookie, oauth2::htmx},
+    web::cookie,
 };
 
 // =============================================================

@@ -16,8 +16,16 @@ pub type Secret128 = Secret<128>;
 /// Хешируется через `Sha256Hash::from_secret` / `Blake3Hash::from_secret`.
 /// Для удобства есть алиасы `Secret8`, `Secret16`, `Secret32`, `Secret64`, `Secret128`.
 #[repr(transparent)]
-#[derive(Clone, PartialEq, Eq, Hash, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct Secret<const N: usize>(pub(crate) [u8; N]);
+
+impl<const N: usize> PartialEq for Secret<N> {
+    /// Constant-time comparison.
+    fn eq(&self, other: &Self) -> bool {
+        use subtle::ConstantTimeEq;
+        self.0.ct_eq(&other.0).into()
+    }
+}
 
 impl<const N: usize> Secret<N> {
     pub const fn len(&self) -> usize {
@@ -26,11 +34,6 @@ impl<const N: usize> Secret<N> {
 
     pub const fn zeroed() -> Self {
         Self([0; N])
-    }
-
-    pub fn ct_eq(&self, other: &Self) -> bool {
-        use subtle::ConstantTimeEq;
-        self.0.ct_eq(&other.0).into()
     }
 
     pub const fn from_bytes(bytes: [u8; N]) -> Self {

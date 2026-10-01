@@ -5,7 +5,7 @@ use crate::{ClientSecret, CodeChallengeMethod, CodeVerifier, Prompt, ResponseTyp
 use crate::{Error, Result};
 use grapple_utils::b64u;
 use lib_crypto::random::TryRandom;
-use lib_protocol::Lang;
+use lib_protocol::{Lang, PermMask};
 use reqwest::Client as HttpClient;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -44,7 +44,7 @@ impl AuthClient {
         }
     }
 
-    pub fn authorize_url(&self, perms_hex: Option<&str>, prompt: Prompt) -> Result<AuthorizeUrl> {
+    pub fn authorize_url(&self, perms: Option<PermMask>, prompt: Prompt) -> Result<AuthorizeUrl> {
         let state = State::try_rand()?;
         let verifier = CodeVerifier::try_rand()?;
         let challenge = verifier.to_challenge();
@@ -52,6 +52,7 @@ impl AuthClient {
         let client_id = self.client_id.to_string();
         let state_b64 = b64u::encode(state.as_bytes());
         let challenge_b64 = b64u::encode(challenge.as_bytes());
+        let perms_hex = perms.map(|v| v.to_hex());
 
         let url = UriBuilder::new(&self.base_url)
             .with_path("/authorize")

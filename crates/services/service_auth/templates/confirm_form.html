@@ -1,10 +1,10 @@
 <form
-    id="confirm-form"
+    id="confirmationForm"
     hx-post="/authorize/confirm"
-    hx-target="#confirm-form"
-    hx-swap="outerHTML"
+    hx-target="#error-message"
+    hx-swap="innerHTML"
     hx-disabled-elt="button[type=submit]"
-    hx-vals='js:{approved_perms: collectPermsHex()}'
+    hx-vals='js:{...collectPerms(), confirmed: true}'
 >
     <input type="hidden" name="packed" value="{{ packed }}" />
 
@@ -12,51 +12,59 @@
     <div class="no-select pretty p-default p-curve p-smooth p-fill">
         <input
             type="checkbox"
-            class="perm-checkbox"
-            value="{{ perm.value_hex }}"
+            name="approved_perms"
+            value="{{ perm.bit }}"
             checked
         />
         <div class="state p-success">
-            <label>{{ perm.name }}: {{ perm.description }}</label>
+            <label>
+                {{ perm.info.name }}: {{ perm.info.description }}
+            </label>
         </div>
     </div>
     {% endfor %}
 
     <div class="button-container">
-        <button type="submit" name="confirmed" value="false">Cancel</button>
-        <button type="submit" name="confirmed" value="true">Confirm</button>
+        <button
+            type="button"
+            hx-vals='js:{confirmed: false}'
+        >
+            Cancel
+        </button>
+        <button type="submit">Confirm</button>
     </div>
 
-    {% if let Some(err) = error %}
-    <div id="error-message" style="color: red">{{ err }}</div>
-    {% endif %}
+    <div id="error-message" style="color: red">
+        {% if let Some(error) = error %}{{ error }}{% endif %}
+    </div>
 </form>
 
 <script>
-    // Собираем PermMask из чекбоксов и упаковываем в hex (LE, 16 байт).
-    function collectPermsHex() {
-        const boxes = document.querySelectorAll(".perm-checkbox");
+    // Собираем PermMask из чекбоксов и отдаём двумя u64-блоками.
+    //
+    // `value` каждого чекбокса — номер бита (0..127). `1n << BigInt(...)`
+    // даёт маску; затем делим её на младшие и старшие 64 бита.
+    //
+    // Возвращаем `{ perms_lo, perms_hi }`. hx-vals подставит их
+    // в форму как `perms_lo=...&perms_hi=...`.
+    //
+    // Если ни один чекбокс не отмечен — оба поля = "0". Это
+    // `Some(0)` на сервере, что эквивалентно «отказался от всех прав»
+    // и приведёт к `access_denied`.
+    function collectPerms() {
+        const form = document.getElementById("confirmationForm");
+        const checked = form.querySelectorAll(
+            'input[name="approved_perms"]:checked'
+        );
+
         let mask = 0n;
-
-        boxes.forEach(cb => {
-            if (!cb.checked) return;
-
-            // value_hex — LE 16 байт hex, читаем как bigint.
-            const bytes = new Uint8Array(
-                cb.value.match(/../g).map(h => parseInt(h, 16))
-            );
-            const view = new DataView(bytes.buffer);
-            const lo = view.getBigUint64(0, true);
-            const hi = view.getBigUint64(8, true);
-            mask |= (hi << 64n) | lo;
+        checked.forEach((cb) => {
+            mask |= 1n << BigInt(cb.value);
         });
 
-        // Обратно в LE 16 байт hex.
-        const bytes = new Uint8Array(16);
-        const view = new DataView(bytes.buffer);
-        view.setBigUint64(0, mask & 0xFFFFFFFFFFFFFFFFn, true);
-        view.setBigUint64(8, mask >> 64n, true);
-
-        return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+        return {
+            perms_lo: (mask & 0xFFFFFFFFFFFFFFFFn).toString(),
+            perms_hi: (mask >> 64n).toString(),
+        };
     }
 </script>

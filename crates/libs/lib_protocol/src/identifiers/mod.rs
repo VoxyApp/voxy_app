@@ -375,7 +375,7 @@ impl From<TenantId> for u32 {
 
 impl fmt::Display for TenantId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.value)
+        write!(f, "TenantId({})", self.value)
     }
 }
 

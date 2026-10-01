@@ -1,6 +1,8 @@
 //! Общие типы данных
 
 use super::identifiers::{ChannelId, GuildId, UserId};
+#[cfg(feature = "envelope")]
+#[cfg(feature = "codec")]
 use bytes::Bytes;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 

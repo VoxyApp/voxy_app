@@ -241,14 +241,14 @@ mod benchmarks {
         // SHA256 ct_eq
         let start = Instant::now();
         for _ in 0..iterations {
-            let _ = sha_hash.ct_eq(&sha_hash);
+            let _ = sha_hash == sha_hash;
         }
         let sha256_duration = start.elapsed();
 
         // BLAKE3 ct_eq
         let start = Instant::now();
         for _ in 0..iterations {
-            let _ = blake_hash.ct_eq(&blake_hash);
+            let _ = blake_hash == blake_hash;
         }
         let blake3_duration = start.elapsed();
 

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::error::{Error, OAuth2Error, Result};
+use crate::error::{Error, OAuth2Error};
 use crate::services::OAuth2Service;
 use axum::extract::State;
 use axum::{Extension, Form, Json};
@@ -14,7 +14,6 @@ use tracing::debug;
 pub async fn token(
     State(oauth2_service): State<Arc<OAuth2Service>>,
     Extension(tenant_id): Extension<TenantId>,
-    headers: axum::http::HeaderMap,
     Form(req): Form<TokenRequest>,
 ) -> std::result::Result<Json<TokenResponse>, OAuth2Error> {
     debug!(grant_type = ?req.grant_type, "token");
@@ -95,20 +94,4 @@ fn token_err_to_oauth2(e: Error) -> OAuth2Error {
         // (в логах mw_response_map уже записал полный Debug)
         _ => OAuth2Error::InvalidRequest { field: None },
     }
-}
-
-// todo: вынести в middleware
-fn extract_client_ip(headers: &axum::http::HeaderMap) -> Option<String> {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .map(String::from)
-        .or_else(|| {
-            headers
-                .get("x-real-ip")
-                .and_then(|v| v.to_str().ok())
-                .map(String::from)
-        })
 }

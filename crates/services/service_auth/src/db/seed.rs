@@ -17,6 +17,7 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
         db::models::{
             client::{DbClientDev, NewDbClientDev},
             role::{DbRoleDev, NewDbRoleDev},
+            session::DbSession,
             tenant::{DbTenantDev, NewDbTenantDev},
             user::{DbUserDev, NewDbUserDev},
             user_roles::DbUserRoleIdDev,
@@ -36,6 +37,9 @@ pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
         DbRoleDev::delete_by_pk(pool, tenant_id, *role).await?;
     }
     DbUserDev::delete_by_pk(pool, tenant_id, user_id).await?;
+    for session in DbSession::find_all_by_user_id(pool, tenant_id, Some(user_id)).await? {
+        DbSession::delete_by_pk(pool, tenant_id, session.id()).await?;
+    }
     DbTenantDev::delete_by_pk(pool, tenant_id).await?;
 
     // seed tenants

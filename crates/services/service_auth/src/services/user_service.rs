@@ -1,5 +1,5 @@
 use grapple_pwd::{ContentToHash, Hasher, SchemeStatus};
-use lib_auth::errors::{AuthorizeError, LoginError, NotFoundError};
+use lib_auth::errors::{LoginError, NotFoundError};
 use lib_protocol::PermMask;
 use lib_protocol::bytes::Bytes;
 use lib_protocol::identifiers::{RoleId, TenantId, UserId};

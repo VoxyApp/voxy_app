@@ -172,10 +172,6 @@ macro_rules! define_binary_type {
                 pub const fn as_bytes(&self) -> [u8; $size] {
                     self.0.as_bytes()
                 }
-
-                pub fn constant_time_eq(&self, other: &Self) -> bool {
-                    self.0.ct_eq(&other.0)
-                }
             }
 
             impl lib_crypto::random::TryRandom for $name {
@@ -224,7 +220,7 @@ impl CodeChallengeMethod {
         match self {
             CodeChallengeMethod::S256 => {
                 let expected = CodeChallenge::from_verifier(verifier);
-                expected.constant_time_eq(challenge)
+                expected == *challenge
             }
         }
     }
@@ -441,7 +437,7 @@ impl CodeChallenge {
 
     pub fn verify(&self, verifier: &CodeVerifier) -> bool {
         let expected = Sha256Hash::from_secret(&verifier.0);
-        expected.ct_eq_bytes(self.0.as_ref())
+        expected.verify(&self.0)
     }
 }
 

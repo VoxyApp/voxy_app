@@ -6,10 +6,9 @@
 //! Идея: `validate` — единственная точка входа. Компилятор заставляет
 //! передать все поля expectations, поэтому забыть проверку невозможно.
 
+use crate::oauth2::StateSecret;
 use lib_auth::CodeVerifier;
 use lib_protocol::identifiers::{ClientId, TenantId, UserId};
-
-use crate::oauth2::{StateSecret, TokenSecret};
 
 // =============================================================
 // PackedAuthorizeState

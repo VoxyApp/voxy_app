@@ -188,6 +188,7 @@ pub enum PayloadType {
 
 impl PayloadType {
     #[inline(always)]
+    #[cfg(test)]
     const fn all_types() -> [Self; 5] {
         [Self::Access, Self::Refresh, Self::Id, Self::Csrf, Self::Tmp]
     }

@@ -108,7 +108,7 @@ pub async fn continue_authorize(
             cookie::remove_tmp_token(&cookies);
 
             let url = UriBuilder::new("/login")
-                .with_packed_str(&packed)
+                .with_packed_str(packed)
                 .build(false);
 
             Ok(Redirect::to(&url))
@@ -118,7 +118,7 @@ pub async fn continue_authorize(
             let path = match factor {
                 SecondFactor::Totp { .. } => "/authorize/totp",
             };
-            let url = UriBuilder::new(path).with_packed_str(&packed).build(false);
+            let url = UriBuilder::new(path).with_packed_str(packed).build(false);
 
             Ok(Redirect::to(&url))
         }

@@ -84,7 +84,7 @@ impl SessionRefreshCheck {
             return RefreshValidation::Dead(lib_auth::errors::SessionError::Expired.into());
         }
 
-        if !old_secret.hash().ct_eq_bytes(&self.refresh_hash) {
+        if old_secret.hash() != self.refresh_hash {
             return RefreshValidation::Compromised;
         }
 

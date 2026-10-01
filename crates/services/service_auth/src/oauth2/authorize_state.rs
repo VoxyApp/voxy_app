@@ -236,7 +236,7 @@ impl PackedAuthorizeState {
     }
 
     pub fn verify_secret(&self, secret: &StateSecret) -> bool {
-        secret.hash().ct_eq(&self.cookie_hash)
+        secret.hash() == self.cookie_hash
     }
 
     pub fn is_expired(&self) -> bool {

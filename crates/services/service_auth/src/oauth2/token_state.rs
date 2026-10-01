@@ -126,13 +126,11 @@ impl PackedTokenState {
 
     /// Проверить PKCE: `SHA256(verifier) == code_challenge`.
     pub fn verify_code_verifier(&self, verifier: &CodeVerifier) -> bool {
-        verifier
-            .to_challenge()
-            .constant_time_eq(&self.code_challenge)
+        verifier.to_challenge() == self.code_challenge
     }
 
     pub fn verify_secret(&self, secret: &TokenSecret) -> bool {
-        self.token_hash.ct_eq(&secret.hash()).into()
+        self.token_hash == secret.hash()
     }
 
     pub fn is_expired(&self) -> bool {

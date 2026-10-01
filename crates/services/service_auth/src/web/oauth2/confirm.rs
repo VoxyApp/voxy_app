@@ -41,15 +41,19 @@ use crate::web::oauth2::htmx;
 
 /// Одно право для отображения в форме.
 ///
-/// `value_hex` — готовая hex-строка (16 байт LE), которую шаблон положит
-/// в `value=""` чекбокса. Так избегаем `1u128 << bit` в Askama
-/// (не факт, что шаблонизатор умеет 128-битные числа).
+/// Шаблон кладёт `bit` в `value=""` чекбокса (например, `value="64"`),
+/// JS собирает `PermMask` из отмеченных битов.
 #[derive(Debug)]
 pub struct PermissionInfo {
     pub bit: u8,
-    pub value_hex: String,
-    pub name: &'static str,
-    pub description: &'static str,
+    pub info: BitInfo,
+}
+
+/// Описание одного бита прав.
+#[derive(Debug, Clone, Copy)]
+pub struct BitInfo {
+    name: &'static str,
+    description: &'static str,
 }
 
 /// Полная страница — отдаётся на `GET /authorize/confirm`.
@@ -70,7 +74,6 @@ pub struct ConfirmTemplate {
 #[derive(Template)]
 #[template(path = "confirm_form.html")]
 pub struct ConfirmFormTemplate {
-    pub client_id: String,
     pub packed: String,
     pub permissions: Vec<PermissionInfo>,
     pub error: Option<String>,
@@ -88,16 +91,51 @@ pub struct ConfirmParams {
 
 /// Form для POST /authorize/confirm.
 ///
-/// `approved_perms` приходит как hex-строка (16 байт LE) — её формирует
-/// `collectPermsHex()` в шаблоне. `None` означает «одобрить всё, что
-/// было в `granted_perms`» (упрощённый UX).
+/// `PermMask` передаётся двумя `u64`-блоками:
+/// - `perms_lo` — младшие 64 бита;
+/// - `perms_hi` — старшие 64 бита.
+///
+/// `None`/`None` означает «одобрить всё, что было в `granted_perms`»
+/// (упрощённый UX: юзер просто нажал Confirm, не снимая галочек).
+///
+/// Выбор `u64` вместо `u128`:
+/// - `serde_json` не умеет `u128` без `arbitrary_precision`;
+/// - `u64` — родной тип для JSON-чисел и для `Form`.
 #[derive(Debug, Deserialize)]
 pub struct ConfirmSubmit {
     pub packed: String,
+
+    /// Младшие 64 бита `PermMask`. Отсутствует, если поле не отправлено.
     #[serde(default)]
-    pub approved_perms: Option<String>,
+    pub perms_lo: Option<u64>,
+
+    /// Старшие 64 бита `PermMask`. Отсутствует, если поле не отправлено.
+    #[serde(default)]
+    pub perms_hi: Option<u64>,
+
     #[serde(default)]
     pub confirmed: bool,
+}
+
+impl ConfirmSubmit {
+    /// Собрать `PermMask` из двух блоков.
+    ///
+    /// Возвращает `None`, если **оба** блока не отправлены — это значит
+    /// «пользователь не выбрал ничего явно», и вызывающий должен взять
+    /// `auth_state.granted_perms`.
+    ///
+    /// Если отправлен хотя бы один блок — собираем маску (отсутствующий
+    /// блок считается нулём).
+    pub fn approved_mask(&self) -> Option<PermMask> {
+        match (self.perms_lo, self.perms_hi) {
+            (None, None) => None,
+            (lo, hi) => {
+                let lo = lo.unwrap_or(0) as u128;
+                let hi = hi.unwrap_or(0) as u128;
+                Some(PermMask(lo | (hi << 64)))
+            }
+        }
+    }
 }
 
 // =============================================================
@@ -214,21 +252,8 @@ pub async fn confirm_submit(
         )?));
     }
 
-    let approved = match form.approved_perms.as_deref() {
-        Some(hex) if !hex.is_empty() => match PermMask::from_hex(hex) {
-            Ok(m) => m,
-            Err(_) => {
-                let tmpl = ConfirmFormTemplate {
-                    client_id: auth_state.client_id().to_string(),
-                    packed: form.packed,
-                    permissions: describe_perms(auth_state.granted_perms),
-                    error: Some("Invalid permissions format".into()),
-                };
-                return Ok(Html(tmpl.render().map_err(|_| Error::RenderError)?).into_response());
-            }
-        },
-        _ => auth_state.granted_perms,
-    };
+    // `None` = «не выбрал ничего явно» → берём granted_perms из state.
+    let approved = form.approved_mask().unwrap_or(auth_state.granted_perms);
 
     if approved.is_empty() {
         return Ok(htmx::redirect(oauth2_service.oidc_error_url(
@@ -260,28 +285,152 @@ pub async fn confirm_submit(
 // Helpers
 // =============================================================
 
+/// Таблица описаний битов `PermMask`.
+///
+/// **Индекс = номер бита**, не порядковый номер. То есть если в
+/// `PermMask` бит 5 — это `chat.send`, пишите `t[5] = ...`, а не `t[2]`.
+///
+/// Незаполненные биты остаются `UNKNOWN`.
+const PERMS_TABLE: [BitInfo; 128] = {
+    const UNKNOWN: BitInfo = BitInfo {
+        name: "permission",
+        description: "Permission granted by this client",
+    };
+
+    let mut t = [UNKNOWN; 128];
+
+    t[0] = BitInfo {
+        name: "user.read",
+        description: "Read user data",
+    };
+    t[1] = BitInfo {
+        name: "user.write",
+        description: "Edit user data",
+    };
+
+    t
+};
+
 /// Превратить `PermMask` в список прав для формы.
 ///
-/// Пока — простой перебор битов без человекочитаемых имён.
-/// Когда появится словарь прав — заменить здесь.
-fn describe_perms(mask: PermMask) -> Vec<PermissionInfo> {
-    let mut out = Vec::new();
+/// Идёт **только по установленным битам** (`popcount` итераций),
+/// описания берёт из `PERMS_TABLE` (O(1)).
+pub fn describe_perms(mask: PermMask) -> Vec<PermissionInfo> {
+    let mut bits = mask.to_bits();
+    let mut out = Vec::with_capacity(bits.count_ones() as usize);
 
-    for bit in 0..128u8 {
-        if !mask.has_bit(bit) {
-            continue;
-        }
+    while bits != 0 {
+        let bit = bits.trailing_zeros() as u8;
+        bits &= bits - 1; // сбросить младший установленный бит
 
-        // Hex одного бита в LE 16 байт — то, что ждёт `collectPermsHex` в шаблоне.
-        let value_hex = lib_crypto::hex::encode(PermMask(1u128 << bit).to_bytes());
+        let info = PERMS_TABLE[bit as usize];
 
-        out.push(PermissionInfo {
-            bit,
-            value_hex,
-            name: "permission",
-            description: "Permission granted by this client",
-        });
+        out.push(PermissionInfo { bit, info });
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // =============================================================
+    // describe_perms
+    // =============================================================
+
+    #[test]
+    fn describe_perms_empty() {
+        let out = describe_perms(PermMask::none());
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn describe_perms_single() {
+        let out = describe_perms(PermMask::from_bits(1u128 << 3));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].bit, 3);
+    }
+
+    #[test]
+    fn describe_perms_multiple() {
+        let mask = (1u128 << 0) | (1u128 << 5) | (1u128 << 64) | (1u128 << 127);
+        let out = describe_perms(PermMask(mask));
+
+        let bits: Vec<u8> = out.iter().map(|p| p.bit).collect();
+        assert_eq!(bits, vec![0, 5, 64, 127]);
+    }
+
+    #[test]
+    fn describe_perms_full_has_128() {
+        let out = describe_perms(PermMask::all());
+        assert_eq!(out.len(), 128);
+        for (i, p) in out.iter().enumerate() {
+            assert_eq!(p.bit as usize, i);
+        }
+    }
+
+    // =============================================================
+    // approved_mask
+    // =============================================================
+
+    #[test]
+    fn approved_mask_both_none() {
+        let form = ConfirmSubmit {
+            packed: String::new(),
+            perms_lo: None,
+            perms_hi: None,
+            confirmed: true,
+        };
+        assert!(form.approved_mask().is_none());
+    }
+
+    #[test]
+    fn approved_mask_lo_only() {
+        let form = ConfirmSubmit {
+            packed: String::new(),
+            perms_lo: Some(0b1011),
+            perms_hi: None,
+            confirmed: true,
+        };
+        assert_eq!(form.approved_mask().unwrap().to_bits(), 0b1011);
+    }
+
+    #[test]
+    fn approved_mask_hi_only() {
+        let form = ConfirmSubmit {
+            packed: String::new(),
+            perms_lo: None,
+            perms_hi: Some(0b1011),
+            confirmed: true,
+        };
+        // 0b1011 << 64
+        let expected = 0b1011u128 << 64;
+        assert_eq!(form.approved_mask().unwrap().to_bits(), expected);
+    }
+
+    #[test]
+    fn approved_mask_both() {
+        let form = ConfirmSubmit {
+            packed: String::new(),
+            perms_lo: Some(0b1011),
+            perms_hi: Some(0b0010),
+            confirmed: true,
+        };
+        // 0b0010 << 64 | 0b1011
+        let expected = (0b0010u128 << 64) | 0b1011;
+        assert_eq!(form.approved_mask().unwrap().to_bits(), expected);
+    }
+
+    #[test]
+    fn approved_mask_zero_is_some() {
+        // Явный ноль отличается от «не выбрано»: Some(PermMask(0)).
+        let form = ConfirmSubmit {
+            packed: String::new(),
+            perms_lo: Some(0),
+            perms_hi: Some(0),
+            confirmed: true,
+        };
+        assert_eq!(form.approved_mask().unwrap().to_bits(), 0);
+    }
 }

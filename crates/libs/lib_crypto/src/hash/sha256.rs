@@ -2,9 +2,10 @@ use rand::{TryRng, rngs::SysRng};
 
 use crate::{random::TryRandom, secret::Secret32};
 
+pub type Sha256Bytes = [u8; Sha256Hash::LEN];
+
 /// Структура фиксированного размера
 /// Для хранения и валидации `Sha256` хэша
-
 #[derive(Debug, Clone, Copy, Eq, Hash)]
 pub struct Sha256Hash {
     b1: i32,
@@ -34,7 +35,7 @@ impl Sha256Hash {
     pub const LEN: usize = 32;
 
     /// Создает из массива 32 байт (little-endian)
-    pub const fn from_bytes(bytes: &[u8; Self::LEN]) -> Self {
+    pub const fn from_bytes(bytes: &Sha256Bytes) -> Self {
         // Разбиваем 32 байта на 8 i32 (little-endian)
         let b1 = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         let b2 = i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
@@ -85,7 +86,7 @@ impl Sha256Hash {
     }
 
     /// Конвертирует обратно в массив байт (little-endian)
-    pub const fn as_bytes_array(&self) -> [u8; Self::LEN] {
+    pub const fn as_bytes_array(&self) -> Sha256Bytes {
         let b1_bytes = self.b1.to_le_bytes();
         let b2_bytes = self.b2.to_le_bytes();
         let b3_bytes = self.b3.to_le_bytes();
@@ -131,26 +132,10 @@ impl Sha256Hash {
         ]
     }
 
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    pub fn as_bytes(&self) -> &Sha256Bytes {
         // SAFETY: Sha256Hash имеет точно такую же память как [u8; 32]
         // 8 × i32 = 32 байта, выровнено правильно
-        unsafe { &*(self as *const Self as *const [u8; 32]) }
-    }
-
-    /// Быстрое сравнение двух хэшей (constant-time)
-    pub fn ct_eq(&self, other: &Self) -> bool {
-        use subtle::ConstantTimeEq;
-
-        let a = self.as_bytes();
-        let b = other.as_bytes();
-        a.ct_eq(b).into()
-    }
-
-    // сравнение с сырыми байтами
-    pub fn ct_eq_bytes(&self, other_bytes: &[u8; 32]) -> bool {
-        use subtle::ConstantTimeEq;
-        let self_bytes = self.as_bytes();
-        self_bytes.ct_eq(other_bytes).into()
+        unsafe { &*(self as *const Self as *const Sha256Bytes) }
     }
 
     /// Создает хэш из секрета (non-const версия)
@@ -163,24 +148,37 @@ impl Sha256Hash {
     /// Проверяет секрет против хэша
     pub fn verify(&self, secret: &Secret32) -> bool {
         use sha2::{Digest, Sha256};
+        let computed: Sha256Bytes = Sha256::digest(secret.as_ref()).into();
+        self == &computed
+    }
+}
+
+// Реализуем ct_eq
+impl PartialEq<Self> for Sha256Hash {
+    /// Constant-time comparison.
+    fn eq(&self, other: &Self) -> bool {
         use subtle::ConstantTimeEq;
+        self.as_bytes().ct_eq(other.as_bytes()).into()
+    }
+}
 
-        let computed: [u8; Self::LEN] = Sha256::digest(secret.as_ref()).into();
-        let self_bytes = self.as_bytes();
-
-        self_bytes.ct_eq(&computed).into()
+impl PartialEq<Sha256Bytes> for Sha256Hash {
+    /// Constant-time comparison.
+    fn eq(&self, other: &Sha256Bytes) -> bool {
+        use subtle::ConstantTimeEq;
+        self.as_bytes().ct_eq(other).into()
     }
 }
 
 // Реализуем From<[u8; 32]>
-impl From<[u8; Self::LEN]> for Sha256Hash {
-    fn from(bytes: [u8; Self::LEN]) -> Self {
+impl From<Sha256Bytes> for Sha256Hash {
+    fn from(bytes: Sha256Bytes) -> Self {
         Self::from_bytes(&bytes)
     }
 }
 
-impl From<&[u8; Self::LEN]> for Sha256Hash {
-    fn from(bytes: &[u8; Self::LEN]) -> Self {
+impl From<&Sha256Bytes> for Sha256Hash {
+    fn from(bytes: &Sha256Bytes) -> Self {
         Self::from_bytes(bytes)
     }
 }
@@ -276,12 +274,6 @@ impl<'de> serde::Deserialize<'de> for Sha256Hash {
 impl std::fmt::Display for Sha256Hash {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", hex::encode(self.as_bytes()))
-    }
-}
-
-impl PartialEq for Sha256Hash {
-    fn eq(&self, other: &Self) -> bool {
-        self.ct_eq(other)
     }
 }
 

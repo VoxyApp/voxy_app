@@ -27,9 +27,7 @@ async fn main() -> Result<()> {
         (1 << 1), // user-write
     );
 
-    let perms_hex = perms.to_hex();
-
-    let auth = client.authorize_url(Some(&perms_hex), Prompt::Submit)?;
+    let auth = client.authorize_url(Some(perms), Prompt::Submit)?;
     let expected_state = auth.state.to_base64();
 
     println!("=== OAuth 2.0 Authorization ===");

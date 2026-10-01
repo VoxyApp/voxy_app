@@ -1,8 +1,8 @@
 use lib_crypto::StateCrypto;
+use service_auth::service_config;
 use service_auth::state::AppState;
 use service_auth::web::init;
 use service_auth::{Result, db, web};
-use service_auth::service_config;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
