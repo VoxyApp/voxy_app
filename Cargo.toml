@@ -4,6 +4,7 @@ resolver = "3"
 members = [
     # -- Application Libraries
     "crates/libs/lib_audio",
+    "crates/libs/lib_common",
     "crates/libs/lib_sqlx",
     "crates/libs/lib_crypto",
     "crates/libs/lib_protocol",
@@ -16,6 +17,7 @@ members = [
     # -- Application Services
     "crates/services/service_auth",
     "crates/services/service_voice",
+    "crates/services/service_messages",
 
     # -- Tools
     # "crates/tools/gen_key",
@@ -61,6 +63,7 @@ lib_quic     = { path = "crates/libs/lib_quic",     default-features = false }
 lib_nats     = { path = "crates/libs/lib_nats",     default-features = false }
 lib_sqlx     = { path = "crates/libs/lib_sqlx",     default-features = false }
 lib_crypto   = { path = "crates/libs/lib_crypto",   default-features = false }
+lib_common   = { path = "crates/libs/lib_common",   default-features = false }
 
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)
@@ -147,6 +150,7 @@ scopeguard = "1.2.0"
 paste = "1"
 async-trait = "0.1"
 indexmap = "2"
+dashmap = "6.2"
 bincode = "2"
 enum_dispatch = "0.3"
 moka = { version = "0.12", features = ["future"] }

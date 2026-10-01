@@ -12,6 +12,8 @@ use std::sync::Arc;
 use axum::extract::FromRef;
 use grapple_db::redis::Client as RedisClient;
 use grapple_pwd::Hasher;
+use lib_common::clients::ClientsCache;
+use lib_common::tenants::TenantCache;
 use lib_crypto::sym::StateCrypto;
 use lib_sqlx::sqlx::PgPool;
 use lib_token::keystore::KeyStore;
@@ -19,7 +21,6 @@ use lib_token::keystore::KeyStore;
 use crate::error::Result;
 use crate::service_config;
 use crate::services::{ClientService, OAuth2Service, SessionService, TokenService, UserService};
-use crate::web::{AllowedClients, TenantCache};
 
 // =============================================================
 // Hashers
@@ -76,7 +77,7 @@ pub struct AppState {
     pub ks: Arc<KeyStore>,
     pub crypto: Arc<StateCrypto>,
     pub tenants: TenantCache,
-    pub allowed_clients: Arc<AllowedClients>,
+    pub clients_cache: ClientsCache,
 
     pub users: Arc<UserService>,
     pub clients: Arc<ClientService>,
@@ -92,7 +93,7 @@ impl AppState {
         ks: Arc<KeyStore>,
         crypto: Arc<StateCrypto>,
         tenants: TenantCache,
-        allowed_clients: Arc<AllowedClients>,
+        clients_cache: ClientsCache,
     ) -> Result<Self> {
         let hashers = Hashers::from_config()?;
         hashers.log();
@@ -119,7 +120,7 @@ impl AppState {
             ks,
             crypto,
             tenants,
-            allowed_clients,
+            clients_cache,
             users,
             clients,
             sessions,
@@ -182,9 +183,9 @@ impl FromRef<AppState> for Arc<StateCrypto> {
     }
 }
 
-impl FromRef<AppState> for Arc<AllowedClients> {
+impl FromRef<AppState> for ClientsCache {
     fn from_ref(state: &AppState) -> Self {
-        state.allowed_clients.clone()
+        state.clients_cache.clone()
     }
 }
 

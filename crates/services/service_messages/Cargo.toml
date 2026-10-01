@@ -1,0 +1,55 @@
+[package]
+name = "service_messages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# -- My Libs
+grapple_utils = { workspace = true }
+grapple_db = { workspace = true }
+
+# -- External
+
+# -- Internal App Libs
+lib_protocol = {
+    workspace = true,
+    features = ["envelope", "quinn", "commands", "events", "state", "handler"]}
+lib_quic = { workspace = true }
+lib_nats = { workspace = true }
+lib_crypto = { workspace = true }
+lib_common = { workspace = true }
+lib_token = { workspace = true }
+lib_utils = { workspace = true }
+
+# -- Async
+tokio = { workspace = true }
+futures = { workspace = true }
+
+# -- Tracing
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# -- JSON
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_qs = { workspace = true }
+serde_with = { workspace = true }
+
+# -- Other
+derive_more = { workspace = true }
+serde_repr = { workspace = true }
+serde_bytes = { workspace = true }
+
+#Other
+crossfire = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }

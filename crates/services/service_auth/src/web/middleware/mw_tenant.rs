@@ -5,10 +5,9 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use lib_common::tenants::TenantCache;
 use lib_protocol::identifiers::TenantId;
 use tracing::debug;
-
-use crate::web::TenantCache;
 
 pub async fn mw_tenant(
     State(tenants): State<TenantCache>,

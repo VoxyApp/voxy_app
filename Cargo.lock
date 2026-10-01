@@ -2731,6 +2731,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lib_common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dashmap",
+ "derive_more",
+ "lib_protocol",
+ "tracing",
+]
+
+[[package]]
 name = "lib_crypto"
 version = "0.1.0"
 dependencies = [
@@ -4421,6 +4432,7 @@ dependencies = [
  "grapple_utils",
  "hmac 0.12.1",
  "lib_auth",
+ "lib_common",
  "lib_crypto",
  "lib_protocol",
  "lib_sqlx",
@@ -4475,6 +4487,34 @@ dependencies = [
  "tracing-subscriber",
  "vibraudio",
  "winapi",
+]
+
+[[package]]
+name = "service_messages"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossfire",
+ "derive_more",
+ "futures",
+ "grapple_db",
+ "grapple_utils",
+ "lib_common",
+ "lib_crypto",
+ "lib_nats",
+ "lib_protocol",
+ "lib_quic",
+ "lib_token",
+ "lib_utils",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "serde_qs",
+ "serde_repr",
+ "serde_with",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -11,6 +11,8 @@ use axum::extract::State;
 use axum::http::Request;
 use axum::http::request::Parts;
 use axum::{body::Body, extract::FromRequestParts, middleware::Next, response::Response};
+use lib_common::clients::ClientsCache;
+use lib_common::tenants::TenantCache;
 use lib_protocol::identifiers::TenantId;
 use std::sync::Arc;
 use tower_cookies::Cookies;
@@ -18,8 +20,6 @@ use tracing::debug;
 
 use crate::ctx::{Ctx, CtxError};
 use crate::error::{Error, Result};
-use crate::web::AllowedClients;
-use crate::web::TenantCache;
 use crate::web::cookie;
 use lib_token::keystore::KeyStore;
 use lib_token::payload::Payload;
@@ -30,7 +30,7 @@ use lib_token::payload::Payload;
 
 pub async fn mw_ctx_resolver(
     State(ks): State<Arc<KeyStore>>,
-    State(allowed_clients): State<Arc<AllowedClients>>,
+    State(clients_cache): State<ClientsCache>,
     State(tenants): State<TenantCache>,
     Extension(tenant_id): Extension<TenantId>,
     cookies: Cookies,
@@ -47,7 +47,7 @@ pub async fn mw_ctx_resolver(
         debug!("TMP TOKEN EXTRACTED FROM COOKIES");
 
         let ctx_ext_result =
-            ctx_resolve_with_token(&ks, &allowed_clients, &tenants, token, tenant_id).await;
+            ctx_resolve_with_token(&ks, &clients_cache, &tenants, token, tenant_id).await;
 
         if ctx_ext_result.is_err() {
             cookie::remove_tmp_token(&cookies);
@@ -64,7 +64,7 @@ pub async fn mw_ctx_resolver(
         debug!("TOKEN EXTRACTED FROM COOKIES");
 
         let ctx_ext_result =
-            ctx_resolve_with_token(&ks, &allowed_clients, &tenants, &token, tenant_id).await;
+            ctx_resolve_with_token(&ks, &clients_cache, &tenants, &token, tenant_id).await;
 
         if ctx_ext_result.is_err() {
             cookie::remove_access_token(&cookies);
@@ -85,7 +85,7 @@ pub async fn mw_ctx_resolver(
                 debug!("TOKEN EXTRACTED FROM HEADERS");
 
                 let ctx_ext_result =
-                    ctx_resolve_with_token(&ks, &allowed_clients, &tenants, token, tenant_id).await;
+                    ctx_resolve_with_token(&ks, &clients_cache, &tenants, token, tenant_id).await;
 
                 let mut req = Request::from_parts(parts, body);
                 req.extensions_mut().insert(ctx_ext_result);
@@ -105,7 +105,7 @@ pub async fn mw_ctx_resolver(
 
 async fn ctx_resolve_with_token(
     ks: &KeyStore,
-    allowed_clients: &AllowedClients,
+    allowed_clients: &ClientsCache,
     tenants_cache: &TenantCache,
     token: &str,
     header_tenant: TenantId,
@@ -248,10 +248,8 @@ mod tests {
             .to_base64()
     }
 
-    fn allowed_with(
-        clients: impl IntoIterator<Item = (TenantId, ClientId)>,
-    ) -> Arc<AllowedClients> {
-        Arc::new(AllowedClients::new(clients.into_iter().collect()))
+    fn allowed_with(clients: impl IntoIterator<Item = (TenantId, ClientId)>) -> ClientsCache {
+        ClientsCache::new(clients.into_iter().collect())
     }
 
     fn tenants_with(ids: impl IntoIterator<Item = TenantId>) -> TenantCache {

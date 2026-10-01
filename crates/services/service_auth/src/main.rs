@@ -1,7 +1,7 @@
 use lib_crypto::StateCrypto;
+use service_auth::init;
 use service_auth::service_config;
 use service_auth::state::AppState;
-use service_auth::web::init;
 use service_auth::{Result, db, web};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,7 +36,7 @@ async fn main() -> Result<()> {
 
     // ---- Caches ----
     let tenants = init::init_tenants(&pool).await?;
-    let allowed_clients = init::init_clients(&pool, &redis).await?;
+    let allowed_clients = init::init_clients(&pool).await?;
 
     // ---- Crypto ----
     let crypto = StateCrypto::random();

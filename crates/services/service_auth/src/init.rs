@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use dashmap::DashSet;
 use grapple_db::redis::Client as RedisClient;
+use lib_common::{clients::ClientsCache, tenants::TenantCache};
 use lib_protocol::{
     identifiers::{ClientId, TenantId},
     uuid,
@@ -18,7 +20,6 @@ use tracing_subscriber::util::SubscriberInitExt;
 use crate::consts::key_id;
 use crate::db::models::tenant::DbTenantInit;
 use crate::error::{Error, Result};
-use crate::web::{AllowedClients, TenantCache};
 
 pub fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -106,7 +107,7 @@ pub async fn init_tenants(pool: &PgPool) -> Result<TenantCache> {
 // AllowedClients
 // =============================================================
 
-pub async fn init_clients(pool: &PgPool, redis: &RedisClient) -> Result<Arc<AllowedClients>> {
+pub async fn init_clients(pool: &PgPool) -> Result<ClientsCache> {
     tracing::info!("loading allowed clients...");
 
     let rows: Vec<(i64, uuid::Uuid)> =
@@ -114,16 +115,12 @@ pub async fn init_clients(pool: &PgPool, redis: &RedisClient) -> Result<Arc<Allo
             .fetch_all(pool)
             .await?;
 
-    let client_ids: HashSet<(TenantId, ClientId)> = rows
+    let client_ids: DashSet<(TenantId, ClientId)> = rows
         .into_iter()
         .map(|(tenant_id, id)| (TenantId::from_db(tenant_id), ClientId::from_db(id)))
         .collect();
 
     tracing::info!(?client_ids, "Allowed clients");
 
-    let allowed_clients = Arc::new(AllowedClients::new(client_ids));
-
-    redis.set(allowed_clients.as_ref()).await?;
-
-    Ok(allowed_clients)
+    Ok(ClientsCache::new(client_ids))
 }

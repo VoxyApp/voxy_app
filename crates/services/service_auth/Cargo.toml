@@ -26,6 +26,7 @@ lib_protocol = {
     workspace = true,
     features = ["types"]}
 lib_crypto = { workspace = true }
+lib_common = { workspace = true }
 lib_auth = { workspace = true }
 lib_token = { workspace = true }
 lib_sqlx = { workspace = true, features = ["filter"] }
@@ -60,7 +61,6 @@ serde_json = { workspace = true }
 serde_with = { workspace = true }
 
 #Other
-dashmap = "6.2"
 derive_more = { workspace = true }
 strum_macros = { workspace = true }
 chrono = { workspace = true }
@@ -69,6 +69,7 @@ subtle = { workspace = true }
 thiserror = { workspace = true }
 url = { workspace = true }
 regex = { workspace = true }
+dashmap = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }

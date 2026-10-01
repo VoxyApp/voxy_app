@@ -3,11 +3,10 @@
 //! Заполняется один раз при старте из PostgreSQL. Используется
 //! `tenant_middleware` для резолва `X-Tenant-Id` → `TenantId`.
 
-use std::sync::Arc;
-
 use dashmap::DashMap;
 use dashmap::mapref::one::Ref;
 use lib_protocol::identifiers::TenantId;
+use std::sync::Arc;
 use tracing::debug;
 
 #[derive(Debug, Clone, Default)]

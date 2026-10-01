@@ -66,6 +66,7 @@ mod tests {
     use crate::test_utils::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
+    use lib_common::clients::ClientsCache;
     use lib_protocol::identifiers::{IdUuid, TenantId};
     use tower::ServiceExt;
 
@@ -207,10 +208,10 @@ mod tests {
 
         // Готовим client_id и кладём его в allow-list
         let client_id = lib_protocol::identifiers::ClientId::now_v7();
-        let mut allowed = crate::web::AllowedClients::default();
-        allowed.add(TenantId::SERVICE, client_id);
+        let mut clients_cache = ClientsCache::default();
+        clients_cache.add(TenantId::SERVICE, client_id);
         let state = crate::state::AppState {
-            allowed_clients: std::sync::Arc::new(allowed),
+            clients_cache,
             ..state
         };
 

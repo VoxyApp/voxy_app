@@ -1,65 +1,48 @@
 //! Cache of allowed OAuth2 client_ids.
-//!
-//! Заполняется при старте из PostgreSQL, живёт в Redis.
-//! `mw_ctx_resolver` проверяет, что `client_id` из access-токена в списке.
 
-use std::collections::HashSet;
-
-use grapple_db::redis::{self, RedisModel, macros::FromRedisValue};
+use dashmap::DashSet;
 use lib_protocol::identifiers::{ClientId, TenantId};
-use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, sync::Arc};
 
-const REDIS_KEY: &str = "allowed_clients";
-
-#[derive(Debug, Clone, Serialize, Deserialize, FromRedisValue, Default)]
-pub struct AllowedClients {
-    clients: HashSet<(TenantId, ClientId)>,
+#[derive(Debug, Default)]
+struct ClientsCacheInner {
+    clients: DashSet<(TenantId, ClientId)>,
 }
 
-impl AllowedClients {
-    pub fn new(clients: HashSet<(TenantId, ClientId)>) -> Self {
-        Self { clients }
+#[derive(Debug, Clone, Default)]
+pub struct ClientsCache {
+    inner: Arc<ClientsCacheInner>,
+}
+
+impl ClientsCache {
+    pub fn new(clients: DashSet<(TenantId, ClientId)>) -> Self {
+        Self {
+            inner: Arc::new(ClientsCacheInner { clients }),
+        }
     }
 
     pub fn is_allowed(&self, tenant_id: TenantId, client_id: ClientId) -> bool {
-        self.clients.contains(&(tenant_id, client_id))
+        self.inner.clients.contains(&(tenant_id, client_id))
     }
 
-    pub fn clients(&self) -> &HashSet<(TenantId, ClientId)> {
-        &self.clients
+    pub fn clients(&self) -> &DashSet<(TenantId, ClientId)> {
+        &self.inner.clients
     }
 
-    pub fn add(&mut self, tenant_id: TenantId, client: ClientId) {
-        self.clients.insert((tenant_id, client));
+    pub fn add(&self, tenant_id: TenantId, client: ClientId) {
+        self.inner.clients.insert((tenant_id, client));
     }
 
-    pub fn remove(&mut self, tenant_id: TenantId, client: ClientId) {
-        self.clients.remove(&(tenant_id, client));
+    pub fn remove(&self, tenant_id: TenantId, client: ClientId) {
+        self.inner.clients.remove(&(tenant_id, client));
     }
 
     pub fn len(&self) -> usize {
-        self.clients.len()
+        self.inner.clients.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.clients.is_empty()
-    }
-}
-
-impl RedisModel for AllowedClients {
-    type Key = &'static str;
-    type Value = String;
-
-    fn key(&self) -> redis::Result<Self::Key> {
-        Ok(REDIS_KEY)
-    }
-
-    fn key_ref(&self) -> &Self::Key {
-        &REDIS_KEY
-    }
-
-    fn value_ref(&self) -> &Self::Value {
-        unimplemented!("AllowedClients uses FromRedisValue, not value_ref")
+        self.inner.clients.is_empty()
     }
 }
 
@@ -70,7 +53,7 @@ mod tests {
 
     #[test]
     fn add_remove_contains() {
-        let mut set = AllowedClients::default();
+        let mut set = ClientsCache::default();
         let tenant_id = TenantId::new(3);
         let c1 = ClientId::now_v7();
         let c2 = ClientId::now_v7();
@@ -90,7 +73,7 @@ mod tests {
 
     #[test]
     fn add_remove_contains_cross_tenant() {
-        let mut set = AllowedClients::default();
+        let mut set = ClientsCache::default();
 
         let ta = TenantId::new(3);
         let tb = TenantId::new(4);
@@ -135,7 +118,7 @@ mod tests {
 
     #[test]
     fn add_is_idempotent_within_tenant() {
-        let mut set = AllowedClients::default();
+        let mut set = ClientsCache::default();
         let t = TenantId::new(3);
         let c = ClientId::now_v7();
 
@@ -152,7 +135,7 @@ mod tests {
 
         let c1 = ClientId::now_v7();
         let c2 = ClientId::now_v7();
-        let set = AllowedClients::new([(tenant_id, c1), (tenant_id, c2)].into_iter().collect());
+        let set = ClientsCache::new([(tenant_id, c1), (tenant_id, c2)].into_iter().collect());
 
         assert_eq!(set.len(), 2);
         assert!(set.is_allowed(tenant_id, c1));

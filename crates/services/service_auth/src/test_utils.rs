@@ -26,6 +26,8 @@ use crate::{
     state::Hashers,
 };
 use grapple_db::redis::Client as RedisClient;
+use lib_common::clients::ClientsCache;
+use lib_common::tenants::TenantCache;
 use lib_crypto::random::TryRandom;
 use lib_crypto::sym::StateCrypto;
 use lib_protocol::identifiers::{RoleId, SessionId};
@@ -521,8 +523,9 @@ pub async fn make_app_state(pool: PgPool) -> crate::state::AppState {
     let redis = make_redis().await;
     let ks = make_keystore().await;
     let crypto = StateCrypto::random();
-    let tenants = crate::web::TenantCache::new();
-    let allowed = std::sync::Arc::new(crate::web::AllowedClients::default());
+    let tenants = TenantCache::new();
+    let clients_cache = ClientsCache::default();
 
-    crate::state::AppState::new(pool, redis, ks, crypto, tenants, allowed).expect("AppState::new")
+    crate::state::AppState::new(pool, redis, ks, crypto, tenants, clients_cache)
+        .expect("AppState::new")
 }

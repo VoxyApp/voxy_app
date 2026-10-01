@@ -3,7 +3,7 @@
 
 [env]
 # ==================== LOGGING CONFIGURATION ====================
-RUST_LOG = "service_auth=debug,lib_token=warn,lib_protocol=warn,lib_auth=debug,sqlx=warn"
+RUST_LOG = "service_auth=debug,service_messages=debug,lib_token=warn,lib_protocol=warn,lib_auth=debug,sqlx=warn"
 
 # ==================== DB CONFIGURATION ====================
 POSTGRES_DATABASE_URL = "postgres://app_user:dev_only_pwd@127.0.0.1:5434/app_db"
