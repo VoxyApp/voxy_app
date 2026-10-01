@@ -308,12 +308,8 @@ impl TokenId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default, Hash)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Hash)]
 #[repr(transparent)]
-// todo: error here, cant resialize u32
-// #[cfg_attr(feature = "scylla",
-//     charybdis::macros::charybdis_udt_model(type_name = tenant_id)
-// )]
 pub struct TenantId {
     value: u32,
 }
@@ -373,9 +369,15 @@ impl From<TenantId> for u32 {
     }
 }
 
-impl fmt::Display for TenantId {
+impl fmt::Debug for TenantId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "TenantId({})", self.value)
+    }
+}
+
+impl fmt::Display for TenantId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "t_{}", self.value)
     }
 }
 

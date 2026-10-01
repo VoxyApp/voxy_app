@@ -1,146 +1,167 @@
 use lib_auth::{
     Error, Prompt, Result,
     client::{AuthClient, AuthConfig, parse_query_to_hashmap},
-    token::TokenResponse,
+    token::{Token, TokenResponse},
 };
 use lib_protocol::{
     Lang, PermMask,
     identifiers::{ClientId, IdUuid},
 };
+use lib_token::Payload;
 use std::io::stdin;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config = AuthConfig {
+    let client = AuthClient::new(AuthConfig {
         base_url: "http://localhost:8001".to_string(),
         client_id: ClientId::from_u128(333),
         client_secret: None, // public client
         redirect_uri: "http://localhost:8002/callback".to_string(),
         lang: Lang::Ru,
-    };
+    });
 
-    let client = AuthClient::new(config);
-
-    // Шаг 1: Получить URL авторизации
-    let perms = PermMask::from_bits(
-        (1 << 0) | // user-read
-        (1 << 1), // user-write
-    );
+    // ============================================================
+    // Step 1: Authorize URL
+    // ============================================================
+    let perms = PermMask::from_bits((1 << 0) | (1 << 1));
 
     let auth = client.authorize_url(Some(perms), Prompt::Submit)?;
     let expected_state = auth.state.to_base64();
 
-    println!("=== OAuth 2.0 Authorization ===");
-    println!("CSRF token: {}", expected_state);
-    println!(
-        "Code challenge: {}",
-        auth.verifier.to_challenge().to_base64()
-    );
-    println!("Code verifier: {}", auth.verifier.to_base64());
-    println!("\nBrowse to: {}", auth.url);
+    println!("=== OAuth 2.1 Authorization ===");
+    println!("  state:         {}", expected_state);
+    println!("  code verifier: {}", auth.verifier.to_base64());
+    println!("\nBrowse to:\n{}\n", auth.url);
 
-    println!("\n=== After authorization ===");
-    println!("Enter the callback URL:");
+    // ============================================================
+    // Step 2: Callback
+    // ============================================================
+    println!("Paste the callback URL:");
     let mut callback = String::new();
     stdin().read_line(&mut callback)?;
-    let callback = callback.trim();
+    let params = parse_query_to_hashmap(callback.trim());
 
-    let params = parse_query_to_hashmap(&callback);
-
-    // Validate state parameter
+    // -- State validation (test)
     let received_state = params.get("state").ok_or(Error::MissingStateParameter)?;
+    assert_eq!(
+        received_state, &expected_state,
+        "state mismatch: expected {expected_state}, got {received_state}"
+    );
+    println!("✓ state validated");
 
-    if received_state != &expected_state {
-        eprintln!("Error: State parameter mismatch!");
-        eprintln!("Expected: {}", expected_state);
-        eprintln!("Received: {}", received_state);
-        return Ok(());
-    }
+    let code = params.get("code").ok_or(Error::MissingCodeParameter)?;
+    println!("✓ code extracted ({} chars)", code.len());
 
-    println!("✓ State parameter validated");
-
-    // ==================== ИСПРАВЛЕНО: code как строка! ====================
-    let code_str = params.get("code").ok_or(Error::MissingCodeParameter)?;
-    println!("Authorization code: {}", code_str); // ← просто строка
-
-    // Шаг 2: Обменять код на токены
+    // ============================================================
+    // Step 3: Exchange code
+    // ============================================================
     println!("\n=== Token Exchange ===");
-    let old_token_response = match client.exchange_code(code_str.clone(), auth.verifier).await {
-        Ok(token) => token,
-        Err(e) => {
-            eprintln!("✗ Token exchange failed: {}", e);
-            return Err(e);
-        }
-    };
-
-    println!("✓ Token exchange successful!");
-    debug_token_response(&old_token_response);
-
-    // Шаг 3: Use refresh token
-    let new_token_response = client
-        .refresh_token(&old_token_response.refresh_token)
+    let initial = client
+        .exchange_code(code.clone(), auth.verifier)
         .await
-        .expect("Error while refreshing token");
+        .expect("token exchange failed");
+    println!("✓ tokens issued");
+    print_tokens("initial", &initial);
 
-    println!("✓ Refresh token successful!");
-    debug_token_response(&new_token_response);
+    // ============================================================
+    // Step 4: Refresh
+    // ============================================================
+    println!("\n=== Refresh ===");
+    let refreshed = client
+        .refresh_token(&initial.refresh_token)
+        .await
+        .expect("refresh failed");
+    println!("✓ tokens rotated");
+    print_tokens("refreshed", &refreshed);
 
-    println!("✓ Refresh token successful!");
+    // ============================================================
+    // Step 5: Replay protection
+    // ============================================================
+    println!("\n=== Replay protection ===");
 
-    // Шаг 4. Use old refresh_token
-    let token_response_with_old = client
-        .refresh_token(&old_token_response.refresh_token)
-        .await;
-    assert!(token_response_with_old.is_err());
-    println!(
-        "Error occured in token_response with old: {}",
-        token_response_with_old.unwrap_err()
+    let replay_old = client.refresh_token(&initial.refresh_token).await;
+    assert!(
+        replay_old.is_err(),
+        "replay of OLD refresh token should have failed"
     );
+    println!("✓ old refresh rejected: {}", replay_old.unwrap_err());
 
-    // Шаг 5. Use new refresh_token
-    // If used old token, then it possible theft of token,
-    // so newest refresh also invalid, cause session should be killed
-    let token_response_with_new = client
-        .refresh_token(&new_token_response.refresh_token)
-        .await;
-    assert!(token_response_with_new.is_err());
-    println!(
-        "Error occured in token_response with new: {}",
-        token_response_with_new.unwrap_err()
+    let replay_new = client.refresh_token(&refreshed.refresh_token).await;
+    assert!(
+        replay_new.is_err(),
+        "replay of NEW refresh token should have failed (session should be revoked)"
     );
+    println!("✓ new refresh rejected: {}", replay_new.unwrap_err());
 
-    println!("✓ Example successful!");
-
+    println!("\n✅ example successful");
     Ok(())
 }
 
-fn debug_token_response(response: &TokenResponse) {
-    println!("{:#?}", response);
+// ============================================================
+// Output
+// ============================================================
 
-    println!("\nAccess Token: {}", response.access_token);
-    println!("Refresh Token: {}", response.refresh_token);
-    println!("Expires in: {}s", response.expires_in);
-    println!("Permissions: {}", response.perms.to_hex());
+fn print_tokens(label: &str, response: &TokenResponse) {
+    println!("\n─── {label} ───");
+    println!("  session:    {}", response.session_id);
+    println!("  perms:      0x{:x}", response.perms.to_bits());
+    println!("  expires_in: {}s", response.expires_in);
 
-    // Decode tokens
-    let access_token =
-        lib_auth::token::Token::from_base64(&response.access_token).expect("Invalid access_token");
-    let refresh_token = lib_auth::token::Token::from_base64(&response.refresh_token)
-        .expect("Invalid refresh_token");
+    let access = Token::from_base64(&response.access_token).expect("bad access token");
+    match access.parse_payload().expect("bad access payload") {
+        Payload::Access(p) => {
+            println!("  tenant_id:  {}", p.attributes.tenant_id);
+            println!("  client_id:  {}", p.client_id);
+            println!(
+                "  user_id:    {}",
+                p.user_id
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| "<none>".into())
+            );
+            println!("  jti:        {}", p.jti);
+            println!("  exp:        {}", fmt_exp_full(p.exp, p.remaining_ttl()));
+        }
+        _ => println!("  ⚠ access token has wrong payload type"),
+    }
 
-    let access_payload = access_token
-        .parse_payload()
-        .expect("Unable to parse access_token");
-    let refresh_payload = refresh_token
-        .parse_payload()
-        .expect("Unable to parse refresh_token");
+    let refresh = Token::from_base64(&response.refresh_token).expect("bad refresh token");
+    match refresh.parse_payload().expect("bad refresh payload") {
+        Payload::Refresh(p) => {
+            println!("  refresh jti: {}", p.jti);
+            println!("  refresh exp: {}", fmt_exp_full(p.exp, p.remaining_ttl()));
+        }
+        _ => println!("  ⚠ refresh token has wrong payload type"),
+    }
+}
 
-    println!(
-        "Decoded access token: \n{:?}\n{:?}",
-        access_token, access_payload
-    );
-    println!(
-        "Decoded refresh token: \n{:?}\n{:?}",
-        refresh_token, refresh_payload
-    );
+// ============================================================
+// Time helpers
+// ============================================================
+
+/// Format `exp` as `unix (HH:MM:SS UTC, in 9m)`.
+fn fmt_exp_full(exp: i64, remaining: i64) -> String {
+    use chrono::{DateTime, Utc};
+
+    let human = DateTime::<Utc>::from_timestamp(exp, 0)
+        .map(|dt| dt.format("%H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| "?".into());
+
+    format!("{exp} ({human}, in {})", fmt_ttl(remaining))
+}
+
+/// Compact relative TTL: `45s`, `9m`, `3h`, `15d`, `expired`.
+fn fmt_ttl(remaining: i64) -> String {
+    if remaining < 0 {
+        return "expired".into();
+    }
+    if remaining < 60 {
+        return format!("{remaining}s");
+    }
+    if remaining < 3600 {
+        return format!("{}m", remaining / 60);
+    }
+    if remaining < 86400 {
+        return format!("{}h", remaining / 3600);
+    }
+    format!("{}d", remaining / 86400)
 }

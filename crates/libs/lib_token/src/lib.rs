@@ -2,6 +2,7 @@ pub use attributes::Attributes;
 pub use builder::TokenBuilder;
 pub use config::token_config;
 pub use error::{Error, Result};
+pub use payload::Payload;
 pub use token::Token;
 pub use user_data::UserDataMask;
 
