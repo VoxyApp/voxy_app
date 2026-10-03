@@ -4,8 +4,8 @@ use super::{Error, Result};
 use bytes::{Bytes, BytesMut};
 use quinn::Connection;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tracing::{debug, warn};
 
 // TODO: Добавить разделение на Reader/Writer
@@ -677,7 +677,7 @@ mod tests {
         init_tests();
         let server_addr = start_test_server().await;
 
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let ssrc = Ssrc(3);
@@ -702,7 +702,7 @@ mod tests {
         let ssrc = Ssrc(3);
         let slot = Slot::new(1);
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let mut datagram = Datagram::new(conn).with_opus(slot);
@@ -731,7 +731,7 @@ mod tests {
         let ssrc = Ssrc(3);
         let slot = Slot::new(1);
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let mut datagram = Datagram::new(conn).with_opus(slot);
@@ -752,7 +752,7 @@ mod tests {
         let ssrc = Ssrc(3);
         let slot = Slot::new(1);
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let mut datagram = Datagram::new(conn).with_opus(slot);
@@ -777,7 +777,7 @@ mod tests {
         let ssrc = Ssrc(3);
         let slot = Slot::new(1);
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let mut datagram = Datagram::new(conn).with_opus(slot);
@@ -803,9 +803,9 @@ mod tests {
 
         let server_addr = start_test_server().await;
 
-        let client1 = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
-        let client2 = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
-        let client3 = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client1 = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
+        let client2 = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
+        let client3 = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
 
         let conn1 = client1.connect(server_addr, "localhost").await.unwrap();
         let conn2 = client2.connect(server_addr, "localhost").await.unwrap();
@@ -839,7 +839,7 @@ mod tests {
         let slot = Slot::new(1);
 
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let mut datagram = Datagram::new(conn).with_opus(slot);
@@ -875,7 +875,7 @@ mod tests {
         let slot = Slot::new(1);
 
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let mut datagram = Datagram::new(conn).with_opus(slot);
@@ -912,7 +912,7 @@ mod tests {
         init_tests();
 
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let slot = Slot::new(1);
@@ -936,7 +936,7 @@ mod tests {
         let slot = Slot::new(1);
 
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let mut datagram = Datagram::new(conn).with_opus(slot);
@@ -965,7 +965,7 @@ mod tests {
         let slot = Slot::new(1);
 
         let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+        let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
         let conn = client.connect(server_addr, "localhost").await.unwrap();
 
         let mut datagram = Datagram::new(conn).with_opus(slot);
@@ -995,7 +995,6 @@ mod tests {
             Path::new(".certs/cert.pem"),
             Path::new(".certs/key.pem"),
         )
-        .await
         .unwrap();
 
         let addr = server.local_addr().unwrap();

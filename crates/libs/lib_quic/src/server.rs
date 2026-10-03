@@ -15,7 +15,7 @@ pub struct QuicServer {
 }
 
 impl QuicServer {
-    pub async fn new(
+    pub fn new(
         addr: SocketAddr,
         cert_path: &std::path::Path,
         key_path: &std::path::Path,

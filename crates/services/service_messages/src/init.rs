@@ -41,12 +41,6 @@ pub async fn init_keystore(keys_dir: &'static str) -> Result<KeyStore> {
                     .with_private_raw("tmp_token.key")
                     .with_public_raw("tmp_token.pub"),
             ),
-            (
-                key_id::CSRF,
-                KeyFile::new()
-                    .with_private_raw("csrf_token.key")
-                    .with_public_raw("csrf_token.pub"),
-            ),
         ],
     };
 

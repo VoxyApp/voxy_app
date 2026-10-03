@@ -1,16 +1,16 @@
 use bytes::Bytes;
 use lib_protocol::{
+    Envelope, Message,
     commands::chat::ChatCommand,
     events::chat::{ChatEvent, ChatTarget},
     handler::{ClientRole, Role},
     identifiers::{ChannelId, IdUuid, UserId},
-    Envelope, Message,
 };
 use lib_quic::{
+    Result,
     client::QuicClient,
     stream::{ChatReader, ChatWriter, QuicStream},
     tls::TlsLoader,
-    Result,
 };
 use std::{path::Path, time::Duration};
 use tokio::sync::mpsc;
@@ -28,7 +28,7 @@ async fn main() -> Result<()> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Envelope<ChatCommand>>();
 
     // 2. Подключаемся к серверу
-    let client = QuicClient::new(Path::new(".certs/cert.pem")).await?;
+    let client = QuicClient::new(Path::new(".certs/cert.pem"))?;
     let connection = client
         .connect("127.0.0.1:4433".parse()?, "localhost")
         .await?;

@@ -54,8 +54,7 @@ async fn server() -> Result<()> {
         "127.0.0.1:54321".parse().unwrap(),
         Path::new(".certs/cert.pem"),
         Path::new(".certs/key.pem"),
-    )
-    .await?;
+    )?;
 
     let server_addr = server.local_addr()?;
     info!("✅ Server listening on {}", server_addr);
@@ -111,7 +110,7 @@ async fn server() -> Result<()> {
 async fn client() -> Result<()> {
     info!("🎤 Client starting");
 
-    let client = QuicClient::new(Path::new(".certs/cert.pem")).await?;
+    let client = QuicClient::new(Path::new(".certs/cert.pem"))?;
     let conn = client
         .connect("127.0.0.1:54321".parse().unwrap(), "localhost")
         .await?;

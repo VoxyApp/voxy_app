@@ -41,7 +41,6 @@ async fn server(address: String) -> Result<()> {
         Path::new(".certs/cert.pem"),
         Path::new(".certs/key.pem"),
     )
-    .await
     .unwrap();
 
     let server_addr = server.local_addr().unwrap();

@@ -13,7 +13,7 @@ pub struct QuicClient {
 }
 
 impl QuicClient {
-    pub async fn new(cert_path: &Path) -> Result<Self> {
+    pub fn new(cert_path: &Path) -> Result<Self> {
         let cert_chain = TlsLoader::load_certificate(cert_path)?;
         let crypto = TlsLoader::build_client_config(cert_chain)?;
 

@@ -32,10 +32,10 @@ use vibraudio::{
     thread::Priority,
 };
 
-mod mic;
-mod mixer;
-mod net;
-mod speakers;
+pub mod mic;
+pub mod mixer;
+pub mod net;
+pub mod speakers;
 
 pub struct Mp3SourceHandle {
     handle: thread::JoinHandle<Result<()>>,
@@ -101,7 +101,7 @@ pub async fn tst() -> Result<()> {
 
     let bus = UltBus::spawn();
 
-    let client = QuicClient::new(Path::new(".certs/cert.pem")).await.unwrap();
+    let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
     let connection = client
         .connect(address.parse().unwrap(), "localhost")
         .await
