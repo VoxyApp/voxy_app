@@ -124,7 +124,7 @@
 
 Когда сообщений станет много, что FTS в Postgres перестанет хватать.
 
-1. OpenSearch-кластер.
+1. Meilisearch.
 2. Подписка на `core.chat.event`, `core.user.event`, `core.guild.event`.
 3. Индексация.
 4. `SearchQuery` от клиента с резолвом прав.

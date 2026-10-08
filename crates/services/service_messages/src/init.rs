@@ -19,33 +19,17 @@ pub async fn init_keystore(keys_dir: &'static str) -> Result<KeyStore> {
         keys: vec![
             (
                 key_id::ACCESS,
-                KeyFile::new()
-                    .with_private_raw("access_token.key")
-                    .with_public_raw("access_token.pub"),
+                KeyFile::new().with_public_raw("access_token.pub"),
             ),
             (
                 key_id::REFRESH,
-                KeyFile::new()
-                    .with_private_raw("refresh_token.key")
-                    .with_public_raw("refresh_token.pub"),
+                KeyFile::new().with_public_raw("refresh_token.pub"),
             ),
-            (
-                key_id::ID,
-                KeyFile::new()
-                    .with_private_raw("id_token.key")
-                    .with_public_raw("id_token.pub"),
-            ),
-            (
-                key_id::TMP,
-                KeyFile::new()
-                    .with_private_raw("tmp_token.key")
-                    .with_public_raw("tmp_token.pub"),
-            ),
+            (key_id::ID, KeyFile::new().with_public_raw("id_token.pub")),
+            (key_id::TMP, KeyFile::new().with_public_raw("tmp_token.pub")),
             (
                 key_id::CSRF,
-                KeyFile::new()
-                    .with_private_raw("csrf_token.key")
-                    .with_public_raw("csrf_token.pub"),
+                KeyFile::new().with_public_raw("csrf_token.pub"),
             ),
         ],
     };
