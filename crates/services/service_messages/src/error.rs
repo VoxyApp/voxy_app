@@ -11,8 +11,10 @@ pub enum Error {
     Redis(grapple_db::redis::Error),
 
     #[from]
-    Scylla(grapple_db::scylla::Error),
+    Quic(lib_quic::Error),
 
+    // #[from]
+    // Scylla(grapple_db::scylla::Error),
     #[from]
     Token(lib_token::Error),
 
@@ -33,4 +35,5 @@ impl core::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+// endregion: --- Error Boilerplate
 // endregion: --- Error Boilerplate

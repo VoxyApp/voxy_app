@@ -1,7 +1,5 @@
-use crate::bus::{
-    FRAME_SIZE,
-    ult_bus::{AudioReceiver, Identity},
-};
+use crate::bus::{FRAME_SIZE, ult_bus::AudioReceiver};
+use lib_protocol::Identity;
 use std::{collections::HashMap, thread};
 use vibraudio::ringbuffer::{BufferReader, BufferWriter};
 

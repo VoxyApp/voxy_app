@@ -1,7 +1,8 @@
+use lib_protocol::{Identity, Slot, Ssrc};
 use lib_quic::{
-    Result, Ssrc,
+    Result,
     client::QuicClient,
-    datagram::{Datagram, DatagramType, Slot},
+    datagram::{Datagram, DatagramFlags, DatagramType},
     server::QuicServer,
     tls::TlsLoader,
 };
@@ -54,8 +55,7 @@ async fn server() -> Result<()> {
         "127.0.0.1:54321".parse().unwrap(),
         Path::new(".certs/cert.pem"),
         Path::new(".certs/key.pem"),
-    )
-    .await?;
+    )?;
 
     let server_addr = server.local_addr()?;
     info!("✅ Server listening on {}", server_addr);
@@ -65,7 +65,7 @@ async fn server() -> Result<()> {
             |conn, _state| async move {
                 info!("📡 Client connected from {}", conn.remote_address());
 
-                let slot = Slot::new(1);
+                let slot = Slot(1);
                 let mut datagram = Datagram::new(conn.clone());
 
                 let mut packet_count = 0u64;
@@ -77,12 +77,12 @@ async fn server() -> Result<()> {
                                 DatagramType::Voice => {
                                     packet_count += 1;
                                     info!(
-                                        "🎵 [SERVER] Received voice #{}: ssrc={}, size={} bytes",
-                                        packet_count, dgram.ssrc, dgram.data.len()
+                                        "🎵 [SERVER] Received voice #{}: identity={}, size={} bytes",
+                                        packet_count, dgram.identity, dgram.data.len()
                                     );
 
                                     // Эхо обратно клиенту (меняем SSRC на серверный)
-                                    if let Err(e) = datagram.forward(dgram, SSRC_SERVER, slot) {
+                                    if let Err(e) = datagram.forward(dgram, Identity(SSRC_SERVER, slot)) {
                                         error!("Failed to echo: {}", e);
                                     }
                                 },
@@ -111,14 +111,14 @@ async fn server() -> Result<()> {
 async fn client() -> Result<()> {
     info!("🎤 Client starting");
 
-    let client = QuicClient::new(Path::new(".certs/cert.pem")).await?;
+    let client = QuicClient::new(Path::new(".certs/cert.pem"))?;
     let conn = client
         .connect("127.0.0.1:54321".parse().unwrap(), "localhost")
         .await?;
 
     info!("✅ Connected to server");
 
-    let slot = Slot::new(1);
+    let slot = Slot(1);
     let mut datagram = Datagram::new(conn).with_opus(slot);
 
     // Генерируем тестовый звук (синусоида 440Hz)
@@ -128,7 +128,7 @@ async fn client() -> Result<()> {
 
     for i in 0..10 {
         // Отправляем тестовый пакет
-        if let Err(e) = datagram.send_opus(&test_audio, SSRC_CLIENT, slot) {
+        if let Err(e) = datagram.send_opus(&test_audio, Identity(SSRC_CLIENT, slot)) {
             error!("Failed to send: {}", e);
         } else {
             info!("📤 Sent packet #{}", i + 1);
@@ -139,10 +139,9 @@ async fn client() -> Result<()> {
             let heartbeat_data = format!("ping-{}", i);
             if let Err(e) = datagram.send(
                 heartbeat_data.as_bytes(),
-                0,
+                DatagramFlags::empty(),
                 lib_quic::datagram::DatagramType::Heartbeat,
-                SSRC_CLIENT,
-                Slot::new(0),
+                Identity(SSRC_CLIENT, Slot(0)),
             ) {
                 warn!("Heartbeat send failed: {}", e);
             }
@@ -152,8 +151,8 @@ async fn client() -> Result<()> {
         tokio::select! {
             Some(dgram) = datagram.receive() => {
                 info!(
-                    "📥 [CLIENT] Echo received: ssrc={}, size={} bytes",
-                    dgram.ssrc, dgram.data.len()
+                    "📥 [CLIENT] Echo received: identity={}, size={} bytes",
+                    dgram.identity, dgram.data.len()
                 );
             }
             _ = time::sleep(Duration::from_millis(20)) => {

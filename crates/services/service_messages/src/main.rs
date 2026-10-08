@@ -1,10 +1,15 @@
 use lib_protocol::crypto::StateCrypto;
+use lib_quic::quinn::Connection;
+use lib_quic::server::QuicServer;
+use lib_quic::tls::TlsLoader;
 use service_messages::{Error, Result};
 use service_messages::{init, service_config};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::signal;
+use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -13,6 +18,8 @@ async fn main() -> Result<()> {
     let config = service_config();
     tracing::info!("configuration loaded: {:#?}", config);
 
+    TlsLoader::init_provider();
+
     // ---- DB ----
     // let pool = db::build_pool(&config).await?;
     // db::reset::reset_if_requested(&pool).await?;
@@ -20,8 +27,8 @@ async fn main() -> Result<()> {
     // db::seed::seed_dev_db(&pool).await?;
 
     // ---- Redis ----
-    let redis = Arc::new(grapple_db::redis::Client::default().await?);
-    tracing::info!("✅ Redis ready");
+    // let redis = Arc::new(grapple_db::redis::Client::default().await?);
+    // tracing::info!("✅ Redis ready");
 
     // ---- KeyStore ----
     let ks = Arc::new(init::init_keystore(&config.KEYS_FOLDER).await?);
@@ -37,11 +44,28 @@ async fn main() -> Result<()> {
     // let state = AppState::new(pool, redis, ks, crypto, tenants, allowed_clients)?;
 
     // ---- Server ----
-    // TODO: start quic server
+    let addr = "127.0.0.1:8002".parse().unwrap();
+    let server = QuicServer::new(
+        addr,
+        Path::new("./.certs/cert.pem"),
+        Path::new("./.certs/key.pem"),
+    )?;
 
-    shutdown_signal().await;
+    server.run(handle_connection, ()).await?;
 
     tracing::info!("👋 shutdown complete");
+
+    Ok(())
+}
+
+async fn handle_connection(conn: Connection, _state: ()) -> lib_quic::Result<()> {
+    info!("📡 Client connected from {}", conn.remote_address());
+
+    // create control stream
+
+    loop {}
+
+    info!("👋 Client disconnected.");
 
     Ok(())
 }

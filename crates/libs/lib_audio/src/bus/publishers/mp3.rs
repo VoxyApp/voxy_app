@@ -1,10 +1,11 @@
-use crate::bus::ult_bus::{Identity, PubBusSender};
+use crate::bus::ult_bus::PubBusSender;
 use crate::bus::{
     AudioClockWaiter, AudioComponent, AudioPublisherTrait, BaseAudioPublisher, Error, Result,
 };
 use crate::bus::{AudioFormat, AudioFrame};
 use crate::converters::AudioPipeline;
 use crate::ext::BytesMutExt;
+use lib_protocol::Identity;
 use lib_protocol::bytes::BytesMut;
 use std::{
     fs::File,

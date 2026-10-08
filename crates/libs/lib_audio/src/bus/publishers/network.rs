@@ -1,4 +1,4 @@
-use crate::bus::ult_bus::{Identity, PubBusSender};
+use crate::bus::ult_bus::PubBusSender;
 use crate::bus::{
     AudioComponent, AudioPublisherTrait, BaseAudioPublisher, Error, FRAME_SIZE, Result,
 };
@@ -8,6 +8,7 @@ use crate::{
     bus::{AudioFormat, AudioFrame},
     decoder::{AudioDecoder, opus::OpusDecoder},
 };
+use lib_protocol::Identity;
 use lib_protocol::bytes::BytesMut;
 use lib_quic::datagram::{Datagram, DatagramType};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -127,7 +128,7 @@ impl AudioComponent for NetworkPublisher {
                                         timestamp: dgram.timestamp as u64,
                                         seq: dgram.sequence,
                                         typ: AudioFormat::F32,
-                                        identity: Identity(dgram.ssrc, dgram.slot)
+                                        identity: dgram.identity
                                     };
 
                                     if decoded == FRAME_SIZE {

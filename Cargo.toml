@@ -23,6 +23,8 @@ members = [
     # "crates/tools/gen_key",
 ]
 
+
+
 [profile.dev.package.sqlx-macros]
 opt-level = 3
 
@@ -72,7 +74,9 @@ vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", branch = "d
 
 # ─── "My" external crates (crates.io) ───
 grapple_utils = { version = "0.2", features = ["b64", "b58", "cuuid"] }
-grapple_db    = { version = "0.5", features = ["redis", "scylla"] }
+grapple_db    = { version = "0.5", default-features = false, features = [
+    "redis",
+] }
 grapple_pwd   = { git = "ssh://git@github.com/grapple228/rust_grapple_pwd.git" }
 
 # ─── Async ───
@@ -109,11 +113,12 @@ ed25519-dalek = { version = "2", features = ["serde"] }
 aes-gcm = "0.10.3"
 chacha20poly1305 = "0.10.1"
 hex = "0.4"
-sha2 = {version = "0.10", features = ["asm"]}
+sha2 = {version = "0.10", features = []}
 subtle = "2"
 blake3 = { version = "1", features = ["wasm32_simd"] }
 rand = "0.10"
 hmac = "0.12.1"
+rustc-hash = "2.1"
 
 # ─── Web ───
 axum = "0.8"
@@ -167,5 +172,5 @@ winapi = { version = "0.3", features = ["winbase", "processthreadsapi", "avrt"] 
 anyhow = "1"
 httpc-test = "0.1"
 serial_test = "2"
-criterion = { version = "0.8", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 tempfile = "3"

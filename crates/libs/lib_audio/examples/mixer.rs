@@ -15,11 +15,12 @@ use lib_audio::{
         mixer::{Mixer, MixerTrack},
         publishers::{MicPublisher, Mp3Publisher},
         subscribers::SpeakersSubscriber,
-        ult_bus::{Identity, UltBus},
+        ult_bus::UltBus,
     },
     converters::AudioPipeline,
 };
-use lib_quic::{Ssrc, datagram::Slot, tls::TlsLoader};
+use lib_protocol::{Identity, Slot, Ssrc};
+use lib_quic::tls::TlsLoader;
 use tracing::{error, info};
 use vibraudio::{
     core::{AudioConfig, Channels},
@@ -91,8 +92,8 @@ async fn run_client(
     const SERVER_SSRC: Ssrc = Ssrc(2001);
     const CLIENT_SSRC: Ssrc = Ssrc(1001);
 
-    const MIC_SLOT: Slot = Slot::new(0);
-    const MP3_SLOT: Slot = Slot::new(1);
+    const MIC_SLOT: Slot = Slot(0);
+    const MP3_SLOT: Slot = Slot(1);
 
     let mic_identity = Identity(CLIENT_SSRC, MIC_SLOT);
     let mp3_identity = Identity(CLIENT_SSRC, MP3_SLOT);

@@ -85,11 +85,9 @@ impl JitterBuffer {
 #[cfg(test)]
 mod tests {
     use bytes::{Bytes, BytesMut};
+    use lib_protocol::{Identity, Ssrc};
 
-    use crate::{
-        datagram::{DatagramType, ReceivedDatagram, Slot},
-        Ssrc,
-    };
+    use crate::datagram::{DatagramFlags, DatagramType, ReceivedDatagram, Slot};
 
     use super::*;
 
@@ -108,9 +106,8 @@ mod tests {
         ReceivedDatagram {
             typ: DatagramType::Voice,
             sequence: seq,
-            ssrc: Ssrc(3),
-            slot: Slot::new(1),
-            flags: 0,
+            identity: Identity(Ssrc(3), Slot(1)),
+            flags: DatagramFlags::empty(),
             timestamp: 0,
             data: Bytes::from(format!("packet{}", seq)),
             raw,
@@ -118,14 +115,14 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_new() {
+    fn test_new() {
         let jitter = JitterBuffer::new(10);
         assert_eq!(jitter.len(), 0);
         assert_eq!(jitter.next_expected(), None);
     }
 
     #[test]
-    fn test_jitter_buffer_push_in_order() {
+    fn test_push_in_order() {
         let mut jitter = JitterBuffer::new(10);
 
         let ready = jitter.push(test_datagram(1));
@@ -142,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_push_out_of_order() {
+    fn test_push_out_of_order() {
         let mut jitter = JitterBuffer::new(10);
 
         // Первый пакет 3 → next_expected = 3
@@ -167,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_with_gaps() {
+    fn test_with_gaps() {
         let mut jitter = JitterBuffer::new(10);
 
         // Пакет 1 — первый, готов
@@ -211,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_duplicate_packets() {
+    fn test_duplicate_packets() {
         let mut jitter = JitterBuffer::new(10);
 
         jitter.push(test_datagram(1));
@@ -227,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_max_size_oldest_dropped() {
+    fn test_max_size_oldest_dropped() {
         let mut jitter = JitterBuffer::new(3);
 
         // Пакет 2 — первый, сразу готов
@@ -287,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_max_size_with_expected() {
+    fn test_max_size_with_expected() {
         let mut jitter = JitterBuffer::new(3);
 
         // Пакет 2 — первый, готов
@@ -337,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_clear() {
+    fn test_clear() {
         let mut jitter = JitterBuffer::new(10);
 
         // Пакет 2 — первый, готов
@@ -358,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_old_packets_ignored() {
+    fn test_old_packets_ignored() {
         let mut jitter = JitterBuffer::new(10);
 
         jitter.push(test_datagram(3));
@@ -373,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn test_jitter_buffer_wraparound() {
+    fn test_wraparound() {
         let mut jitter = JitterBuffer::new(10);
 
         // Начинаем с почти максимального значения

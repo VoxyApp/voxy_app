@@ -1,11 +1,11 @@
+use lib_protocol::Message;
 use lib_protocol::handler::{Handler, Role, ServerRole};
 use lib_protocol::identifiers::{IdUuid, UserId};
-use lib_protocol::Message;
 use lib_protocol::{
+    Envelope, StreamType,
     commands::chat::ChatCommand,
     events::chat::{ChatEvent, ChatMessage},
     identifiers::MessageId,
-    Envelope, StreamType,
 };
 use lib_quic::server::QuicServer;
 use lib_quic::stream::{ChatReader, ChatWriter, QuicStream};
@@ -96,8 +96,7 @@ async fn main() -> Result<()> {
         "0.0.0.0:4433".parse()?,
         Path::new(".certs/cert.pem"),
         Path::new(".certs/key.pem"),
-    )
-    .await?;
+    )?;
 
     info!("🚀 Chat server starting on 0.0.0.0:4433");
     server.run(handle_connection, DummyState).await?;

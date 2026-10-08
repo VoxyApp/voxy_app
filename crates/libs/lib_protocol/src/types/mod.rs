@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use command_type::CommandType;
 pub use event_type::EventType;
 pub use flags::Flags;
+pub use identity::{Identity, Slot, Ssrc};
 pub use lang::Lang;
 pub use region::Region;
 pub use service_type::ServiceType;
@@ -22,6 +23,7 @@ pub mod uuid {
 mod command_type;
 mod event_type;
 mod flags;
+mod identity;
 mod lang;
 mod region;
 mod service_type;

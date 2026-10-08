@@ -1,5 +1,5 @@
-use crate::{bus::ult_bus::Identity, ext::BytesExt};
-use lib_protocol::bytes::Bytes;
+use crate::ext::BytesExt;
+use lib_protocol::{Identity, bytes::Bytes};
 use vibraudio::core::Channels;
 
 #[derive(Debug, Clone, Copy)]

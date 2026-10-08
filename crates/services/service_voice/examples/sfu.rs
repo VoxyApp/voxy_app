@@ -1,5 +1,5 @@
+use lib_protocol::{Identity, Ssrc};
 use lib_quic::{
-    Ssrc,
     datagram::{Datagram, DatagramType},
     server::QuicServer,
     tls::TlsLoader,
@@ -41,7 +41,6 @@ async fn server(address: String) -> Result<()> {
         Path::new(".certs/cert.pem"),
         Path::new(".certs/key.pem"),
     )
-    .await
     .unwrap();
 
     let server_addr = server.local_addr().unwrap();
@@ -64,32 +63,32 @@ async fn server(address: String) -> Result<()> {
                                 DatagramType::Voice => {
                                     voice_count += 1;
                                     debug!(
-                                        "🎵 [SERVER] Voice #{}: ssrc={}, slot={}, size={}, seq={}, timestamp={}",
-                                        voice_count, dgram.ssrc, dgram.slot, dgram.data.len(), dgram.sequence, dgram.timestamp
+                                        "🎵 [SERVER] Voice #{}: identity={}, size={}, seq={}, timestamp={}",
+                                        voice_count, dgram.identity, dgram.data.len(), dgram.sequence, dgram.timestamp
                                     );
 
                                     // Forward с сохранением sequence/timestamp
-                                    let slot = dgram.slot;
-                                    if let Err(e) = datagram.forward(dgram, SSRC_SERVER, slot) {
+                                    let identity = Identity(SSRC_SERVER, dgram.slot());
+                                    if let Err(e) = datagram.forward(dgram, identity) {
                                         error!("Failed to forward voice: {}", e);
                                     }
                                 },
                                 DatagramType::Heartbeat => {
                                     heartbeat_count += 1;
                                     debug!(
-                                        "💓 [SERVER] Heartbeat #{}: ssrc={}, size={}",
-                                        heartbeat_count, dgram.ssrc, dgram.data.len()
+                                        "💓 [SERVER] Heartbeat #{}: identity={}, size={}",
+                                        heartbeat_count, dgram.identity, dgram.data.len()
                                     );
 
-                                    let slot = dgram.slot;
-                                    if let Err(e) = datagram.forward(dgram, SSRC_SERVER, slot) {
+                                    let identity = Identity(SSRC_SERVER, dgram.slot());
+                                    if let Err(e) = datagram.forward(dgram, identity) {
                                         error!("Failed to forward heartbeat: {}", e);
                                     }
                                 }
                                 _ => {
                                     debug!(
-                                        "📦 [SERVER] Other packet: type={:?}, ssrc={}, size={}",
-                                        dgram.typ, dgram.ssrc, dgram.data.len()
+                                        "📦 [SERVER] Other packet: type={:?}, identity={}, size={}",
+                                        dgram.typ, dgram.identity, dgram.data.len()
                                     );
                                 },
                             }
