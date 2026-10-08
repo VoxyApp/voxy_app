@@ -1,11 +1,8 @@
 use crate::{
-    bus::{
-        AudioClockWaiter, AudioFormat, AudioFrame,
-        ult_bus::{Identity, PubBusSender},
-    },
+    bus::{AudioClockWaiter, AudioFormat, AudioFrame, ult_bus::PubBusSender},
     ext::BytesMutExt,
 };
-use lib_protocol::bytes::BytesMut;
+use lib_protocol::{Identity, bytes::BytesMut};
 use std::{
     thread,
     time::{SystemTime, UNIX_EPOCH},

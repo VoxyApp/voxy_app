@@ -74,7 +74,9 @@ vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", branch = "d
 
 # ─── "My" external crates (crates.io) ───
 grapple_utils = { version = "0.2", features = ["b64", "b58", "cuuid"] }
-grapple_db    = { version = "0.5", features = ["redis"] }
+grapple_db    = { version = "0.5", default-features = false, features = [
+    "redis",
+] }
 grapple_pwd   = { git = "ssh://git@github.com/grapple228/rust_grapple_pwd.git" }
 
 # ─── Async ───
@@ -116,6 +118,7 @@ subtle = "2"
 blake3 = { version = "1", features = ["wasm32_simd"] }
 rand = "0.10"
 hmac = "0.12.1"
+rustc-hash = "2.1"
 
 # ─── Web ───
 axum = "0.8"
@@ -160,7 +163,6 @@ strum_macros = "0.27"
 uuid = { version = "1", features = ["v4", "v7", "fast-rng", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 crossfire = "3.1.19"
-openssl = { version = "0.10", features = ["vendored"] }
 
 # ─── Windows / platform ───
 windows = { version = "0.52", features = ["Win32_System_Com"] }
@@ -170,5 +172,5 @@ winapi = { version = "0.3", features = ["winbase", "processthreadsapi", "avrt"] 
 anyhow = "1"
 httpc-test = "0.1"
 serial_test = "2"
-criterion = { version = "0.8", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 tempfile = "3"

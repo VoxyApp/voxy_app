@@ -4,7 +4,7 @@ use crate::{
     Result,
     bus::{
         AudioClock, AudioClockWaiter,
-        ult_bus::{Identity, PubBusSender, UltBus},
+        ult_bus::{PubBusSender, UltBus},
     },
     encoder::opus::OpusEncoder,
     new::{
@@ -14,13 +14,8 @@ use crate::{
         speakers::SpeakersSink,
     },
 };
-use lib_protocol::bytes::BytesMut;
-use lib_quic::{
-    Ssrc,
-    client::QuicClient,
-    datagram::{Datagram, Slot},
-    tls::TlsLoader,
-};
+use lib_protocol::{Identity, Slot, Ssrc, bytes::BytesMut};
+use lib_quic::{client::QuicClient, datagram::Datagram, tls::TlsLoader};
 use mixer::TRACK_BUFFER_SIZE;
 use std::{env, fs::File, io::BufReader, path::Path, thread, time::Duration};
 use tracing::info;
@@ -134,7 +129,7 @@ pub async fn tst() -> Result<()> {
     )?;
 
     // Mic source
-    let mic_identity = Identity(Ssrc(1001), Slot::new(0));
+    let mic_identity = Identity(Ssrc(1001), Slot(0));
     let _mic_source_handle = MicSource::new(
         mic_identity,
         timer.create_waiter(),
@@ -144,10 +139,10 @@ pub async fn tst() -> Result<()> {
     .spawn();
 
     // Mp3Source
-    let _mp3_identity = Identity(Ssrc(1001), Slot::new(1));
+    let _mp3_identity = Identity(Ssrc(1001), Slot(1));
 
     // -- NETWORK OUTPUT (one per every streaming slot)
-    let net_out_identity0 = Identity(Ssrc(4001), Slot::new(0));
+    let net_out_identity0 = Identity(Ssrc(4001), Slot(0));
     let _net_sender_handle = NetworkSender::new(
         net_out_identity0,
         Datagram::new(connection.clone()).with_opus(net_out_identity0.slot()),
@@ -159,7 +154,7 @@ pub async fn tst() -> Result<()> {
 
     // -- NETWORK INPUT (one per every streaming slot)
     // регистрируем NetReceivers
-    let net_identity0 = Identity(Ssrc(2001), Slot::new(0));
+    let net_identity0 = Identity(Ssrc(2001), Slot(0));
     let net_receiver0 = NetReceiver::<1920>::spawn(net_identity0, bus.add_publisher(net_identity0));
 
     // Запускаем прослушивание сетевых пакетов
@@ -168,9 +163,9 @@ pub async fn tst() -> Result<()> {
         .spawn();
 
     // -- MIXER AND SPEAKERS
-    let mixer_identity = Identity(Ssrc(3001), Slot::new(0));
+    let mixer_identity = Identity(Ssrc(3001), Slot(0));
 
-    let mixer_identity0 = mixer_identity.with_slot(Slot::new(0));
+    let mixer_identity0 = mixer_identity.with_slot(Slot(0));
     let (mixer0_writer, mixer0_reader) = ringbuffer::create_pair::<TRACK_BUFFER_SIZE, f32>();
     let _mixer0_handle = MixerReceiver::new(
         mixer_identity0,

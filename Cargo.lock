@@ -1087,6 +1087,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tinytemplate",
+ "tokio",
  "walkdir",
 ]
 
@@ -2814,6 +2815,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "chrono",
+ "criterion",
  "derive_more",
  "lib_crypto",
  "lib_protocol",
@@ -2823,6 +2825,7 @@ dependencies = [
  "rcgen",
  "rmp-serde",
  "rmpv",
+ "rustc-hash",
  "rustls-pemfile",
  "serde",
  "thiserror 2.0.21",

@@ -2,7 +2,7 @@ use crate::{
     OPUS_MAX_PACKET_SIZE, Result,
     bus::{
         AudioFormat, AudioFrame,
-        ult_bus::{AudioReceiver, AudioSender, Identity, PubBusSender},
+        ult_bus::{AudioReceiver, AudioSender, PubBusSender},
     },
     converters::channel::{ChannelConverter, ChannelConverterTrait},
     decoder::{
@@ -14,7 +14,7 @@ use crate::{
     processing,
 };
 use crossfire::{Rx, Tx};
-use lib_protocol::bytes::BytesMut;
+use lib_protocol::{Identity, bytes::BytesMut};
 use lib_quic::datagram::ReceivedDatagram;
 use lib_quic::datagram::{Datagram, DatagramType};
 use std::{collections::HashMap, thread};
@@ -60,8 +60,9 @@ impl NetSource {
                 if let Some(dtg) = self.dgram.receive().await {
                     match dtg.typ {
                         DatagramType::Voice => {
+                            let identity = dtg.identity;
+
                             // find receiver and send datagram to it
-                            let identity = Identity(dtg.ssrc, dtg.slot);
                             if let Some(receiver) = self.receivers.get(&identity) {
                                 match receiver.tx.send(dtg) {
                                     Ok(_) => {}
@@ -100,7 +101,7 @@ pub struct NetReceiver<const FRAME_SIZE: usize> {
     // incoming datagrams
     recv: DatagramReceiver,
     audio_jitter: processing::jitter::JitterBuffer<FRAME_SIZE>,
-    net_jitter: lib_quic::jitter::JitterBuffer,
+    net_jitter: lib_quic::datagram::jitter::JitterBuffer,
     decoder: OpusDecoder,
 }
 
@@ -115,7 +116,7 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
                 vibraudio::thread::MmcssValue::Audio,
             );
 
-            let mut net_jitter = lib_quic::jitter::JitterBuffer::new(16);
+            let mut net_jitter = lib_quic::datagram::jitter::JitterBuffer::new(16);
             let mut decoder = OpusDecoder::new(&OpusDecoderConfig::stereo_48khz()).unwrap();
             let mut audio_jitter = processing::jitter::JitterBuffer::<FRAME_SIZE>::new();
 
@@ -203,9 +204,7 @@ impl NetworkSender {
         identity: Identity,
     ) -> Result<()> {
         let encoded = self.encoder.encode(converted, opus_buffer)?;
-
-        self.dtg_send
-            .send_opus(&opus_buffer[..encoded], identity.ssrc(), identity.slot())?;
+        self.dtg_send.send_opus(&opus_buffer[..encoded], identity)?;
 
         Ok(())
     }

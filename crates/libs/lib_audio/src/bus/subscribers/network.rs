@@ -5,11 +5,8 @@ use crate::{
     OPUS_MAX_PACKET_SIZE,
     encoder::{AudioEncoder, opus::OpusEncoder},
 };
-use lib_quic::datagram::Slot;
-use lib_quic::{
-    Ssrc,
-    datagram::{Datagram, DatagramType},
-};
+use lib_protocol::{Identity, Slot, Ssrc};
+use lib_quic::datagram::{Datagram, DatagramFlags, DatagramType};
 use std::{
     sync::{
         Arc,
@@ -70,10 +67,9 @@ impl AudioComponent for NetworkSubscriber {
 
                 let _ = self.datagram_send.send(
                     &now.to_le_bytes(),
-                    0,
+                    DatagramFlags::empty(),
                     DatagramType::Heartbeat,
-                    Ssrc(0),
-                    Slot::new(0),
+                    Identity(Ssrc(0), Slot(0)),
                 );
                 last_heartbeat = Instant::now();
             }
@@ -87,11 +83,10 @@ impl AudioComponent for NetworkSubscriber {
                         self.pipeline.process(&f32_buffer[..samples], &mut output)
                     {
                         if let Ok(encoded) = self.encoder.encode(frame_data, &mut opus_buffer) {
-                            match self.datagram_send.send_opus(
-                                &opus_buffer[..encoded],
-                                frame.identity.ssrc(),
-                                frame.identity.slot(),
-                            ) {
+                            match self
+                                .datagram_send
+                                .send_opus(&opus_buffer[..encoded], frame.identity)
+                            {
                                 Ok(_) => {
                                     frames_sent += 1;
                                     if frames_sent % 250 == 0 {

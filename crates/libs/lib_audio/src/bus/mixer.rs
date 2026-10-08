@@ -1,8 +1,6 @@
 use super::{Error, Result};
-use crate::bus::{
-    AudioComponent, FRAME_SIZE,
-    ult_bus::{AudioReceiver, Identity},
-};
+use crate::bus::{AudioComponent, FRAME_SIZE, ult_bus::AudioReceiver};
+use lib_protocol::Identity;
 use std::{
     collections::HashMap,
     sync::{

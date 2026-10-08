@@ -2,36 +2,12 @@ use crate::bus::AudioFrame;
 
 use super::{Error, Result};
 use crossfire::select::{Multiplex, Mux};
-use lib_protocol::handler::HandlerSync;
-use lib_quic::{Ssrc, datagram::Slot};
+use lib_protocol::{Identity, handler::HandlerSync};
 use std::{collections::HashMap, thread};
 use vibraudio::thread::{Priority, set_thread_priority};
 
 pub type AudioSender = crossfire::Tx<crossfire::spsc::Array<AudioFrame>>;
 pub type AudioReceiver = crossfire::Rx<crossfire::spsc::Array<AudioFrame>>;
-
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
-pub struct Identity(pub Ssrc, pub Slot);
-
-impl Identity {
-    pub const fn ssrc(&self) -> Ssrc {
-        self.0
-    }
-
-    pub const fn slot(&self) -> Slot {
-        self.1
-    }
-
-    pub const fn with_slot(mut self, slot: Slot) -> Self {
-        self.1 = slot;
-        self
-    }
-
-    pub const fn with_ssrc(mut self, ssrc: Ssrc) -> Self {
-        self.0 = ssrc;
-        self
-    }
-}
 
 pub enum UltBusCommand {
     Shutdown,

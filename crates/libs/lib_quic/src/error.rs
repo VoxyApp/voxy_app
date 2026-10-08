@@ -1,7 +1,7 @@
 use quinn::rustls;
 use thiserror::Error;
 
-use lib_protocol::StreamType;
+use lib_protocol::{Slot, StreamType};
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -91,7 +91,9 @@ pub enum Error {
     #[error("Other error occured: {0}")]
     Other(String),
 
-    #[error("Datagram too large: size={size}, max payload={max}, header={header_size}, total max={total_max}")]
+    #[error(
+        "Datagram too large: size={size}, max payload={max}, header={header_size}, total max={total_max}"
+    )]
     DatagramTooLarge {
         size: usize,
         max: usize,
@@ -109,9 +111,9 @@ pub enum Error {
     #[error("Invalid datagram header")]
     InvalidDatagramHeader,
     #[error("Slot {0} not found")]
-    SlotNotFound(u16),
+    SlotNotFound(Slot),
     #[error("Slot {0} disabled")]
-    SlotDisabled(u16),
+    SlotDisabled(Slot),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

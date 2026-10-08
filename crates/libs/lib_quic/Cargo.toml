@@ -8,6 +8,10 @@ authors.workspace = true
 readme.workspace = true
 repository.workspace = true
 
+[[bench]]
+name = "slots_benchmark"
+harness = false
+
 [lints]
 workspace = true
 
@@ -38,8 +42,10 @@ rand = { workspace = true }
 paste = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+rustc-hash = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
 tracing-subscriber = { workspace = true }
 chrono = { workspace = true }
+criterion = { workspace = true }
