@@ -86,7 +86,7 @@ impl Mp3Source {
 }
 
 pub async fn tst() -> Result<()> {
-    let address = env::var("ADDRESS").unwrap_or("127.0.0.1:54321".to_string());
+    let address = env::var("ADDRESS").unwrap_or("https://127.0.0.1:54321".to_string());
 
     tracing_subscriber::fmt()
         .with_env_filter("info,lib_quic=debug")
@@ -98,7 +98,7 @@ pub async fn tst() -> Result<()> {
 
     let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
     let connection = client
-        .connect(address.parse().unwrap(), "localhost")
+        .connect(address.as_str().parse().unwrap())
         .await
         .unwrap();
 

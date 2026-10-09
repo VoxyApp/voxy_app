@@ -1,9 +1,9 @@
+use crate::datagram::{DatagramFlags, ReceivedDatagram};
+use bytes::{Bytes, BytesMut};
 use std::collections::BTreeMap;
 
-use bytes::{Bytes, BytesMut};
-
 pub struct FragmentAssembler {
-    fragments: BTreeMap<u32, Vec<Bytes>>,
+    fragments: BTreeMap<u32, Vec<Bytes>>, // ключ — timestamp
 }
 
 impl FragmentAssembler {
@@ -13,18 +13,16 @@ impl FragmentAssembler {
         }
     }
 
-    pub fn push_fragment(&mut self, seq: u32, fragment: Bytes, is_last: bool) -> Option<Bytes> {
-        let fragments = self.fragments.entry(seq).or_insert_with(Vec::new);
+    /// Добавляет фрагмент по ключу `key`.
+    /// Возвращает собранное сообщение, когда приходит `is_last = true`.
+    pub fn push_fragment(&mut self, key: u32, fragment: Bytes, is_last: bool) -> Option<Bytes> {
+        let fragments = self.fragments.entry(key).or_default();
         fragments.push(fragment);
 
         if is_last {
-            let mut full = BytesMut::new();
-            let fragments = self.fragments.remove(&seq).unwrap();
-
-            // Предварительно рассчитываем размер
+            let fragments = self.fragments.remove(&key).unwrap();
             let total_size: usize = fragments.iter().map(|b| b.len()).sum();
-            full.reserve(total_size);
-
+            let mut full = BytesMut::with_capacity(total_size);
             for frag in fragments {
                 full.extend_from_slice(&frag);
             }
@@ -32,6 +30,12 @@ impl FragmentAssembler {
         } else {
             None
         }
+    }
+
+    /// Удобная обёртка над `push_fragment`, берёт ключ из `datagram.timestamp`.
+    pub fn push(&mut self, datagram: ReceivedDatagram) -> Option<Bytes> {
+        let is_last = datagram.flags.contains(DatagramFlags::LAST_FRAGMENT);
+        self.push_fragment(datagram.timestamp, datagram.data, is_last)
     }
 }
 

@@ -11,10 +11,11 @@ repository.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-# -- Async
-tokio = { workspace = true }
+[features]
+default = ["file"]
+file = ["dep:tokio", "dep:tokio_with_wasm"]
 
+[dependencies]
 # -- Tracing
 tracing = { workspace = true }
 
@@ -24,6 +25,13 @@ derive_more = { workspace = true }
 rand = { workspace = true }
 indexmap = { workspace = true }
 bytes = { workspace = true }
+
+#-- Async
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, optional = true, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio_with_wasm = { workspace = true, optional = true, features = ["sync"] }
 
 [dev-dependencies]
 anyhow = { workspace = true }

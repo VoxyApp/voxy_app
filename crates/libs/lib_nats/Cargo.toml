@@ -35,6 +35,11 @@ derive_more = { workspace = true }
 bytes = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 anyhow = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+tokio_with_wasm = { workspace = true, features = ["sync"] }

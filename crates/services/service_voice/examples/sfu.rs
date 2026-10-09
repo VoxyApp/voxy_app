@@ -1,3 +1,4 @@
+use lib_common::runtime::tokio;
 use lib_protocol::{Identity, Ssrc};
 use lib_quic::{
     datagram::{Datagram, DatagramType},
@@ -5,7 +6,7 @@ use lib_quic::{
     tls::TlsLoader,
 };
 use service_media::Result;
-use std::{env, path::Path};
+use std::{env, io, path::Path};
 use tracing::{debug, error, info};
 
 const SSRC_SERVER: Ssrc = Ssrc(2001);
@@ -26,7 +27,9 @@ async fn main() -> Result<()> {
         }
     });
 
-    _ = tokio::signal::ctrl_c().await;
+    let mut s = String::new();
+    io::stdin().read_line(&mut s)?;
+
     info!("Shutting down...");
     server_handle.abort();
 

@@ -1,5 +1,6 @@
+use lib_common::runtime::tokio;
 use lib_protocol::crypto::StateCrypto;
-use lib_quic::quinn::Connection;
+use lib_quic::quinn::Session;
 use lib_quic::server::QuicServer;
 use lib_quic::tls::TlsLoader;
 use service_messages::{Error, Result};
@@ -58,8 +59,8 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn handle_connection(conn: Connection, _state: ()) -> lib_quic::Result<()> {
-    info!("📡 Client connected from {}", conn.remote_address());
+async fn handle_connection(session: Session, _state: ()) -> lib_quic::Result<()> {
+    info!("📡 Client connected from {}", session.remote_address());
 
     // create control stream
 

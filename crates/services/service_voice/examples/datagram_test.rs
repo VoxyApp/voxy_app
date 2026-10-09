@@ -1,3 +1,4 @@
+use lib_common::runtime::tokio;
 use lib_protocol::{Identity, Slot, Ssrc};
 use lib_quic::{
     Result,
@@ -113,7 +114,7 @@ async fn client() -> Result<()> {
 
     let client = QuicClient::new(Path::new(".certs/cert.pem"))?;
     let conn = client
-        .connect("127.0.0.1:54321".parse().unwrap(), "localhost")
+        .connect("https://127.0.0.1:54321".parse().unwrap())
         .await?;
 
     info!("✅ Connected to server");

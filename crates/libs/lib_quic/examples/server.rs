@@ -13,12 +13,27 @@ use lib_quic::tls::TlsLoader;
 use lib_quic::{Error, Result};
 use std::path::Path;
 use tracing::{error, info, warn};
+use webtrans::Session;
 
-async fn handle_connection(connection: quinn::Connection, _state: DummyState) -> Result<()> {
-    info!("New client connected: {}", connection.remote_address());
+#[cfg(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
+use tokio_with_wasm as tokio;
+
+#[cfg(not(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use tokio;
+
+async fn handle_connection(session: Session, _state: DummyState) -> Result<()> {
+    info!("New client connected: {}", session.remote_address());
 
     // Принимаем стримы от клиента с определением типа
-    while let Ok((stream_type, send, recv)) = QuicStream::accept_bi_with_type(&connection).await {
+    while let Ok((stream_type, send, recv)) = QuicStream::accept_bi_with_type(&session).await {
         let stream_id = send.id();
         tracing::debug!(
             "Processing stream {:?} of type {:?}",
@@ -30,7 +45,7 @@ async fn handle_connection(connection: quinn::Connection, _state: DummyState) ->
         match stream_type {
             StreamType::Control => {
                 info!("Starting control stream handler for {:?}", stream_id);
-                let (_reader, _writer) = QuicStream::control_from_parts(send, recv, true).await?;
+                let (_reader, _writer) = QuicStream::control_from_parts(send, recv, true)?;
                 // Здесь запускаем ваш ControlStreamHandler
                 // let handler = ControlStreamHandler::new(reader, writer);
                 // tokio::spawn(handler.run());
@@ -38,7 +53,7 @@ async fn handle_connection(connection: quinn::Connection, _state: DummyState) ->
 
             StreamType::Chat => {
                 info!("Starting chat stream handler for {:?}", stream_id);
-                match QuicStream::chat_from_parts(send, recv, true).await {
+                match QuicStream::chat_from_parts(send, recv, true) {
                     Ok((reader, writer)) => {
                         tokio::spawn(async move {
                             let handler = ChatStreamHandler::<ServerRole>::new(reader, writer);
@@ -53,27 +68,25 @@ async fn handle_connection(connection: quinn::Connection, _state: DummyState) ->
 
             StreamType::File => {
                 info!("Starting file stream handler for {:?}", stream_id);
-                let (_reader, _writer) = QuicStream::file_from_parts(send, recv, true).await?;
+                let (_reader, _writer) = QuicStream::file_from_parts(send, recv, true)?;
                 // Здесь запускаем FileStreamHandler
             }
 
             StreamType::Notification => {
                 info!("Starting notification stream handler for {:?}", stream_id);
-                let (_reader, _writer) =
-                    QuicStream::notification_from_parts(send, recv, true).await?;
+                let (_reader, _writer) = QuicStream::notification_from_parts(send, recv, true)?;
                 // Здесь запускаем NotificationStreamHandler
             }
 
             StreamType::Presence => {
                 info!("Starting presence stream handler for {:?}", stream_id);
-                let (_reader, _writer) = QuicStream::presence_from_parts(send, recv, true).await?;
+                let (_reader, _writer) = QuicStream::presence_from_parts(send, recv, true)?;
                 // Здесь запускаем PresenceStreamHandler
             }
 
             StreamType::VoiceControl => {
                 info!("Starting voice control stream handler for {:?}", stream_id);
-                let (_reader, _writer) =
-                    QuicStream::voice_control_from_parts(send, recv, true).await?;
+                let (_reader, _writer) = QuicStream::voice_control_from_parts(send, recv, true)?;
                 // Здесь запускаем VoiceControlStreamHandler
             }
         }
@@ -93,12 +106,12 @@ async fn main() -> Result<()> {
     TlsLoader::debug_cipher_info();
 
     let server = QuicServer::new(
-        "0.0.0.0:4433".parse()?,
+        "127.0.0.1:4433".parse()?,
         Path::new(".certs/cert.pem"),
         Path::new(".certs/key.pem"),
     )?;
 
-    info!("🚀 Chat server starting on 0.0.0.0:4433");
+    info!("🚀 Chat server starting on 127.0.0.1:4433");
     server.run(handle_connection, DummyState).await?;
 
     Ok(())

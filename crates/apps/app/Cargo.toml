@@ -15,9 +15,6 @@ workspace = true
 # -- My Libs
 grapple_utils = { workspace = true }
 
-# -- External
-iced = { workspace = true }
-
 # -- Internal App Libs
 lib_protocol = {
     workspace = true,
@@ -30,7 +27,6 @@ lib_token = { workspace = true }
 lib_utils = { workspace = true }
 
 # -- Async
-tokio = { workspace = true }
 futures = { workspace = true }
 
 # -- Tracing
@@ -43,6 +39,9 @@ serde_json = { workspace = true }
 serde_qs = { workspace = true }
 serde_with = { workspace = true }
 
+# -- UI
+
+
 # -- Other
 derive_more = { workspace = true }
 serde_repr = { workspace = true }
@@ -50,6 +49,13 @@ serde_bytes = { workspace = true }
 
 #Other
 crossfire = { workspace = true }
+egui = { version = "0.36.2", features = ["color-hex"] }
+eframe = "0.36.2"
+egui_extras = "0.36.2"
+egui_virtual_list = "0.12.0"
+egui_infinite_scroll = "0.12.0"
+egui_commonmark = "0.25.0"
+hello_egui = "0.13.0"
 
 [dev-dependencies]
 anyhow = { workspace = true }

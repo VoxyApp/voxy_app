@@ -206,7 +206,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 pub struct ClientConnection {
-    pub quinn_conn: quinn::Connection,
+    pub quinn_conn: webtrans::quinn::Connection,
     pub connection_id: usize,
 
     /// Состояние клиента — single writer (ControlHandler), multi reader
@@ -246,7 +246,7 @@ use lib_quic::stream::QuicStream;
 use lib_protocol::types::StreamType;
 
 pub async fn handle_connection(
-    quinn_conn: quinn::Connection,
+    quinn_conn: webtrans::quinn::Connection,
     state: Arc<GatewayState>,
 ) -> Result<()> {
     let conn_id = quinn_conn.stable_id();
@@ -297,8 +297,8 @@ async fn accept_streams_loop(
 
 async fn attach_handler(
     typ: StreamType,
-    send: quinn::SendStream,
-    recv: quinn::RecvStream,
+    send: webtrans::quinn::SendStream,
+    recv: webtrans::quinn::RecvStream,
     connection: Arc<ClientConnection>,
     state: Arc<GatewayState>,
 ) -> Result<()> {
@@ -1002,39 +1002,24 @@ async fn main() -> Result<()> {
 ## 14. Порядок реализации
 
 **День 1-2: фундамент**
+
 1. `GatewayState`, `ClientState`, `ClientPhase`
 2. `ClientConnection` (пока без handlers)
 3. `handle_connection` — accept loop
 4. `BusSet` — пустой, только структура
 
-**День 3-4: control**
-5. `ControlHandler` — handshake, auth, ServerHello
-6. `KeyStore` — с хардкодом ключа
-7. E2E-тест: клиент подключается, получает ServerHello
+**День 3-4: control** 5. `ControlHandler` — handshake, auth, ServerHello 6. `KeyStore` — с хардкодом ключа 7. E2E-тест: клиент подключается, получает ServerHello
 
-**День 5-6: chat**
-8. `ChatHandler` — reader + writer loops
-9. `ChatBus` — subscribe/publish
-10. NATS listener — dispatch
-11. E2E-тест: клиент шлёт сообщение → NATS → обратно
+**День 5-6: chat** 8. `ChatHandler` — reader + writer loops 9. `ChatBus` — subscribe/publish 10. NATS listener — dispatch 11. E2E-тест: клиент шлёт сообщение → NATS → обратно
 
-**День 7-9: остальные сервисы**
-12. `PresenceHandler` + `PresenceBus`
-13. `NotificationHandler` + `NotificationBus`
-14. `FileHandler` + `FileBus`
-15. `ControlBus` — для server-push control-событий
+**День 7-9: остальные сервисы** 12. `PresenceHandler` + `PresenceBus` 13. `NotificationHandler` + `NotificationBus` 14. `FileHandler` + `FileBus` 15. `ControlBus` — для server-push control-событий
 
-**День 10-11: redis / интеграция**
-16. Redis (session, jti, presence)
-17. Chat-service MVP (первое плечо)
-18. E2E-тест: два клиента в одном канале
+**День 10-11: redis / интеграция** 16. Redis (session, jti, presence) 17. Chat-service MVP (первое плечо) 18. E2E-тест: два клиента в одном канале
 
-**День 12-14: hardening**
-19. Backpressure → disconnect
-20. Метрики через `tracing`
-21. Graceful shutdown
+**День 12-14: hardening** 19. Backpressure → disconnect 20. Метрики через `tracing` 21. Graceful shutdown
 
 **После MVP:**
+
 - Reconnect
 - JetStream
 - Rate limiting
@@ -1079,6 +1064,7 @@ async fn main() -> Result<()> {
 ## Итог
 
 **Что у тебя есть:**
+
 - Транспорт (`lib_quic`)
 - Протокол (`lib_protocol`)
 - NATS (`lib_nats`)
@@ -1086,6 +1072,7 @@ async fn main() -> Result<()> {
 - Состояние (`StateHandle`)
 
 **Что нужно написать:**
+
 - `GatewayState` — центральная структура (~100 строк)
 - `ClientState` / `ClientPhase` — фазовое состояние (~80 строк)
 - `ClientConnection` — владелец handlers (~150 строк)

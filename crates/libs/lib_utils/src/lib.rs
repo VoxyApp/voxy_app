@@ -1,3 +1,4 @@
+#[cfg(feature = "file")]
 pub mod file;
 mod uri_builder;
 

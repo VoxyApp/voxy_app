@@ -32,7 +32,6 @@ lib_token = { workspace = true }
 lib_sqlx = { workspace = true, features = ["filter"] }
 
 # -- Async
-tokio = { workspace = true }
 futures = { workspace = true }
 
 # -- Tracing

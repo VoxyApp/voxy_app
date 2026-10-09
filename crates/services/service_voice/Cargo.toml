@@ -25,11 +25,12 @@ lib_protocol = {
     features = ["envelope", "quinn", "commands", "events", "state", "handler"]}
 lib_quic = { workspace = true }
 lib_nats = { workspace = true }
+lib_common = { workspace = true }
 lib_auth = { workspace = true }
 lib_utils = { workspace = true }
 
 # -- Async
-tokio = { workspace = true }
+
 futures = { workspace = true }
 
 # -- Tracing

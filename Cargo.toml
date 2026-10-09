@@ -17,7 +17,6 @@ members = [
     # -- Apps
     "crates/apps/app",
 
-
     # -- Application Services
     "crates/services/service_auth",
     "crates/services/service_voice",
@@ -84,7 +83,8 @@ grapple_db    = { version = "0.5", default-features = false, features = [
 grapple_pwd   = { git = "ssh://git@github.com/grapple228/rust_grapple_pwd.git" }
 
 # ─── Async ───
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["macros", "sync", "time", "rt", "rt-multi-thread", "io-util", "fs"] }
+tokio_with_wasm = { version = "0.10.1", features = ["macros", "sync", "time", "rt", "rt-multi-thread", "io-util", "fs"] }
 
 # ─── Tracing ───
 tracing = "0.1"
@@ -139,7 +139,7 @@ regex = "1"
 lazy_static = "1"
 
 # ─── QUIC / TLS ───
-quinn = { version = "0.11", features = ["runtime-tokio", "futures-io", "rustls-aws-lc-rs"] }
+webtrans = { version = "0.6", features = ["quinn"]}
 rcgen = "0.14"
 rustls-pemfile = "2"
 
@@ -150,9 +150,6 @@ futures = "0.3"
 # ─── DB ───
 scylla = "1.4"
 charybdis = "1"
-
-# ─── APP ───
-iced = { version = "0.14", features = [] }
 
 # ─── Other ───
 derive_more = { version = "1", features = ["from"] }

@@ -1,29 +1,28 @@
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-
-use quinn::Connection;
-use tracing::{debug, warn};
-
 use super::{
     header::{DATAGRAM_HEADER_SIZE, DatagramHeader},
     packet::ReceivedDatagram,
     stats::DatagramStats,
 };
+use crate::runtime::tokio;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tracing::{debug, warn};
+use webtrans::{Session, quinn::quinn::Connection};
 
 #[derive(Debug, Clone)]
 pub struct DatagramReceiver {
-    connection: Connection,
+    session: Session,
     stats: Arc<DatagramStats>,
 }
 
 impl DatagramReceiver {
-    pub fn new(connection: Connection, stats: Arc<DatagramStats>) -> Self {
-        Self { connection, stats }
+    pub fn new(session: Session, stats: Arc<DatagramStats>) -> Self {
+        Self { session, stats }
     }
 
     pub async fn receive(&self) -> Option<ReceivedDatagram> {
-        match self.connection.read_datagram().await {
+        match self.session.read_datagram().await {
             Ok(raw) => {
                 if raw.len() < DATAGRAM_HEADER_SIZE {
                     warn!("Received malformed datagram: too short");

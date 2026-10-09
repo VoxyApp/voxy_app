@@ -311,7 +311,7 @@ mod tests {
         let original = test_header();
 
         let bytes: Bytes = to_bytes(&original).unwrap();
-        let decoded: Header = from_bytes(bytes).unwrap();
+        let decoded: Header = from_bytes(&bytes).unwrap();
 
         assert_eq!(original.version, decoded.version);
     }

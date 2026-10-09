@@ -30,7 +30,6 @@ lib_token = { workspace = true }
 lib_utils = { workspace = true }
 
 # -- Async
-tokio = { workspace = true }
 futures = { workspace = true }
 
 # -- Tracing

@@ -10,6 +10,20 @@ use std::time::Duration;
 use tokio::task;
 use tracing::{error, info};
 
+#[cfg(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
+use tokio_with_wasm as tokio;
+
+#[cfg(not(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use tokio;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();

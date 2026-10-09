@@ -1,8 +1,8 @@
 use super::Result;
 use lib_protocol::{Identity, Slot, Ssrc};
-use quinn::Connection;
 use std::sync::Arc;
 use std::time::Duration;
+use webtrans::{Session, quinn::quinn::Connection};
 
 pub mod fragmentation;
 pub mod header;
@@ -15,7 +15,7 @@ pub mod stats;
 pub mod types;
 
 pub use fragmentation::FragmentAssembler;
-pub use header::{DATAGRAM_HEADER_SIZE, DatagramHeader, MIN_MTU};
+pub use header::{DATAGRAM_HEADER_SIZE, DatagramHeader, MAX_PAYLOAD_SIZE};
 pub use packet::ReceivedDatagram;
 pub use receiver::DatagramReceiver;
 pub use sender::DatagramSender;
@@ -29,20 +29,20 @@ pub struct Datagram {
 }
 
 impl Datagram {
-    pub fn receiver_only(connection: Connection) -> DatagramReceiver {
+    pub fn receiver_only(session: Session) -> DatagramReceiver {
         let stats = Arc::new(DatagramStats::default());
-        DatagramReceiver::new(connection, stats)
+        DatagramReceiver::new(session, stats)
     }
 
-    pub fn sender_only(connection: Connection) -> DatagramSender {
+    pub fn sender_only(session: Session) -> DatagramSender {
         let stats = Arc::new(DatagramStats::default());
-        DatagramSender::new(connection, stats)
+        DatagramSender::new(session, stats)
     }
 
-    pub fn new(connection: Connection) -> Self {
+    pub fn new(session: Session) -> Self {
         let stats = Arc::new(DatagramStats::default());
-        let sender = DatagramSender::new(connection.clone(), stats.clone());
-        let receiver = DatagramReceiver::new(connection, stats);
+        let sender = DatagramSender::new(session.clone(), stats.clone());
+        let receiver = DatagramReceiver::new(session, stats);
 
         Self { sender, receiver }
     }
@@ -141,11 +141,6 @@ impl Datagram {
     }
 
     #[inline(always)]
-    pub fn is_supported(&self) -> bool {
-        self.sender.is_supported()
-    }
-
-    #[inline(always)]
     pub async fn receive(&self) -> Option<ReceivedDatagram> {
         self.receiver.receive().await
     }
@@ -168,7 +163,6 @@ impl Datagram {
 
 #[cfg(test)]
 mod tests {
-
     use std::net::SocketAddr;
     use std::path::Path;
     use std::sync::Once;
@@ -177,11 +171,15 @@ mod tests {
 
     use tokio::time;
     use tracing::info;
+    use url::Url;
 
     use super::*;
     use crate::client::QuicClient;
     use crate::server::QuicServer;
     use crate::tls::TlsLoader;
+
+    const CERT: &str = "./.certs/cert.pem";
+    const KEY: &str = "./.certs/key.pem";
 
     static INIT: Once = Once::new();
 
@@ -191,8 +189,11 @@ mod tests {
         });
     }
 
-    const CERT: &str = "./.certs/cert.pem";
-    const KEY: &str = "./.certs/key.pem";
+    fn url_for(addr: SocketAddr) -> Url {
+        format!("https://127.0.0.1:{}", addr.port())
+            .parse()
+            .unwrap()
+    }
 
     async fn start_test_server() -> SocketAddr {
         let server = QuicServer::new(
@@ -212,26 +213,33 @@ mod tests {
         addr
     }
 
+    /// Сервер принимает датаграммы и эхом возвращает их обратно.
     async fn handle_test_connection(
-        connection: quinn::Connection,
+        session: webtrans::quinn::Session,
         _state: (),
     ) -> crate::Result<()> {
-        info!(
-            "Test server: client connected from {}",
-            connection.remote_address()
-        );
+        info!("Test server: client connected");
+
+        info!("SERVER max_datagram_size = {}", session.max_datagram_size());
 
         let slot = Slot(1);
-        let datagram = Datagram::new(connection).with_opus(slot);
+        let datagram = Datagram::new(session).with_opus(slot);
+        let (mut sender, receiver) = datagram.into_split();
 
         tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    Some(dgram) = datagram.receive() => {
-                        info!("Test server received datagram: seq={}, size={}, type={:?}",
-                            dgram.sequence, dgram.data.len(), dgram.typ);
-                    }
-                    else => break,
+            while let Some(dgram) = receiver.receive().await {
+                info!(
+                    "Test server received: seq={}, size={}, type={:?}",
+                    dgram.sequence,
+                    dgram.data.len(),
+                    dgram.typ
+                );
+
+                // Эхо: отправляем те же данные обратно
+                let identity = dgram.identity;
+                if let Err(e) = sender.forward(dgram, identity) {
+                    info!("Test server echo failed: {:?}", e);
+                    break;
                 }
             }
         });
@@ -239,116 +247,151 @@ mod tests {
         Ok(())
     }
 
+    /// Базовый round-trip: отправка → приём эха → проверка данных.
     #[tokio::test]
-    async fn test_datagram_basic_send() {
+    async fn test_roundtrip() {
         init_tests();
         let server_addr = start_test_server().await;
 
         let client = QuicClient::new(Path::new(CERT)).unwrap();
-        let conn = client.connect(server_addr, "localhost").await.unwrap();
+        let session = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
+        let mut datagram = Datagram::new(session).with_opus(identity.slot());
 
-        let mut datagram = Datagram::new(conn).with_opus(identity.slot());
-        let test_data = b"Hello Voice!";
+        let payload = b"Hello Voice!";
+        datagram.send_opus(payload, identity).unwrap();
 
-        let result = datagram.send_opus(test_data, identity);
-        assert!(result.is_ok(), "Send failed: {:?}", result.err());
+        let received = datagram
+            .receive_timeout(Duration::from_secs(2))
+            .await
+            .expect("Should receive echo");
 
-        time::sleep(Duration::from_millis(100)).await;
-
-        let stats = datagram.stats();
-        assert_eq!(stats.packets_sent.load(Ordering::Relaxed), 1);
+        assert_eq!(&received.data, &payload[..], "Echo payload mismatch");
+        assert_eq!(received.identity, identity, "Echo identity mismatch");
     }
 
+    /// Множественные пакеты: 5 сообщений туда-обратно.
     #[tokio::test]
-    async fn test_datagram_into_split() {
+    async fn test_multiple_packets_roundtrip() {
         init_tests();
         let server_addr = start_test_server().await;
 
         let client = QuicClient::new(Path::new(CERT)).unwrap();
-        let conn = client.connect(server_addr, "localhost").await.unwrap();
+        let session = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-
-        let datagram = Datagram::new(conn).with_opus(identity.slot());
-        let (mut sender, receiver) = datagram.into_split();
-
-        let result = sender.send_opus(b"split voice test", identity);
-        assert!(result.is_ok());
-
-        time::sleep(Duration::from_millis(100)).await;
-        let stats = receiver.stats();
-        assert_eq!(stats.packets_sent.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test]
-    async fn test_datagram_multiple_packets() {
-        init_tests();
-        let identity = Identity(Ssrc(3), Slot(1));
-        let server_addr = start_test_server().await;
-        let client = QuicClient::new(Path::new(CERT)).unwrap();
-        let conn = client.connect(server_addr, "localhost").await.unwrap();
-
-        let mut datagram = Datagram::new(conn).with_opus(identity.slot());
+        let mut datagram = Datagram::new(session).with_opus(identity.slot());
 
         for i in 0..5 {
-            let data = format!("Packet {}", i);
-            let result = datagram.send_opus(data.as_bytes(), identity);
-            assert!(result.is_ok());
+            let payload = format!("Packet {}", i);
+            datagram.send_opus(payload.as_bytes(), identity).unwrap();
+
+            let received = datagram
+                .receive_timeout(Duration::from_secs(2))
+                .await
+                .expect("Should receive echo");
+
+            assert_eq!(received.data, payload.as_bytes());
+        }
+    }
+
+    /// Фрагментация: большое сообщение (3000 байт) разбивается и собирается обратно.
+    #[tokio::test]
+    async fn test_large_roundtrip() {
+        init_tests();
+        let server_addr = start_test_server().await;
+
+        let client = QuicClient::new(Path::new(CERT)).unwrap();
+        let session = client.connect(url_for(server_addr)).await.unwrap();
+
+        let identity = Identity(Ssrc(3), Slot(1));
+        let mut datagram = Datagram::new(session).with_opus(identity.slot());
+
+        let payload = vec![0xAB; 3000];
+        datagram
+            .send_large(
+                &payload,
+                DatagramFlags::empty(),
+                DatagramType::Voice,
+                identity,
+            )
+            .unwrap();
+
+        let mut assembler = FragmentAssembler::new();
+        let mut assembled = None;
+
+        while assembled.is_none() {
+            let part = datagram
+                .receive_timeout(Duration::from_secs(2))
+                .await
+                .expect("Should receive fragment");
+
+            assembled = assembler.push(part);
         }
 
-        time::sleep(Duration::from_millis(100)).await;
-        let stats = datagram.stats();
-        assert_eq!(stats.packets_sent.load(Ordering::Relaxed), 5);
+        assert_eq!(assembled.unwrap().as_ref(), payload.as_slice());
     }
 
+    /// Таймаут: если сервер не отвечает, receive_timeout возвращает None.
     #[tokio::test]
-    async fn test_datagram_with_flags() {
+    async fn test_receive_timeout() {
         init_tests();
-        let identity = Identity(Ssrc(3), Slot(1));
         let server_addr = start_test_server().await;
+
         let client = QuicClient::new(Path::new(CERT)).unwrap();
-        let conn = client.connect(server_addr, "localhost").await.unwrap();
+        let session = client.connect(url_for(server_addr)).await.unwrap();
 
-        let mut datagram = Datagram::new(conn).with_opus(identity.slot());
+        let identity = Identity(Ssrc(3), Slot(1));
+        let datagram = Datagram::new(session).with_opus(identity.slot());
 
-        let result1 = datagram.send_opus(b"normal", identity);
-        let result2 = datagram.send_opus_keyframe(b"keyframe", identity);
-        let result3 = datagram.send_opus_with_fec(b"with fec", identity);
+        // Ничего не отправляем — эха быть не должно
+        let result = datagram.receive_timeout(Duration::from_millis(200)).await;
 
-        assert!(result1.is_ok());
-        assert!(result2.is_ok());
-        assert!(result3.is_ok());
-
-        time::sleep(Duration::from_millis(100)).await;
-        let stats = datagram.stats();
-        assert_eq!(stats.packets_sent.load(Ordering::Relaxed), 3);
+        assert!(result.is_none(), "Should timeout without incoming data");
     }
 
+    /// Счётчики статистики: отправлено 3 пакета — счётчик 3.
     #[tokio::test]
-    async fn test_datagram_large_packets_send() {
+    async fn test_stats() {
         init_tests();
-        let identity = Identity(Ssrc(3), Slot(1));
         let server_addr = start_test_server().await;
+
         let client = QuicClient::new(Path::new(CERT)).unwrap();
-        let conn = client.connect(server_addr, "localhost").await.unwrap();
+        let session = client.connect(url_for(server_addr)).await.unwrap();
 
-        let mut datagram = Datagram::new(conn).with_opus(identity.slot());
-        let large_data = vec![0xAB; 3000];
+        let identity = Identity(Ssrc(3), Slot(1));
+        let mut datagram = Datagram::new(session).with_opus(identity.slot());
 
-        let result = datagram.send_large(
-            &large_data,
-            DatagramFlags::empty(),
-            DatagramType::Voice,
-            identity,
+        datagram.send_opus(b"normal", identity).unwrap();
+        datagram.send_opus_keyframe(b"keyframe", identity).unwrap();
+        datagram.send_opus_with_fec(b"with fec", identity).unwrap();
+
+        assert_eq!(
+            datagram.stats().packets_sent.load(Ordering::Relaxed),
+            3,
+            "Should have sent 3 packets"
         );
 
-        assert!(result.is_ok());
+        // Дожидаемся эха, чтобы фоновые задачи не рвались
+        time::sleep(Duration::from_millis(200)).await;
+    }
 
-        time::sleep(Duration::from_millis(500)).await;
-        let stats = datagram.stats();
-        let packets_sent = stats.packets_sent.load(Ordering::Relaxed);
-        assert_eq!(packets_sent, 3, "Should have sent 3 fragments");
+    /// Отправка в отключённый слот возвращает ошибку.
+    #[tokio::test]
+    async fn test_slot_disabled() {
+        init_tests();
+        let server_addr = start_test_server().await;
+
+        let client = QuicClient::new(Path::new(CERT)).unwrap();
+        let session = client.connect(url_for(server_addr)).await.unwrap();
+
+        let identity = Identity(Ssrc(3), Slot(1));
+        let mut datagram = Datagram::new(session).with_opus(identity.slot());
+
+        datagram.set_slot_enabled(identity.slot(), false);
+        let result = datagram.send_opus(b"should fail", identity);
+
+        assert!(result.is_err(), "Send to disabled slot should fail");
     }
 }

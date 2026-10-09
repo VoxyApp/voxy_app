@@ -10,6 +10,20 @@ use lib_protocol::{
 use lib_token::Payload;
 use std::io::stdin;
 
+#[cfg(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
+use tokio_with_wasm as tokio;
+
+#[cfg(not(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use tokio;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = AuthClient::new(AuthConfig {

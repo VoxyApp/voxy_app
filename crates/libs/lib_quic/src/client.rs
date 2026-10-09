@@ -1,43 +1,43 @@
-use crate::tls::TlsLoader;
-
 use super::Result;
-use quinn::{ClientConfig, Connection, Endpoint};
-use std::net::SocketAddr;
+use crate::tls::TlsLoader;
 use std::path::Path;
-use std::sync::Arc;
+use std::time::Duration;
 use tracing::info;
+use url::Url;
+use webtrans::quinn::quinn::TransportConfig;
+use webtrans::quinn::{Client, ClientBuilder, CongestionControl, Session};
 
 pub struct QuicClient {
-    endpoint: Endpoint,
-    config: ClientConfig,
+    client: Client,
 }
 
 impl QuicClient {
     pub fn new(cert_path: &Path) -> Result<Self> {
         let cert_chain = TlsLoader::load_certificate(cert_path)?;
-        let crypto = TlsLoader::build_client_config(cert_chain)?;
 
-        let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(std::time::Duration::from_secs(5)));
+        // 1. Настраиваем TransportConfig
+        let mut transport = TransportConfig::default();
+        transport.keep_alive_interval(Some(Duration::from_secs(5)));
+        transport.max_concurrent_bidi_streams(1000_u32.into());
+        transport.max_concurrent_uni_streams(1000_u32.into());
 
-        let mut client_config = ClientConfig::new(crypto);
-        client_config.transport_config(Arc::new(transport));
+        // 2. Строим клиент
+        let client = ClientBuilder::new()
+            .with_transport_config(transport)
+            .with_congestion_control(CongestionControl::LowLatency)
+            .with_dns_timeout(Duration::from_secs(5))
+            .with_handshake_timeout(Duration::from_secs(10))
+            .with_server_certificates(cert_chain)?;
 
-        let endpoint = Endpoint::client("0.0.0.0:0".parse()?)?;
-
-        Ok(Self {
-            endpoint,
-            config: client_config,
-        })
+        Ok(Self { client })
     }
 
-    pub async fn connect(&self, addr: SocketAddr, server_name: &str) -> Result<Connection> {
-        let connection = self
-            .endpoint
-            .connect_with(self.config.clone(), addr, server_name)?
-            .await?;
+    pub async fn connect(&self, url: Url) -> Result<Session> {
+        info!("✅ Connecting to {}", url.as_str());
 
-        info!("✅ Connected to server at {}", addr);
-        Ok(connection)
+        // connect принимает Url, внутри сам делает DNS lookup
+        let session = self.client.connect(url).await?;
+
+        Ok(session)
     }
 }

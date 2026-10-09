@@ -1,3 +1,5 @@
+use lib_common::runtime::tokio;
+use lib_common::runtime::tokio::io::AsyncReadExt;
 use lib_crypto::StateCrypto;
 use service_auth::init;
 use service_auth::service_config;
@@ -63,6 +65,9 @@ async fn main() -> Result<()> {
 
 async fn shutdown_signal() {
     let ctrl_c = async {
+        // let mut s = String::new();
+        // tokio::io::stdin().read_to_string(&mut s).await
+
         signal::ctrl_c()
             .await
             .expect("failed to install Ctrl+C handler");

@@ -3,39 +3,39 @@ use std::sync::atomic::Ordering;
 
 use bytes::{Bytes, BytesMut};
 use lib_protocol::{Identity, Slot};
-use quinn::Connection;
 use rustc_hash::FxHashMap;
+use tracing::info;
+use webtrans::{Session, quinn::quinn::Connection};
 
 use super::{
-    header::{DATAGRAM_HEADER_SIZE, DatagramHeader, MIN_MTU},
+    header::{DATAGRAM_HEADER_SIZE, DatagramHeader},
     packet::ReceivedDatagram,
     slot::SlotState,
     stats::DatagramStats,
     types::{DatagramFlags, DatagramType},
 };
-use crate::{Error, Result, datagram::DatagramReceiver};
+use crate::{
+    Error, Result,
+    datagram::{
+        DatagramReceiver,
+        header::{MAX_DATAGRAM_SIZE, MAX_PAYLOAD_SIZE},
+    },
+};
 
 #[derive(Debug)]
 pub struct DatagramSender {
-    connection: Connection,
+    session: Session,
     buf: BytesMut,
     stats: Arc<DatagramStats>,
-    max_payload: usize,
     slots: FxHashMap<Slot, SlotState>,
 }
 
 impl DatagramSender {
-    pub fn new(connection: Connection, stats: Arc<DatagramStats>) -> Self {
-        let max_payload = connection
-            .max_datagram_size()
-            .unwrap_or(MIN_MTU)
-            .saturating_sub(DATAGRAM_HEADER_SIZE);
-
+    pub fn new(session: Session, stats: Arc<DatagramStats>) -> Self {
         Self {
-            connection,
-            buf: BytesMut::with_capacity(MIN_MTU),
+            session,
+            buf: BytesMut::with_capacity(MAX_DATAGRAM_SIZE),
             stats,
-            max_payload,
             slots: FxHashMap::default(),
         }
     }
@@ -44,7 +44,7 @@ impl DatagramSender {
     /// и общий контекст статистики.
     #[inline(always)]
     pub fn get_receiver(&self) -> DatagramReceiver {
-        DatagramReceiver::new(self.connection.clone(), self.stats.clone())
+        DatagramReceiver::new(self.session.clone(), self.stats.clone())
     }
 
     pub fn add_slot(&mut self, slot: Slot, clock_rate: u32, packet_interval_ms: u32) {
@@ -69,13 +69,8 @@ impl DatagramSender {
     }
 
     #[inline(always)]
-    pub fn max_payload_size(&self) -> usize {
-        self.max_payload
-    }
-
-    #[inline(always)]
-    pub fn is_supported(&self) -> bool {
-        self.connection.max_datagram_size().is_some()
+    pub const fn max_payload_size(&self) -> usize {
+        MAX_PAYLOAD_SIZE
     }
 
     #[inline(always)]
@@ -121,7 +116,7 @@ impl DatagramSender {
 
     #[inline(always)]
     fn send_packet(&self, packet: Bytes, payload_len: usize) -> Result<()> {
-        match self.connection.send_datagram(packet) {
+        match self.session.send_datagram(packet) {
             Ok(()) => {
                 self.stats.packets_sent.fetch_add(1, Ordering::Relaxed);
                 self.stats.bytes_sent.fetch_add(
@@ -132,7 +127,7 @@ impl DatagramSender {
             }
             Err(e) => {
                 self.stats.send_errors.fetch_add(1, Ordering::Relaxed);
-                Err(e.into())
+                Err(Error::DatagramSendFailed(e.to_string()))
             }
         }
     }
@@ -144,12 +139,12 @@ impl DatagramSender {
         typ: DatagramType,
         identity: Identity,
     ) -> Result<u32> {
-        if payload.len() > self.max_payload {
+        if payload.len() > self.max_payload_size() {
             return Err(Error::DatagramTooLarge {
                 size: payload.len(),
-                max: self.max_payload,
+                max: MAX_PAYLOAD_SIZE,
                 header_size: DATAGRAM_HEADER_SIZE,
-                total_max: self.max_payload + DATAGRAM_HEADER_SIZE,
+                total_max: MAX_DATAGRAM_SIZE,
             });
         }
 
@@ -170,12 +165,12 @@ impl DatagramSender {
 
     pub fn forward(&mut self, datagram: ReceivedDatagram, new_identity: Identity) -> Result<u32> {
         let data_len = datagram.data.len();
-        if data_len > self.max_payload {
+        if data_len > self.max_payload_size() {
             return Err(Error::DatagramTooLarge {
                 size: data_len,
-                max: self.max_payload,
+                max: MAX_PAYLOAD_SIZE,
                 header_size: DATAGRAM_HEADER_SIZE,
-                total_max: self.max_payload + DATAGRAM_HEADER_SIZE,
+                total_max: MAX_DATAGRAM_SIZE,
             });
         }
 
@@ -204,13 +199,13 @@ impl DatagramSender {
         typ: DatagramType,
         identity: Identity,
     ) -> Result<u32> {
-        if payload.len() <= self.max_payload {
+        if payload.len() <= self.max_payload_size() {
             return self.send(payload, flags, typ, identity);
         }
 
         let slot = identity.slot();
 
-        let max_payload = self.max_payload;
+        let max_payload = self.max_payload_size();
         let state = self.slots.get_mut(&slot).ok_or(Error::SlotNotFound(slot))?;
 
         if !state.enabled {
@@ -229,6 +224,13 @@ impl DatagramSender {
             if i == total_chunks - 1 {
                 frag_flags |= DatagramFlags::LAST_FRAGMENT;
             }
+
+            info!(
+                "CHUNK {}: len={}, total_packet={}",
+                i,
+                chunk.len(),
+                DATAGRAM_HEADER_SIZE + chunk.len()
+            );
 
             let packet = self.prepare_packet(chunk, frag_flags, seq, typ, identity, timestamp);
             self.send_packet(packet, chunk.len())?;

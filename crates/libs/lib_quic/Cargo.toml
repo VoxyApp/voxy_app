@@ -21,7 +21,7 @@ lib_protocol = { workspace = true, features = ["quinn", "types", "envelope", "co
 lib_crypto = { workspace = true, features = [] }
 
 # -- QUIC + crypt
-quinn = { workspace = true }
+webtrans = { workspace = true }
 
 # -- TLS
 rcgen = { workspace = true }
@@ -41,11 +41,17 @@ bytes = { workspace = true }
 rand = { workspace = true }
 paste = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
 rustc-hash = { workspace = true }
+url.workspace = true
 
 [dev-dependencies]
 anyhow = { workspace = true }
 tracing-subscriber = { workspace = true }
 chrono = { workspace = true }
 criterion = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio_with_wasm = { workspace = true, features = ["sync"] }

@@ -16,16 +16,17 @@ identifiers = ["dep:uuid", "dep:paste"]
 events = ["types", "identifiers"]
 commands = ["types", "identifiers"]
 codec = ["dep:rmp-serde"]
-quinn = ["dep:quinn"]
+quinn = ["dep:webtrans"]
 perm_mask = ["dep:uuid"]
 scylla = ["dep:scylla", "dep:charybdis", "dep:paste"]
 handler = ["envelope", "identifiers", "codec"]
-state = ["dep:tokio"]
+state = ["dep:tokio", "dep:tokio_with_wasm"]
 
 [lints]
 workspace = true
 
 [dependencies]
+
 # -- Tracing
 tracing = { workspace = true }
 lib_crypto = { workspace = true }
@@ -47,7 +48,7 @@ paste = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 
 # -- QUIC
-quinn = { workspace = true, optional = true }
+webtrans = { workspace = true, optional = true}
 
 # -- DB
 grapple_db = { workspace = true, features = ["scylla"], optional = true }
@@ -56,10 +57,16 @@ charybdis = { workspace = true, optional = true }
 
 # -- Async
 async-trait = { workspace = true }
-tokio = { workspace = true, optional = true }
 
 # -- Other
 thiserror = { workspace = true }
+
+#-- Async
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, optional = true, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio_with_wasm = { workspace = true, optional = true, features = ["sync"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

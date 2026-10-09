@@ -4,7 +4,7 @@
 mod config;
 mod error;
 
-pub mod ui;
+// pub mod ui;
 
 // -- Flatten
 pub use config::service_config;

@@ -13,6 +13,20 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
+use tokio_with_wasm as tokio;
+
+#[cfg(not(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use tokio;
+
 pub type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
 #[tokio::main]

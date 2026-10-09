@@ -1,8 +1,21 @@
-use std::{fmt::Debug, path::Path};
-
 use bytes::{Bytes, BytesMut};
-use tokio::io::AsyncReadExt;
+use std::{fmt::Debug, path::Path};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tracing::debug;
+
+#[cfg(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
+use tokio_with_wasm as tokio;
+
+#[cfg(not(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use tokio;
 
 pub async fn read_string(filename: impl AsRef<Path> + Debug) -> Result<String, std::io::Error> {
     debug!("Read file {:?}", &filename);

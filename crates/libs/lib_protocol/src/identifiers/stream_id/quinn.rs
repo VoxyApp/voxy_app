@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::identifiers::StreamId;
-use quinn::{Dir, Side, StreamId as QuinnStreamId, VarInt};
+use webtrans::quinn::quinn::{Dir, Side, StreamId as QuinnStreamId, VarInt};
 
 impl StreamId {
     /// Создает StreamId из компонентов
@@ -22,11 +22,7 @@ impl StreamId {
 
     /// Определяет направление стрима
     pub fn dir(&self) -> Dir {
-        if self.0 & 0x2 == 0 {
-            Dir::Bi
-        } else {
-            Dir::Uni
-        }
+        if self.0 & 0x2 == 0 { Dir::Bi } else { Dir::Uni }
     }
 
     /// Проверяет, является ли стрим клиентским (инициирован клиентом)

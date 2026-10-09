@@ -33,7 +33,6 @@ lib_utils = {
 }
 
 # -- Async
-tokio = { workspace = true }
 futures = { workspace = true }
 
 # -- Tracing
@@ -68,3 +67,9 @@ winapi = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio_with_wasm = { workspace = true, features = ["sync"] }

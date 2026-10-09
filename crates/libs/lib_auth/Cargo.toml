@@ -23,7 +23,7 @@ grapple_utils = { workspace = true, features = ["b64", "time"] }
 grapple_db = { workspace = true, features = ["redis"], optional = true }
 lib_utils = { workspace = true }
 lib_token = { workspace = true, features = ["json", "b64"] }
-lib_protocol = { workspace = true, features = ["identifiers", "types", "codec"] }
+lib_protocol = { workspace = true, default-features = false, features = ["identifiers", "types", "codec"] }
 lib_crypto = { workspace = true, features = [] }
 
 # -- Tracing
@@ -49,6 +49,11 @@ subtle = { workspace = true }
 paste = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 tracing-subscriber = { workspace = true }
 chrono = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+tokio_with_wasm = { workspace = true, features = ["sync"] }

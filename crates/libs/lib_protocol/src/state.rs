@@ -1,6 +1,20 @@
 use std::{clone, sync::Arc};
 use tokio::sync::watch;
 
+#[cfg(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
+use tokio_with_wasm as tokio;
+
+#[cfg(not(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use tokio;
+
 pub struct StateHandle<T: Clone + Send + Sync + 'static> {
     tx: watch::Sender<Arc<T>>,
     rx: watch::Receiver<Arc<T>>,

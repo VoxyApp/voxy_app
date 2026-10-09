@@ -24,7 +24,7 @@ workspace = true
 [dependencies]
 # -- My libs
 lib_protocol = { workspace = true, features = ["identifiers", "types", "codec"] }
-lib_utils = { workspace = true }
+lib_utils = { workspace = true, default-features = false, features = ["file"] }
 grapple_utils = { workspace = true, optional = true }
 
 # -- Tracing
@@ -46,6 +46,11 @@ bytes = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 rand = { workspace = true }
 criterion = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+tokio_with_wasm = { workspace = true, features = ["sync"] }

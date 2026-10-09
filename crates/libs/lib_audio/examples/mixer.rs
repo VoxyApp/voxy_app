@@ -1,6 +1,7 @@
 use std::{
     env,
     fs::File,
+    io,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -64,7 +65,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         client_handles.push(handle);
     }
 
-    tokio::signal::ctrl_c().await?;
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+
     info!("⏹️ Shutting down...");
     running.store(false, Ordering::Relaxed);
 
@@ -203,7 +206,9 @@ async fn run_client(
     // 5. Ждем
     info!("✅ All components started, waiting for Ctrl+C...");
 
-    tokio::signal::ctrl_c().await?;
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+
     info!("⏹️ Shutting down...");
     running.store(false, Ordering::Relaxed);
 

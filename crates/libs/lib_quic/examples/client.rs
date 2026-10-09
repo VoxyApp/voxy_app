@@ -16,6 +16,20 @@ use std::{path::Path, time::Duration};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
+#[cfg(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+))]
+use tokio_with_wasm as tokio;
+
+#[cfg(not(all(
+    target_family = "wasm",
+    target_vendor = "unknown",
+    target_os = "unknown"
+)))]
+use tokio;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
@@ -29,13 +43,13 @@ async fn main() -> Result<()> {
 
     // 2. Подключаемся к серверу
     let client = QuicClient::new(Path::new(".certs/cert.pem"))?;
-    let connection = client
-        .connect("127.0.0.1:4433".parse()?, "localhost")
+    let session = client
+        .connect("https://127.0.0.1:4433".parse().unwrap())
         .await?;
     info!("✅ Connected to server");
 
     // 3. Открываем стрим для чата
-    let (reader, writer) = QuicStream::open_chat(&connection, true).await?;
+    let (reader, writer) = QuicStream::open_chat(&session, true).await?;
     info!("✅ Chat stream opened");
 
     let user_id = UserId::new_v4();

@@ -5,7 +5,13 @@ use crate::{Error, Result};
 
 // Константы для флагов и минимальных размеров
 pub const DATAGRAM_HEADER_SIZE: usize = 16;
-pub const MIN_MTU: usize = 1200;
+
+/// Максимальный размер payload одного датаграм-пакета.
+/// 1200 (RFC 9000 minimum)
+pub const MAX_PAYLOAD_SIZE: usize = MAX_DATAGRAM_SIZE - DATAGRAM_HEADER_SIZE;
+
+/// Максимальный размер одного датаграм-пакета.
+pub const MAX_DATAGRAM_SIZE: usize = 1200;
 
 /// Заголовок датаграммы (16 байт)
 #[repr(C)]
