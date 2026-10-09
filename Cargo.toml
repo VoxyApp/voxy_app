@@ -14,6 +14,10 @@ members = [
     "crates/libs/lib_quic",
     "crates/libs/lib_nats",
 
+    # -- Apps
+    "crates/apps/app",
+
+
     # -- Application Services
     "crates/services/service_auth",
     "crates/services/service_voice",
@@ -146,6 +150,9 @@ futures = "0.3"
 # ─── DB ───
 scylla = "1.4"
 charybdis = "1"
+
+# ─── APP ───
+iced = { version = "0.14", features = [] }
 
 # ─── Other ───
 derive_more = { version = "1", features = ["from"] }
