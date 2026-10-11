@@ -6,6 +6,7 @@ pub type Sha256Bytes = [u8; Sha256Hash::LEN];
 
 /// Структура фиксированного размера
 /// Для хранения и валидации `Sha256` хэша
+#[repr(C)]
 #[derive(Debug, Clone, Copy, Eq, Hash)]
 pub struct Sha256Hash {
     b1: i32,
