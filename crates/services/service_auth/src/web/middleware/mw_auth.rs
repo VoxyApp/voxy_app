@@ -227,6 +227,7 @@ impl<S: Send + Sync> FromRequestParts<S> for AuthorizeCtxW {
 mod tests {
     use super::*;
     use crate::test_utils::*;
+    use lib_common::runtime::tokio;
     use lib_protocol::{
         PermMask,
         identifiers::{ClientId, IdUuid, SessionId, TenantId},
@@ -365,14 +366,7 @@ mod tests {
         let secret = make_session_secret();
         let tenant_id = TenantId::new(42);
 
-        let payload = RefreshPayload::new(
-            3600,
-            None,
-            session_id,
-            client_id,
-            tenant_id,
-            secret.as_bytes(),
-        );
+        let payload = RefreshPayload::new(3600, None, session_id, client_id, tenant_id, secret.0);
         let token = ks
             .sign_token(crate::consts::key_id::REFRESH, payload)
             .unwrap()

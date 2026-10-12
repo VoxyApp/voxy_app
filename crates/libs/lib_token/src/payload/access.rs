@@ -1,13 +1,11 @@
-use super::{Error, Result};
+use super::{Error, Result, now_secs};
 use crate::{Attributes, header::PayloadType, payload::PayloadTrait};
 use lib_protocol::{
     Flags, PermMask, Region, TrustLevel,
     identifiers::{ClientId, IdUuid, SessionId, TenantId, TokenId, UserId},
 };
-use serde::{Deserialize, Serialize};
-use std::mem;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct AccessPayload {
     pub exp: i64,
     pub user_id: Option<UserId>,
@@ -19,9 +17,8 @@ pub struct AccessPayload {
 }
 
 impl AccessPayload {
-    pub const SIZE: usize = mem::size_of::<Self>();
+    pub const SIZE: usize = size_of::<Self>();
 
-    /// Create new access payload
     pub fn new(
         exp: i64,
         user_id: Option<UserId>,
@@ -50,13 +47,8 @@ impl AccessPayload {
         perm_mask: PermMask,
         attributes: Attributes,
     ) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-
         Self::new(
-            now + ttl_seconds,
+            now_secs() + ttl_seconds,
             user_id,
             session_id,
             client_id,
@@ -66,147 +58,106 @@ impl AccessPayload {
         )
     }
 
-    /// Check if token is currently valid
-    pub fn is_valid_now(&self) -> bool {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-
-        match self.iat() {
-            Some(iat) => iat <= now && now < self.exp,
-            None => false,
-        }
-    }
-
-    /// Get remaining TTL
-    pub fn remaining_ttl(&self) -> i64 {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        self.exp - now
-    }
-
-    /// Get issued at as SystemTime
-    pub fn iat_time(&self) -> Option<std::time::SystemTime> {
-        self.jti.timestamp().map(|ts| {
-            let (secs, nanos) = ts.to_unix();
-            std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos)
-        })
-    }
-
-    /// Get expiration as SystemTime
-    pub fn exp_time(&self) -> std::time::SystemTime {
-        std::time::UNIX_EPOCH + std::time::Duration::new(self.exp as u64, 0)
-    }
-
-    /// Get issued at timestamp from jti (UUID v7)
-    pub fn iat(&self) -> Option<i64> {
-        self.jti.unix_seconds()
-    }
-
-    /// Check if token is expired
-    pub fn is_expired(&self, now: i64) -> bool {
-        self.exp <= now
-    }
-
-    /// Check if token is not yet valid (iat из jti)
-    pub fn is_not_yet_valid(&self, now: i64) -> bool {
-        match self.iat() {
-            Some(iat) => iat > now,
-            None => false, // Если нет iat, считаем невалидным
-        }
-    }
-
-    /// Check if has specific permission
+    #[inline]
     pub fn has_permission(&self, mask: PermMask) -> bool {
         self.perm_mask.has_all_mask(mask)
     }
 
-    /// Get TTL in seconds
-    pub fn ttl_seconds(&self, now: i64) -> Option<i64> {
-        Some(self.exp - now)
-    }
-
+    #[inline]
     pub fn tenant(&self) -> TenantId {
         self.attributes.tenant_id
     }
 
+    #[inline]
     pub fn region(&self) -> Region {
         self.attributes.region
     }
 
+    #[inline]
     pub fn trust_level(&self) -> TrustLevel {
         self.attributes.trust_level
     }
 
+    #[inline]
     pub fn flags(&self) -> Flags {
         self.attributes.flags
     }
 
+    #[inline]
     pub fn has_flag(&self, flag: Flags) -> bool {
         self.attributes.has_flag(flag)
     }
 
+    #[inline]
     pub fn is_superuser(&self) -> bool {
         self.attributes.is_superuser()
     }
 
+    #[inline]
     pub fn is_tenant_admin(&self) -> bool {
         self.attributes.is_tenant_admin()
     }
 
+    #[inline]
     pub fn can_access_tenant_data(&self, target: TenantId) -> bool {
         self.attributes.can_access_tenant_data(target)
     }
 
-    // Получить все атрибуты
+    #[inline]
     pub fn attributes(&self) -> &Attributes {
         &self.attributes
     }
 }
 
 impl PayloadTrait for AccessPayload {
+    #[inline]
     fn payload_type() -> PayloadType {
         PayloadType::Access
     }
 
     fn validate(&self) -> Result<()> {
-        // Проверяем что jti содержит timestamp (это UUID v7)
         if self.jti.timestamp().is_none() {
             return Err(Error::InvalidToken("jti must be UUID v7".into()));
         }
-
         Ok(())
     }
 
+    #[inline]
     fn exp(&self) -> i64 {
         self.exp
+    }
+
+    #[inline]
+    fn jti(&self) -> &TokenId {
+        &self.jti
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use lib_protocol::crypto::random::Random;
-    use lib_protocol::identifiers::{ClientId, SessionId, TenantId, UserId};
-    use lib_protocol::{Flags, PermMask, Region, TrustLevel};
+
+    use super::*;
+    use crate::payload::now_secs;
+
+    fn make() -> AccessPayload {
+        AccessPayload::now(
+            3600,
+            Some(UserId::now_v7()),
+            SessionId::now_v7(),
+            ClientId::now_v7(),
+            PermMask::none(),
+            Attributes::new(TenantId::rand()),
+        )
+    }
 
     #[test]
-    fn test_access_payload_now() {
-        let client_id = ClientId::now_v7();
+    fn creation() {
         let user_id = UserId::now_v7();
         let session_id = SessionId::now_v7();
+        let client_id = ClientId::now_v7();
         let perm_mask = PermMask::from_bits(0b1010);
-
-        let attributes = Attributes {
-            tenant_id: TenantId::new(42),
-            region: Region::Russia,
-            trust_level: TrustLevel::User,
-            flags: Flags(Flags::MFA_VERIFIED.0),
-            _reserved: 0,
-        };
+        let attributes = Attributes::new(TenantId::new(42));
 
         let payload = AccessPayload::now(
             3600,
@@ -218,14 +169,32 @@ mod tests {
         );
 
         assert!(payload.jti.timestamp().is_some());
+        assert_eq!(payload.user_id, Some(user_id));
+        assert_eq!(payload.session_id, session_id);
+        assert_eq!(payload.client_id, client_id);
+        assert_eq!(payload.perm_mask, perm_mask);
         assert!(payload.is_valid_now());
         assert!(payload.remaining_ttl() > 3590 && payload.remaining_ttl() <= 3600);
         assert_eq!(payload.tenant(), TenantId::new(42));
-        assert_eq!(payload.trust_level(), TrustLevel::User);
     }
 
     #[test]
-    fn test_access_payload_attributes() {
+    fn anonymous_user() {
+        let payload = AccessPayload::now(
+            60,
+            None,
+            SessionId::now_v7(),
+            ClientId::now_v7(),
+            PermMask::none(),
+            Attributes::new(TenantId::new(1)),
+        );
+
+        assert!(payload.user_id.is_none());
+        assert!(payload.is_valid_now());
+    }
+
+    #[test]
+    fn attributes_tenant_admin() {
         let mut attributes = Attributes::new(TenantId::new(100));
         attributes.trust_level = TrustLevel::TenantAdmin;
         attributes.flags.set(Flags::MFA_VERIFIED);
@@ -247,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn test_superuser() {
+    fn superuser_can_access_any_tenant() {
         let mut attributes = Attributes::new(TenantId::new(0));
         attributes.trust_level = TrustLevel::SuperUser;
 
@@ -261,12 +230,11 @@ mod tests {
         );
 
         assert!(payload.is_superuser());
-        // Суперюзер может получить доступ к любому tenant
         assert!(payload.can_access_tenant_data(TenantId::new(999)));
     }
 
     #[test]
-    fn test_access_payload_permissions() {
+    fn permissions() {
         let read = PermMask::from_bits(1 << 0);
         let write = PermMask::from_bits(1 << 1);
 
@@ -285,28 +253,51 @@ mod tests {
     }
 
     #[test]
-    fn test_access_payload_expired() {
-        let mut payload = AccessPayload::now(
-            3600,
-            Some(UserId::now_v7()),
-            SessionId::now_v7(),
-            ClientId::now_v7(),
-            PermMask::none(),
-            Attributes::new(TenantId::rand()),
-        );
-
+    fn expired() {
+        let mut payload = make();
         payload.exp = 0;
 
         assert!(!payload.is_valid_now());
+        assert!(payload.is_expired(now_secs()));
         assert!(payload.remaining_ttl() < 0);
     }
 
     #[test]
-    fn test_size() {
-        println!(
-            "AccessPayload size: {} bytes",
-            mem::size_of::<AccessPayload>()
-        );
-        println!("Attributes size: {} bytes", mem::size_of::<Attributes>());
+    fn is_valid_at_boundaries() {
+        let payload = make();
+        let iat = payload.iat().unwrap();
+        let exp = payload.exp();
+
+        assert!(payload.is_valid_at(iat));
+        assert!(payload.is_valid_at(exp - 1));
+        assert!(!payload.is_valid_at(iat - 1));
+        assert!(!payload.is_valid_at(exp));
+    }
+
+    #[test]
+    fn validate_rejects_nil_jti() {
+        let mut payload = make();
+        payload.jti = TokenId::nil();
+
+        assert!(matches!(payload.validate(), Err(Error::InvalidToken(_))));
+    }
+
+    #[test]
+    fn serde_roundtrip() {
+        let payload = make();
+        let back = AccessPayload::from_slice(&payload.to_vec().unwrap()).unwrap();
+        assert_eq!(payload, back);
+    }
+
+    #[test]
+    fn write_buf_matches_to_vec() {
+        use bytes::BytesMut;
+
+        let payload = make();
+        let v = payload.to_vec().unwrap();
+        let mut buf = BytesMut::with_capacity(v.len());
+        payload.write_buf(&mut buf).unwrap();
+
+        assert_eq!(&buf[..], &v[..]);
     }
 }

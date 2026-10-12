@@ -6,7 +6,7 @@ use ed25519_dalek::Signature as DalekSignature;
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Signature(pub [u8; 64]);
+pub struct Signature(pub [u8; Signature::SIZE]);
 
 impl Signature {
     pub const SIZE: usize = 64;
@@ -36,13 +36,13 @@ impl Signature {
     }
 
     /// View as bytes slice
-    pub const fn as_bytes(&self) -> [u8; 64] {
+    pub const fn as_bytes(&self) -> [u8; Signature::SIZE] {
         self.0
     }
 }
 
-impl AsRef<[u8]> for Signature {
-    fn as_ref(&self) -> &[u8] {
+impl AsRef<[u8; Signature::SIZE]> for Signature {
+    fn as_ref(&self) -> &[u8; Signature::SIZE] {
         &self.0
     }
 }

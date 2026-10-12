@@ -6,7 +6,7 @@ use lib_protocol::{
 use lib_token::{
     Attributes, Token,
     keystore::{KeyFile, KeyStore, KeyStoreConfig},
-    payload::AccessPayload,
+    payload::{AccessPayload, PayloadTrait},
 };
 use std::{
     path::PathBuf,

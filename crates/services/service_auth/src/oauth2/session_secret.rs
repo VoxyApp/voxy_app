@@ -15,10 +15,6 @@ impl SessionSecret {
         Self(Secret32::from_bytes(bytes))
     }
 
-    pub const fn as_bytes(&self) -> [u8; 32] {
-        self.0.as_bytes()
-    }
-
     pub const fn as_ref(&self) -> &[u8; 32] {
         self.0.as_ref()
     }

@@ -136,7 +136,7 @@ macro_rules! define_binary_type {
 
             impl $name {
                 pub fn to_base64(&self) -> String {
-                    b64u::encode(self.0.as_bytes())
+                    b64u::encode(self.0.as_ref())
                 }
 
                 pub fn from_base64(s: &str) -> Result<Self> {
@@ -151,7 +151,7 @@ macro_rules! define_binary_type {
                 }
 
                 pub fn to_hex(&self) -> String {
-                    lib_crypto::hex::encode(self.0.as_bytes())
+                    lib_crypto::hex::encode(self.0.as_ref())
                 }
 
                 pub fn from_hex(s: &str) -> Result<Self> {
@@ -167,10 +167,6 @@ macro_rules! define_binary_type {
 
                 pub const fn as_ref(&self) -> &[u8] {
                     self.0.as_ref()
-                }
-
-                pub const fn as_bytes(&self) -> [u8; $size] {
-                    self.0.as_bytes()
                 }
             }
 

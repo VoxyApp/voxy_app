@@ -1,8 +1,6 @@
-use super::{Error, Result};
+use super::{Error, Result, now_secs};
 use crate::{header::PayloadType, payload::PayloadTrait};
 use lib_protocol::identifiers::{ClientId, IdUuid, TenantId, TokenId, UserId};
-use serde::{Deserialize, Serialize};
-use std::mem;
 
 /// tmp-токен — identity, выданная один раз после первичной аутентификации.
 ///
@@ -11,7 +9,7 @@ use std::mem;
 ///
 /// Изменяемое состояние flow (auth_level, factor_data, consent)
 /// живёт в `PackedAuthorizeState.step`, не здесь.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct TmpPayload {
     pub exp: i64,
     pub user_id: Option<UserId>,
@@ -21,9 +19,8 @@ pub struct TmpPayload {
 }
 
 impl TmpPayload {
-    pub const SIZE: usize = mem::size_of::<Self>();
+    pub const SIZE: usize = size_of::<Self>();
 
-    /// Create new tmp payload
     pub fn new(
         exp: i64,
         user_id: Option<UserId>,
@@ -46,13 +43,8 @@ impl TmpPayload {
         tenant_id: TenantId,
         client_id: ClientId,
     ) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-
         Self::new(
-            now + ttl_seconds,
+            now_secs() + ttl_seconds,
             user_id,
             tenant_id,
             client_id,
@@ -60,78 +52,24 @@ impl TmpPayload {
         )
     }
 
-    /// Check if token is currently valid
-    pub fn is_valid_now(&self) -> bool {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-
-        match self.iat() {
-            Some(iat) => iat <= now && now < self.exp,
-            None => false,
-        }
-    }
-
-    /// Get remaining TTL
-    pub fn remaining_ttl(&self) -> i64 {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        self.exp - now
-    }
-
-    /// Get issued at as SystemTime
-    pub fn iat_time(&self) -> Option<std::time::SystemTime> {
-        self.jti.timestamp().map(|ts| {
-            let (secs, nanos) = ts.to_unix();
-            std::time::UNIX_EPOCH + std::time::Duration::new(secs, nanos)
-        })
-    }
-
-    /// Get expiration as SystemTime
-    pub fn exp_time(&self) -> std::time::SystemTime {
-        std::time::UNIX_EPOCH + std::time::Duration::new(self.exp as u64, 0)
-    }
-
-    /// Get issued at timestamp from jti (UUID v7)
-    pub fn iat(&self) -> Option<i64> {
-        self.jti.unix_seconds()
-    }
-
-    /// Check if token is expired
-    pub fn is_expired(&self, now: i64) -> bool {
-        self.exp <= now
-    }
-
-    /// Check if token is not yet valid (iat из jti)
-    pub fn is_not_yet_valid(&self, now: i64) -> bool {
-        match self.iat() {
-            Some(iat) => iat > now,
-            None => false,
-        }
-    }
-
-    /// Get TTL in seconds
-    pub fn ttl_seconds(&self, now: i64) -> Option<i64> {
-        Some(self.exp - now)
-    }
-
+    #[inline]
     pub fn tenant(&self) -> TenantId {
         self.tenant_id
     }
 
+    #[inline]
     pub fn client(&self) -> ClientId {
         self.client_id
     }
 
+    #[inline]
     pub fn user(&self) -> Option<UserId> {
         self.user_id
     }
 }
 
 impl PayloadTrait for TmpPayload {
+    #[inline]
     fn payload_type() -> PayloadType {
         PayloadType::Tmp
     }
@@ -143,18 +81,33 @@ impl PayloadTrait for TmpPayload {
         Ok(())
     }
 
+    #[inline]
     fn exp(&self) -> i64 {
         self.exp
+    }
+
+    #[inline]
+    fn jti(&self) -> &TokenId {
+        &self.jti
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lib_protocol::identifiers::{ClientId, IdUuid, TenantId, UserId};
+    use crate::payload::now_secs;
+
+    fn make(ttl: i64) -> TmpPayload {
+        TmpPayload::now(
+            ttl,
+            Some(UserId::now_v7()),
+            TenantId::new(42),
+            ClientId::now_v7(),
+        )
+    }
 
     #[test]
-    fn test_tmp_payload_now() {
+    fn creation() {
         let client_id = ClientId::now_v7();
         let user_id = UserId::now_v7();
         let tenant_id = TenantId::new(42);
@@ -170,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn test_tmp_payload_anonymous() {
+    fn anonymous() {
         let client_id = ClientId::now_v7();
         let tenant_id = TenantId::new(42);
 
@@ -182,14 +135,8 @@ mod tests {
     }
 
     #[test]
-    fn test_tmp_payload_expired() {
-        let mut payload = TmpPayload::now(
-            3600,
-            Some(UserId::now_v7()),
-            TenantId::new(42),
-            ClientId::now_v7(),
-        );
-
+    fn expired() {
+        let mut payload = make(3600);
         payload.exp = 0;
 
         assert!(!payload.is_valid_now());
@@ -197,15 +144,28 @@ mod tests {
     }
 
     #[test]
-    fn test_iat_from_jti() {
+    fn is_valid_at_boundaries() {
+        let payload = make(3600);
+        let iat = payload.iat().unwrap();
+        let exp = payload.exp();
+
+        assert!(payload.is_valid_at(iat));
+        assert!(payload.is_valid_at(exp - 1));
+        assert!(!payload.is_valid_at(iat - 1));
+        assert!(!payload.is_valid_at(exp));
+    }
+
+    #[test]
+    fn iat_from_jti() {
         let payload = TmpPayload::now(3600, None, TenantId::new(1), ClientId::now_v7());
 
         assert!(payload.iat().is_some());
         assert!(payload.iat_time().is_some());
+        assert_eq!(payload.iat(), payload.jti.unix_seconds());
     }
 
     #[test]
-    fn test_validate_rejects_non_v7_jti() {
+    fn validate_rejects_non_v7_jti() {
         let payload = TmpPayload {
             exp: i64::MAX,
             user_id: None,
@@ -218,7 +178,33 @@ mod tests {
     }
 
     #[test]
-    fn test_size() {
-        println!("TmpPayload size: {} bytes", mem::size_of::<TmpPayload>());
+    fn serde_roundtrip() {
+        let payload = make(3600);
+        let back = TmpPayload::from_slice(&payload.to_vec().unwrap()).unwrap();
+
+        assert_eq!(payload, back);
+        assert_eq!(back.user_id, payload.user_id);
+        assert_eq!(back.tenant_id, payload.tenant_id);
+        assert_eq!(back.client_id, payload.client_id);
+    }
+
+    #[test]
+    fn write_buf_matches_to_vec() {
+        use bytes::BytesMut;
+
+        let payload = make(3600);
+        let v = payload.to_vec().unwrap();
+        let mut buf = BytesMut::with_capacity(v.len());
+        payload.write_buf(&mut buf).unwrap();
+
+        assert_eq!(&buf[..], &v[..]);
+    }
+
+    #[test]
+    fn zero_ttl_is_already_expired() {
+        let payload = make(0);
+
+        assert!(!payload.is_valid_now());
+        assert!(payload.is_expired(now_secs()));
     }
 }

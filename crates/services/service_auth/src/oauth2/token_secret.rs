@@ -29,10 +29,6 @@ impl TokenSecret {
         self.0.clone()
     }
 
-    pub const fn as_bytes(&self) -> [u8; 32] {
-        self.0.as_bytes()
-    }
-
     pub const fn as_ref(&self) -> &[u8; 32] {
         self.0.as_ref()
     }
@@ -90,6 +86,8 @@ pub async fn take_token_secret(redis: &RedisClient, nonce: &Nonce) -> Result<Opt
 
 #[cfg(test)]
 mod tests {
+    use lib_common::runtime::tokio;
+
     use super::*;
 
     async fn redis() -> grapple_db::redis::Client {
@@ -106,7 +104,7 @@ mod tests {
 
         let taken = take_token_secret(&redis, &nonce).await.unwrap();
         assert!(taken.is_some());
-        assert_eq!(taken.unwrap().as_bytes(), secret.as_bytes());
+        assert_eq!(taken.unwrap().as_ref(), secret.as_ref());
     }
 
     #[tokio::test]

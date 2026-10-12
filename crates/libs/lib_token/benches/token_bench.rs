@@ -5,6 +5,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use lib_protocol::PermMask;
 use lib_protocol::crypto::random::Random;
 use lib_protocol::identifiers::{ClientId, IdUuid, KeyId, SessionId, TenantId, TokenId, UserId};
+use lib_token::header::Flags;
 use lib_token::{
     Attributes, Token,
     header::{Algorithm, Header, PayloadType, Version},
@@ -41,7 +42,7 @@ fn setup() -> BenchContext {
         payload_type: PayloadType::Access,
         algorithm: Algorithm::Ed25519,
         key_id: KeyId(1),
-        flags: 0,
+        flags: Flags::none(),
     };
 
     // Создаём payload
@@ -250,7 +251,7 @@ fn bench_payload_sizes(c: &mut Criterion) {
             payload_type: PayloadType::Access,
             algorithm: Algorithm::Ed25519,
             key_id: KeyId(1),
-            flags: 0,
+            flags: Flags::none(),
         };
 
         // Payload с дополнительными данными

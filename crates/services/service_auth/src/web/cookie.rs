@@ -205,7 +205,7 @@ mod tests {
         let secret = StateSecret::try_rand().unwrap();
         set_auth_secret(&cookies, &secret);
         let got = get_auth_secret(&cookies).unwrap();
-        assert_eq!(secret.as_bytes(), got.as_bytes());
+        assert_eq!(secret.as_ref(), got.as_ref());
     }
 
     #[test]

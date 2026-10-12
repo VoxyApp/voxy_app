@@ -7,7 +7,7 @@ use lib_protocol::{
     Lang, PermMask,
     identifiers::{ClientId, IdUuid},
 };
-use lib_token::Payload;
+use lib_token::{Payload, payload::PayloadTrait};
 use std::io::stdin;
 
 #[cfg(all(

@@ -108,6 +108,8 @@ impl Token {
 
         let payload = self.parse_payload()?;
 
+        payload.validate()?;
+
         // Validate time
         if !payload.is_valid_now() {
             return Err(Error::TokenExpired);
@@ -124,28 +126,28 @@ impl Token {
 
         match self.header.payload_type {
             PayloadType::Access => {
-                let p: AccessPayload = rmp_serde::from_slice(&self.payload)
-                    .map_err(|e| Error::Deserialization(e.to_string()))?;
+                let p: AccessPayload =
+                    rmp_serde::from_slice(&self.payload).map_err(|_| Error::InvalidPayload)?;
                 Ok(Payload::Access(p))
             }
             PayloadType::Refresh => {
-                let p: RefreshPayload = rmp_serde::from_slice(&self.payload)
-                    .map_err(|e| Error::Deserialization(e.to_string()))?;
+                let p: RefreshPayload =
+                    rmp_serde::from_slice(&self.payload).map_err(|_| Error::InvalidPayload)?;
                 Ok(Payload::Refresh(p))
             }
             PayloadType::Id => {
-                let p: IdPayload = rmp_serde::from_slice(&self.payload)
-                    .map_err(|e| Error::Deserialization(e.to_string()))?;
+                let p: IdPayload =
+                    rmp_serde::from_slice(&self.payload).map_err(|_| Error::InvalidPayload)?;
                 Ok(Payload::Id(p))
             }
             PayloadType::Csrf => {
-                let p: CsrfPayload = rmp_serde::from_slice(&self.payload)
-                    .map_err(|e| Error::Deserialization(e.to_string()))?;
+                let p: CsrfPayload =
+                    rmp_serde::from_slice(&self.payload).map_err(|_| Error::InvalidPayload)?;
                 Ok(Payload::Csrf(p))
             }
             PayloadType::Tmp => {
-                let p: TmpPayload = rmp_serde::from_slice(&self.payload)
-                    .map_err(|e| Error::Deserialization(e.to_string()))?;
+                let p: TmpPayload =
+                    rmp_serde::from_slice(&self.payload).map_err(|_| Error::InvalidPayload)?;
                 Ok(Payload::Tmp(p))
             }
         }
@@ -213,11 +215,19 @@ impl Token {
                 "flags": self.header.flags,
             },
             "payload": match payload {
-                Payload::Access(p) => serde_json::to_value(p)?,
-                Payload::Refresh(p) => serde_json::to_value(p)?,
-                Payload::Id(p) => serde_json::to_value(p)?,
-                Payload::Csrf(p) => serde_json::to_value(p)?,
-                Payload::Tmp(p) => serde_json::to_value(p)?,
+                Payload::Access(p) => serde_json::to_value(&p)?,
+                Payload::Refresh(p) => serde_json::json!({
+                    "exp": p.exp,
+                    "user_id": p.user_id,
+                    "session_id": p.session_id,
+                    "client_id": p.client_id,
+                    "tenant_id": p.tenant_id,
+                    "jti": p.jti,
+                    "secret": "<redacted>"
+                }),
+                Payload::Id(p) => serde_json::to_value(&p)?,
+                Payload::Csrf(p) => serde_json::to_value(&p)?,
+                Payload::Tmp(p) => serde_json::to_value(&p)?,
             },
             "signature": hex::encode(self.signature.0),
         }))
@@ -250,7 +260,7 @@ impl Deref for Token {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::header::{Algorithm, PayloadType, Version};
+    use crate::header::{Algorithm, Flags, PayloadType, Version};
     use ed25519_dalek::{Signer, SigningKey};
     use lib_protocol::identifiers::KeyId;
     use serde::Serialize;
@@ -272,7 +282,7 @@ mod tests {
             payload_type: PayloadType::Access,
             algorithm: Algorithm::Ed25519,
             key_id: KeyId(1),
-            flags: 0,
+            flags: Flags::none(),
         };
 
         // Create payload

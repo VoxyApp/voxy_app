@@ -97,7 +97,7 @@ impl TokenService {
         client_id: ClientId,
         session_id: SessionId,
         tenant_id: TenantId,
-        refresh_secret: &SessionSecret,
+        refresh_secret: SessionSecret,
     ) -> Result<String> {
         let ttl = service_config().REFRESH_TOKEN_DURATION_SEC as i64;
 
@@ -107,7 +107,7 @@ impl TokenService {
             session_id,
             client_id,
             tenant_id,
-            refresh_secret.as_bytes(),
+            refresh_secret.0,
         );
 
         self.sign(key_id::REFRESH, payload)
@@ -207,6 +207,7 @@ impl TokenService {
 mod tests {
     use crate::test_utils::*;
     use lib_auth::CodeChallengeMethod;
+    use lib_common::runtime::tokio;
     use lib_protocol::{
         Flags, PermMask, Region, TrustLevel,
         identifiers::{ClientId, IdUuid, SessionId, TenantId, UserId},
@@ -276,7 +277,7 @@ mod tests {
                 ClientId::now_v7(),
                 SessionId::now_v7(),
                 TenantId::new(1),
-                &secret,
+                secret,
             )
             .unwrap();
 
@@ -301,7 +302,7 @@ mod tests {
                 client_id,
                 session_id,
                 TenantId::new(1),
-                &secret,
+                secret.clone(),
             )
             .unwrap();
 
@@ -309,7 +310,7 @@ mod tests {
         assert_eq!(payload.user_id, Some(user_id));
         assert_eq!(payload.session_id, session_id);
         assert_eq!(payload.client_id, client_id);
-        assert_eq!(&payload.secret, secret.as_ref());
+        assert_eq!(payload.secret, secret.0);
         assert_eq!(payload.tenant_id, TenantId::new(1));
     }
 

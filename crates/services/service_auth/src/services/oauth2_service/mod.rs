@@ -150,7 +150,7 @@ impl OAuth2Service {
             client.id,
             session_id,
             tenant_id,
-            &refresh_secret,
+            refresh_secret,
         )?;
 
         Ok(TokenResponse {
@@ -217,7 +217,7 @@ impl OAuth2Service {
         let new_perms = client.perms & user_perms & check.perms;
 
         // 6. Rotate — все проверки внутри SessionService::refresh.
-        let old_secret = SessionSecret::from_bytes(refresh_payload.secret);
+        let old_secret = SessionSecret(refresh_payload.secret);
         let new_secret = self
             .sessions
             .refresh(
@@ -260,7 +260,7 @@ impl OAuth2Service {
             refresh_payload.client_id,
             refresh_payload.session_id,
             tenant_id,
-            &new_secret,
+            new_secret,
         )?;
 
         Ok(TokenResponse {
@@ -309,13 +309,9 @@ impl OAuth2Service {
             self.tokens
                 .generate_access(None, client_id, session_id, client.perms, attrs)?;
 
-        let refresh = self.tokens.generate_refresh(
-            None,
-            client_id,
-            session_id,
-            tenant_id,
-            &refresh_secret,
-        )?;
+        let refresh =
+            self.tokens
+                .generate_refresh(None, client_id, session_id, tenant_id, refresh_secret)?;
 
         Ok(TokenResponse {
             token_type: TokenType::Bearer,

@@ -27,10 +27,6 @@ impl StateSecret {
         self.0.clone()
     }
 
-    pub const fn as_bytes(&self) -> [u8; 32] {
-        self.0.as_bytes()
-    }
-
     pub const fn as_ref(&self) -> &[u8; 32] {
         self.0.as_ref()
     }
@@ -64,7 +60,7 @@ mod tests {
         let secret = StateSecret::try_rand().unwrap();
         let encoded = secret.to_base64();
         let decoded = StateSecret::from_base64(&encoded).unwrap();
-        assert_eq!(secret.as_bytes(), decoded.as_bytes());
+        assert_eq!(secret.as_ref(), decoded.as_ref());
     }
 
     #[test]

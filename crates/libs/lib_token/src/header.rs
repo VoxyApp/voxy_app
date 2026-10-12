@@ -3,18 +3,18 @@ use lib_protocol::identifiers::KeyId;
 use serde::{Deserialize, Serialize, de::Visitor};
 use std::fmt;
 
-#[derive(Clone, Copy, Debug)]
 #[repr(C)]
+#[derive(Clone, Copy, Debug)]
 pub struct Header {
     pub version: Version,
     pub payload_type: PayloadType,
     pub algorithm: Algorithm,
     pub key_id: KeyId,
-    pub flags: u8,
+    pub flags: Flags,
 }
 
 impl Header {
-    pub const SIZE: usize = std::mem::size_of::<Self>();
+    pub const SIZE: usize = 5;
 
     #[inline(always)]
     pub const fn as_bytes(&self) -> [u8; Self::SIZE] {
@@ -23,7 +23,7 @@ impl Header {
             self.payload_type as u8,
             self.algorithm as u8,
             self.key_id.0,
-            self.flags,
+            self.flags.0,
         ]
     }
 
@@ -44,7 +44,7 @@ impl Header {
             payload_type,
             algorithm,
             key_id: KeyId(bytes[3]),
-            flags: bytes[4],
+            flags: Flags(bytes[4]),
         })
     }
 
@@ -69,7 +69,7 @@ impl Header {
             payload_type,
             algorithm,
             key_id: KeyId(slice[3]),
-            flags: slice[4],
+            flags: Flags(slice[4]),
         })
     }
 
@@ -96,7 +96,7 @@ impl Serialize for Header {
             self.payload_type as u8,
             self.algorithm as u8,
             self.key_id.0,
-            self.flags,
+            self.flags.0,
         ];
         serializer.serialize_bytes(&bytes)
     }
@@ -137,12 +137,22 @@ impl<'de> Deserialize<'de> for Header {
                     payload_type,
                     algorithm,
                     key_id: KeyId(bytes[3]),
-                    flags: bytes[4],
+                    flags: Flags(bytes[4]),
                 })
             }
         }
 
         deserializer.deserialize_bytes(HeaderVisitor)
+    }
+}
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flags(u8);
+
+impl Flags {
+    pub const fn none() -> Self {
+        Self(0)
     }
 }
 
@@ -218,7 +228,7 @@ mod tests {
             payload_type: PayloadType::Access,
             algorithm: Algorithm::Ed25519,
             key_id: KeyId(42),
-            flags: 0b10101010,
+            flags: Flags(0b10101010),
         }
     }
 
@@ -244,7 +254,7 @@ mod tests {
         assert_eq!(header.payload_type as u8, 1);
         assert_eq!(header.algorithm as u8, 1);
         assert_eq!(header.key_id.0, 42);
-        assert_eq!(header.flags, 0b10101010);
+        assert_eq!(header.flags, Flags(0b10101010));
     }
 
     // =========================================================================
@@ -341,14 +351,14 @@ mod tests {
                 payload_type: PayloadType::Access,
                 algorithm: Algorithm::Ed25519,
                 key_id: KeyId(i),
-                flags: i as u8,
+                flags: Flags(i as u8),
             };
 
             let encoded = encoder.encode(&header).unwrap();
             let decoded: Header = decode(encoded).unwrap();
 
             assert_eq!(decoded.key_id.0, i);
-            assert_eq!(decoded.flags, i as u8);
+            assert_eq!(decoded.flags, Flags(i as u8));
         }
     }
 
@@ -389,7 +399,7 @@ mod tests {
             header.payload_type as u8,
             header.algorithm as u8,
             header.key_id.0,
-            header.flags,
+            header.flags.0,
         ];
 
         // Проверяем через ваш кодек
@@ -401,7 +411,7 @@ mod tests {
         assert_eq!(decoded.payload_type as u8, raw_bytes[1]);
         assert_eq!(decoded.algorithm as u8, raw_bytes[2]);
         assert_eq!(decoded.key_id.0, raw_bytes[3]);
-        assert_eq!(decoded.flags, raw_bytes[4]);
+        assert_eq!(decoded.flags.0, raw_bytes[4]);
     }
 
     // =========================================================================
@@ -417,14 +427,14 @@ mod tests {
                 payload_type: PayloadType::Access,
                 algorithm: Algorithm::Ed25519,
                 key_id: KeyId(flags),
-                flags,
+                flags: Flags(flags),
             };
 
             let bytes = encode(&header).unwrap();
             let decoded: Header = decode(&bytes).unwrap();
 
             assert_eq!(decoded.key_id.0, flags);
-            assert_eq!(decoded.flags, flags);
+            assert_eq!(decoded.flags, Flags(flags));
         }
     }
 
@@ -442,7 +452,7 @@ mod tests {
                 payload_type: token_type,
                 algorithm: Algorithm::Ed25519,
                 key_id: KeyId(1),
-                flags: 0,
+                flags: Flags::none(),
             };
 
             let bytes = encode(&header).unwrap();

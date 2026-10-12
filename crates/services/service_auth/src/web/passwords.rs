@@ -6,6 +6,7 @@
 //! Глобальный `OnceLock`, потому что список одинаков для всех запросов
 //! и не зависит от `AppState`. Инициализируется в `main` до старта сервера.
 
+use lib_common::runtime::tokio;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use tracing::warn;
@@ -70,6 +71,7 @@ pub async fn load_common_passwords(path: &str) -> crate::Result<HashSet<String>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lib_common::runtime::tokio;
     use std::io::Write;
     use tempfile::NamedTempFile;
 

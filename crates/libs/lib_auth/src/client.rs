@@ -50,8 +50,8 @@ impl AuthClient {
         let challenge = verifier.to_challenge();
 
         let client_id = self.client_id.to_string();
-        let state_b64 = b64u::encode(state.as_bytes());
-        let challenge_b64 = b64u::encode(challenge.as_bytes());
+        let state_b64 = b64u::encode(state.as_ref());
+        let challenge_b64 = b64u::encode(challenge.as_ref());
         let perms_hex = perms.map(|v| v.to_hex());
 
         let url = UriBuilder::new(&self.base_url)
