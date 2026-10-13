@@ -18,7 +18,7 @@ grapple_utils = { workspace = true }
 # -- Internal App Libs
 lib_protocol = {
     workspace = true,
-    features = ["envelope", "quinn", "commands", "events", "state", "handler"]}
+    features = ["envelope", "quinn", "commands", "state", "handler"]}
 lib_quic = { workspace = true }
 lib_nats = { workspace = true }
 lib_crypto = { workspace = true }

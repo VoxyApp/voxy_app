@@ -9,11 +9,10 @@ readme.workspace = true
 repository.workspace = true
 
 [features]
-default = ["codec", "identifiers", "types", "envelope", "state", "commands", "events"]
+default = ["codec", "identifiers", "types", "envelope", "state", "commands"]
 envelope = ["dep:chrono", "identifiers", "types", "commands"]
 types = ["dep:chrono", "identifiers", "perm_mask"]
 identifiers = ["dep:uuid", "dep:paste"]
-events = ["types", "identifiers"]
 commands = ["types", "identifiers"]
 codec = ["dep:rmp-serde"]
 quinn = ["dep:webtrans"]

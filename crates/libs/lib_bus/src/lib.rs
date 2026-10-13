@@ -1,0 +1,17 @@
+//! Универсальная двухуровневая шина.
+
+mod channels;
+mod command;
+mod coordinator;
+mod error;
+mod kind;
+mod publisher;
+
+pub mod prelude;
+
+pub use channels::BusReceiver;
+pub use command::{BusCommand, ControlCommand, PublisherCommand};
+pub use coordinator::{Bus, BusHandler, BusSender};
+pub use error::{Error, Result};
+pub use kind::BusKind;
+pub use publisher::{Publisher, PublisherHandle, PublisherSender};

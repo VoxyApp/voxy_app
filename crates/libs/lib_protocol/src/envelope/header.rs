@@ -410,7 +410,7 @@ mod tests {
 
     // ==================== ТЕСТЫ ДЛЯ СОБЫТИЙ ====================
     #[test]
-    #[cfg(feature = "events")]
+    #[cfg(feature = "commands")]
     fn test_header_parsing_event() {
         use crate::events::chat::ChatEvent;
 
@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "events")]
+    #[cfg(feature = "commands")]
     fn test_header_parsing_event_no_user() {
         use crate::events::chat::ChatEvent;
 

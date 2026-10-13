@@ -10,7 +10,7 @@ pub mod commands;
 #[cfg(feature = "envelope")]
 pub mod envelope;
 pub mod error;
-#[cfg(feature = "events")]
+#[cfg(feature = "commands")]
 pub mod events;
 #[cfg(feature = "identifiers")]
 pub mod identifiers;

@@ -2,7 +2,7 @@ use crate::{
     OPUS_MAX_PACKET_SIZE, Result,
     bus::{
         AudioFormat, AudioFrame,
-        ult_bus::{AudioReceiver, AudioSender, PubBusSender},
+        kind::{AudioPublisher, AudioStream},
     },
     converters::channel::{ChannelConverter, ChannelConverterTrait},
     decoder::{
@@ -97,7 +97,7 @@ pub struct NetReceiverHandle {
 pub struct NetReceiver<const FRAME_SIZE: usize> {
     identity: Identity,
     // net -> bus
-    send: AudioSender,
+    send: AudioPublisher,
     // incoming datagrams
     recv: DatagramReceiver,
     audio_jitter: processing::jitter::JitterBuffer<FRAME_SIZE>,
@@ -106,7 +106,7 @@ pub struct NetReceiver<const FRAME_SIZE: usize> {
 }
 
 impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
-    pub fn spawn(identity: Identity, audio_tx: PubBusSender) -> NetReceiverHandle {
+    pub fn spawn(identity: Identity, audio_tx: AudioPublisher) -> NetReceiverHandle {
         let (tx, rx) = datagram_pair(100);
 
         let handle = thread::spawn(move || {
@@ -134,7 +134,7 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
                         if decoded == FRAME_SIZE {
                             // создаем фрейм
                             let frame = AudioFrame {
-                                data: bytes,
+                                samples: bytes,
                                 sample_rate: 48000,
                                 channels: Channels::Stereo,
                                 timestamp: dtg.timestamp as u64,
@@ -149,7 +149,7 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
                     };
 
                     while let Some(frame) = audio_jitter.pop() {
-                        let _ = audio_tx.send_audio(frame);
+                        let _ = audio_tx.publish(frame);
                     }
                 }
             }
@@ -174,7 +174,7 @@ pub struct NetworkSender {
     one_to_two: ChannelConverter,
     two_to_one: ChannelConverter,
     target_channels: Channels,
-    receiver: AudioReceiver,
+    receiver: AudioStream,
 }
 
 impl NetworkSender {
@@ -182,7 +182,7 @@ impl NetworkSender {
         identity: Identity,
         dtg_send: Datagram,
         encoder: OpusEncoder,
-        receiver: AudioReceiver,
+        receiver: AudioStream,
         target_channels: Channels,
     ) -> Self {
         Self {
@@ -228,19 +228,19 @@ impl NetworkSender {
                     (Channels::Mono, Channels::Stereo) => {
                         let converted = self
                             .one_to_two
-                            .process(frame.data.as_f32_slice(), &mut output);
+                            .process(frame.samples.as_f32_slice(), &mut output);
 
                         self.encode_send(&output[..converted], &mut opus_buffer, frame.identity)
                     }
                     (Channels::Stereo, Channels::Mono) => {
                         let converted = self
                             .two_to_one
-                            .process(frame.data.as_f32_slice(), &mut output);
+                            .process(frame.samples.as_f32_slice(), &mut output);
 
                         self.encode_send(&output[..converted], &mut opus_buffer, frame.identity)
                     }
                     (a, b) if a == b => self.encode_send(
-                        frame.data.as_f32_slice(),
+                        frame.samples.as_f32_slice(),
                         &mut opus_buffer,
                         frame.identity,
                     ),

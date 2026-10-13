@@ -10,7 +10,7 @@ pub enum AudioFormat {
 
 #[derive(Debug, Clone)]
 pub struct AudioFrame {
-    pub data: Bytes,
+    pub samples: Bytes,
     pub sample_rate: u32,
     pub channels: Channels,
     pub timestamp: u64,
@@ -22,7 +22,7 @@ pub struct AudioFrame {
 impl AudioFrame {
     #[inline(always)]
     pub fn as_f32_slice(&self) -> &[f32] {
-        self.data.as_f32_slice()
+        self.samples.as_f32_slice()
     }
 
     pub fn write_f32_into(&self, buf: &mut [f32]) -> usize {
@@ -39,8 +39,8 @@ impl AudioFrame {
 
     pub const fn sample_count(&self) -> usize {
         match self.typ {
-            AudioFormat::F32 => self.data.len() / 4,
-            AudioFormat::U8 => self.data.len(),
+            AudioFormat::F32 => self.samples.len() / 4,
+            AudioFormat::U8 => self.samples.len(),
         }
     }
 }

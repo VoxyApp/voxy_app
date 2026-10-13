@@ -1,5 +1,5 @@
 use super::{Error, Result};
-use crate::bus::{AudioComponent, FRAME_SIZE, ult_bus::AudioReceiver};
+use crate::bus::{AudioComponent, FRAME_SIZE, kind::AudioStream};
 use lib_protocol::Identity;
 use std::{
     collections::HashMap,
@@ -15,14 +15,14 @@ const TRACK_BUFFER_SIZE: usize = FRAME_SIZE * 4;
 pub struct MixerTrack {
     #[allow(unused)]
     identity: Identity,
-    receiver: AudioReceiver,
+    receiver: AudioStream,
     writer: BufferWriter<TRACK_BUFFER_SIZE, f32>,
     running: Arc<AtomicBool>,
 }
 
 impl MixerTrack {
     pub fn new(
-        receiver: AudioReceiver,
+        receiver: AudioStream,
         identity: Identity,
         writer: BufferWriter<TRACK_BUFFER_SIZE, f32>,
     ) -> Result<Self> {

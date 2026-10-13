@@ -8,6 +8,9 @@ pub enum Error {
     Vibraudio(vibraudio::core::Error),
 
     #[from]
+    Bus(lib_bus::Error),
+
+    #[from]
     Quic(lib_quic::Error),
 
     Opus(&'static str),

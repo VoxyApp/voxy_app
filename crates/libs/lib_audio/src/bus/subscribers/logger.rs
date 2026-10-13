@@ -1,5 +1,4 @@
-use crate::bus::ult_bus::AudioReceiver;
-use crate::bus::{AudioComponent, Error, Result};
+use crate::bus::{AudioComponent, Error, Result, kind::AudioStream};
 use std::{
     sync::{
         Arc,
@@ -10,13 +9,13 @@ use std::{
 use tracing::info;
 
 pub struct LoggerSubscriber {
-    receiver: AudioReceiver,
+    receiver: AudioStream,
     client_id: u32,
     running: Arc<AtomicBool>,
 }
 
 impl LoggerSubscriber {
-    pub fn new(receiver: AudioReceiver, client_id: u32) -> Result<Self> {
+    pub fn new(receiver: AudioStream, client_id: u32) -> Result<Self> {
         Ok(Self {
             receiver,
             client_id,

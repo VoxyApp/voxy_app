@@ -154,9 +154,9 @@ impl<T> Envelope<T> {
 mod tests {
     use bytes::Bytes;
 
-    #[cfg(feature = "events")]
+    #[cfg(feature = "commands")]
     use crate::events::chat::{ChatEvent, ChatTarget};
-    #[cfg(feature = "events")]
+    #[cfg(feature = "commands")]
     use crate::identifiers::UserId;
 
     use super::*;
@@ -210,7 +210,7 @@ mod tests {
 
     // ==================== ТЕСТЫ ДЛЯ СОБЫТИЙ ====================
     #[test]
-    #[cfg(feature = "events")]
+    #[cfg(feature = "commands")]
     fn test_envelope_create_event() {
         let user_id = UserId::new_v4();
         let channel_id = ChannelId::new_v4();
@@ -230,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "events")]
+    #[cfg(feature = "commands")]
     fn test_envelope_with_id_event() {
         let request_id = RequestId::new_v4();
         let user_id = UserId::new_v4();
@@ -320,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "events")]
+    #[cfg(feature = "commands")]
     fn test_envelope_with_chat_event() {
         let channel_id = ChannelId::new_v4();
         let user_id = UserId::new_v4();
@@ -386,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "events")]
+    #[cfg(feature = "commands")]
     fn test_envelope_encoding_decoding_compact_event() {
         let channel_id = ChannelId::new_v4();
         let user_id = UserId::new_v4();

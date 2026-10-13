@@ -1,0 +1,47 @@
+[package]
+name = "lib_bus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[[bench]]
+name = "control_plane"
+harness = false
+
+[[bench]]
+name = "data_plane"
+harness = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lib_thread = { workspace = true }
+lib_protocol = {
+    workspace = true,
+    features = ["identifiers", "types", "handler"]}
+
+
+# -- Tracing
+tracing = { workspace = true }
+
+# -- Other
+derive_more = { workspace = true }
+crossfire = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+tracing-subscriber = { workspace = true }
+criterion    = { workspace = true }
+hdrhistogram = "7"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { workspace = true, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+tokio_with_wasm = { workspace = true, features = ["sync"] }

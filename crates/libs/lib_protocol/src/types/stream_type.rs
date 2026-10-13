@@ -136,11 +136,7 @@ impl StreamTypeMask {
 
         masks.into_iter().filter_map(
             move |(mask, st)| {
-                if self.contains(mask) {
-                    Some(st)
-                } else {
-                    None
-                }
+                if self.contains(mask) { Some(st) } else { None }
             },
         )
     }
@@ -361,13 +357,13 @@ impl StreamType {
 #[cfg(test)]
 mod tests {
     use crate::{
-        identifiers::{SessionId, StreamId, UserId},
         MaskSize, PermMask, StreamType, StreamTypeMask,
+        identifiers::{SessionId, StreamId, UserId},
     };
     use bytes::Bytes;
 
     #[test]
-    #[cfg(all(feature = "commands", feature = "events"))]
+    #[cfg(feature = "commands")]
     fn test_stream_mask() {
         use crate::{
             commands::control::ControlCommand,

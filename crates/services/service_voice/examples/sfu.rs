@@ -5,7 +5,7 @@ use lib_quic::{
     server::QuicServer,
     tls::TlsLoader,
 };
-use service_media::Result;
+use service_voice::Result;
 use std::{env, io, path::Path};
 use tracing::{debug, error, info};
 

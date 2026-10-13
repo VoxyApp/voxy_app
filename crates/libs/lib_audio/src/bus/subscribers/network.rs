@@ -1,4 +1,4 @@
-use crate::bus::ult_bus::AudioReceiver;
+use crate::bus::kind::AudioStream;
 use crate::bus::{AudioComponent, Error, Result};
 use crate::converters::AudioPipeline;
 use crate::{
@@ -20,7 +20,7 @@ const HEARTBEAT_INTERVAL_MS: u64 = 1000;
 const MAX_FRAME_SIZE: usize = 3840; // 96kHz * 20ms * 2ch
 
 pub struct NetworkSubscriber {
-    receiver: AudioReceiver,
+    receiver: AudioStream,
     datagram_send: Datagram,
     encoder: OpusEncoder,
     pipeline: AudioPipeline,
@@ -29,7 +29,7 @@ pub struct NetworkSubscriber {
 
 impl NetworkSubscriber {
     pub fn new(
-        receiver: AudioReceiver,
+        receiver: AudioStream,
         datagram_send: Datagram,
         encoder: OpusEncoder,
         pipeline: AudioPipeline,

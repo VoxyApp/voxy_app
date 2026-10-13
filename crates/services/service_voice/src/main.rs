@@ -1,9 +1,9 @@
 // use axum::{Router, middleware};
-// use service_media::lib_rtc::sfu::MediaRouterConfig;
-// use service_media::lib_rtc::sfu::PacketRouterConfig;
-// use service_media::lib_rtc::sfu::SfuCommand;
-// use service_media::lib_rtc::sfu::SfuConfig;
-// use service_media::{
+// use service_voice::lib_rtc::sfu::MediaRouterConfig;
+// use service_voice::lib_rtc::sfu::PacketRouterConfig;
+// use service_voice::lib_rtc::sfu::SfuCommand;
+// use service_voice::lib_rtc::sfu::SfuConfig;
+// use service_voice::{
 //     Result, consts::RECREATE, init_clients, lib_rtc::sfu::SfuMediaServer,
 //     lib_rtc::signaling::server::SignalingServer, service_config,
 // };
@@ -44,7 +44,7 @@
 //     let cors = CorsLayer::permissive();
 
 //     // -- Create SFU Media Server
-//     let socket_address = service_media::lib_rtc::utils::select_host_address();
+//     let socket_address = service_voice::lib_rtc::utils::select_host_address();
 //     let sfu_config = SfuConfig {
 //         media_router_config: MediaRouterConfig {
 //             id: "media-router-0".to_string(),

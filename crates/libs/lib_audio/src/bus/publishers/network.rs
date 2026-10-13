@@ -1,4 +1,4 @@
-use crate::bus::ult_bus::PubBusSender;
+use crate::bus::kind::AudioPublisher;
 use crate::bus::{
     AudioComponent, AudioPublisherTrait, BaseAudioPublisher, Error, FRAME_SIZE, Result,
 };
@@ -26,11 +26,11 @@ pub struct NetworkPublisher {
     decoder: OpusDecoder,
     jitter: JitterBuffer<FRAME_SIZE>,
     network_stats: NetworkStats,
-    sender: PubBusSender,
+    sender: AudioPublisher,
 }
 
 impl NetworkPublisher {
-    pub fn new(datagram_recv: Datagram, decoder: OpusDecoder, sender: PubBusSender) -> Self {
+    pub fn new(datagram_recv: Datagram, decoder: OpusDecoder, sender: AudioPublisher) -> Self {
         Self {
             base: BaseAudioPublisher::new(48000, Channels::Mono),
             datagram_recv,
@@ -122,7 +122,7 @@ impl AudioComponent for NetworkPublisher {
                                 // Декодируем Opus
                                 if let Ok((decoded, bytes)) = self.decoder.decode_bytes::<FRAME_SIZE>(&dgram.data, &mut bytes) {
                                     let frame = AudioFrame {
-                                        data: bytes,
+                                        samples: bytes,
                                         sample_rate: 48000,
                                         channels: Channels::Mono,
                                         timestamp: dgram.timestamp as u64,
@@ -138,7 +138,7 @@ impl AudioComponent for NetworkPublisher {
 
                                 // Забираем из джиттера и публикуем
                                 while let Some(frame) = self.jitter.pop() {
-                                    let _ = self.sender.send_audio(
+                                    let _ = self.sender.publish(
                                         frame,
                                     );
                                 }

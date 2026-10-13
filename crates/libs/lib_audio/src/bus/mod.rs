@@ -2,12 +2,14 @@ mod base;
 mod clock;
 mod error;
 mod frame;
+mod kind;
 mod traits;
+
+pub mod new;
 
 pub mod mixer;
 pub mod publishers;
 pub mod subscribers;
-pub mod ult_bus;
 
 pub use base::BaseAudioPublisher;
 pub use clock::{AudioClock, AudioClockWaiter};

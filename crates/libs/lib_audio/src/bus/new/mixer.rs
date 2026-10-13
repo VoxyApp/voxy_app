@@ -1,4 +1,4 @@
-use crate::bus::{FRAME_SIZE, ult_bus::AudioReceiver};
+use crate::bus::{FRAME_SIZE, kind::AudioStream};
 use lib_protocol::Identity;
 use std::{collections::HashMap, thread};
 use vibraudio::ringbuffer::{BufferReader, BufferWriter};
@@ -15,14 +15,14 @@ pub struct MixerReceiverHandle {
 pub struct MixerReceiver {
     identity: Identity,
     writer: BufferWriter<TRACK_BUFFER_SIZE, f32>,
-    receiver: AudioReceiver,
+    receiver: AudioStream,
 }
 
 impl MixerReceiver {
     pub fn new(
         identity: Identity,
         writer: BufferWriter<TRACK_BUFFER_SIZE, f32>,
-        receiver: AudioReceiver,
+        receiver: AudioStream,
     ) -> Self {
         Self {
             identity,

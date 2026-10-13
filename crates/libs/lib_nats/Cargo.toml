@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 # -- My libs
-lib_protocol = { workspace = true, features = ["types", "envelope", "codec", "events", "handler"] }
+lib_protocol = { workspace = true, features = ["types", "envelope", "codec", "handler"] }
 
 # -- Tracing
 tracing = { workspace = true }

@@ -1,4 +1,4 @@
-use crate::bus::ult_bus::PubBusSender;
+use crate::bus::kind::AudioPublisher;
 use crate::bus::{
     AudioClockWaiter, AudioComponent, AudioPublisherTrait, BaseAudioPublisher, Error, Result,
 };
@@ -20,7 +20,7 @@ use vibraudio::mp3::decoder::Mp3StreamDecoder;
 pub struct Mp3Publisher {
     base: BaseAudioPublisher,
     decoder: Mp3StreamDecoder<BufReader<File>>,
-    sender: PubBusSender,
+    sender: AudioPublisher,
     clock: AudioClockWaiter,
     identity: Identity,
 }
@@ -28,7 +28,7 @@ pub struct Mp3Publisher {
 impl Mp3Publisher {
     pub fn new(
         file: File,
-        sender: PubBusSender,
+        sender: AudioPublisher,
         clock: AudioClockWaiter,
         identity: Identity,
     ) -> Self {
@@ -123,7 +123,7 @@ impl AudioComponent for Mp3Publisher {
                             let frame_data = accumulator.split_to(capture_frame_size * 4).freeze();
 
                             let audio_frame = AudioFrame {
-                                data: frame_data,
+                                samples: frame_data,
                                 sample_rate: self.base.sample_rate(),
                                 channels: self.base.channels(),
                                 timestamp: SystemTime::now()
@@ -136,7 +136,7 @@ impl AudioComponent for Mp3Publisher {
                             };
                             seq += 1;
 
-                            let _ = self.sender.send_audio(audio_frame);
+                            let _ = self.sender.publish(audio_frame);
                         }
                     }
                 }

@@ -18,7 +18,13 @@ vibraudio = { workspace = true }
 # -- Internal App Libs
 lib_protocol = {
     workspace = true,
-    features = ["envelope", "quinn", "commands", "events", "state", "handler"]}
+    features = ["envelope", "quinn", "commands", "state", "handler"]}
+lib_thread = {
+    workspace = true,
+}
+lib_bus = {
+    workspace = true,
+}
 lib_quic = {
     workspace = true,
 }

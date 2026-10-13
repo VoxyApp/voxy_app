@@ -4,16 +4,17 @@ use crate::{
     Result,
     bus::{
         AudioClock, AudioClockWaiter,
-        ult_bus::{PubBusSender, UltBus},
+        kind::AudioPublisher,
+        new::{
+            mic::MicSource,
+            mixer::{MixerReceiver, SubMixerTrack},
+            net::{NetReceiver, NetSource, NetworkSender},
+            speakers::SpeakersSink,
+        },
     },
     encoder::opus::OpusEncoder,
-    new::{
-        mic::MicSource,
-        mixer::{MixerReceiver, SubMixerTrack},
-        net::{NetReceiver, NetSource, NetworkSender},
-        speakers::SpeakersSink,
-    },
 };
+use lib_bus::Bus;
 use lib_protocol::{Identity, Slot, Ssrc, bytes::BytesMut};
 use lib_quic::{client::QuicClient, datagram::Datagram, tls::TlsLoader};
 use mixer::TRACK_BUFFER_SIZE;
@@ -40,7 +41,7 @@ pub struct Mp3Source {
     identity: Identity,
     waiter: AudioClockWaiter,
     decoder: Mp3StreamDecoder<BufReader<File>>,
-    sender: PubBusSender,
+    sender: AudioPublisher,
 }
 
 impl Mp3Source {
@@ -48,7 +49,7 @@ impl Mp3Source {
         identity: Identity,
         file: File,
         waiter: AudioClockWaiter,
-        sender: PubBusSender,
+        sender: AudioPublisher,
     ) -> Self {
         Self {
             identity,
@@ -94,7 +95,7 @@ pub async fn tst() -> Result<()> {
 
     TlsLoader::init_provider();
 
-    let bus = UltBus::spawn();
+    let bus = Bus::spawn();
 
     let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
     let connection = client
@@ -134,7 +135,7 @@ pub async fn tst() -> Result<()> {
         mic_identity,
         timer.create_waiter(),
         mic_reader,
-        bus.add_publisher(mic_identity),
+        bus.add_publisher(mic_identity)?,
     )
     .spawn();
 
@@ -147,7 +148,7 @@ pub async fn tst() -> Result<()> {
         net_out_identity0,
         Datagram::new(connection.clone()).with_opus(net_out_identity0.slot()),
         OpusEncoder::music_optimized()?,
-        bus.add_subscriber(mic_identity, net_out_identity0),
+        bus.add_subscriber(mic_identity, net_out_identity0)?,
         Channels::Stereo,
     )
     .spawn();
@@ -155,7 +156,8 @@ pub async fn tst() -> Result<()> {
     // -- NETWORK INPUT (one per every streaming slot)
     // регистрируем NetReceivers
     let net_identity0 = Identity(Ssrc(2001), Slot(0));
-    let net_receiver0 = NetReceiver::<1920>::spawn(net_identity0, bus.add_publisher(net_identity0));
+    let net_receiver0 =
+        NetReceiver::<1920>::spawn(net_identity0, bus.add_publisher(net_identity0)?);
 
     // Запускаем прослушивание сетевых пакетов
     let _net_source_handle = NetSource::new(Datagram::new(connection))
@@ -170,7 +172,7 @@ pub async fn tst() -> Result<()> {
     let _mixer0_handle = MixerReceiver::new(
         mixer_identity0,
         mixer0_writer,
-        bus.add_subscriber(net_identity0, mixer_identity0),
+        bus.add_subscriber(net_identity0, mixer_identity0)?,
     )
     .spawn();
 

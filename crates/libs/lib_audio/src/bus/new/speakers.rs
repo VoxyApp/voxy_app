@@ -1,6 +1,6 @@
 use crate::{
     bus::AudioClockWaiter,
-    new::mixer::{Mixer, SubMixerTrack, TRACK_BUFFER_SIZE},
+    bus::new::mixer::{Mixer, SubMixerTrack, TRACK_BUFFER_SIZE},
 };
 use std::thread;
 use vibraudio::ringbuffer::BufferWriter;

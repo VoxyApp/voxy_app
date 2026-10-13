@@ -1,3 +1,16 @@
+use lib_audio::{
+    MicrophoneProcessor,
+    bus::{
+        AudioClock, AudioComponent,
+        mixer::{Mixer, MixerTrack},
+        publishers::{MicPublisher, Mp3Publisher},
+        subscribers::SpeakersSubscriber,
+    },
+    converters::AudioPipeline,
+};
+use lib_bus::Bus;
+use lib_protocol::{Identity, Slot, Ssrc};
+use lib_quic::tls::TlsLoader;
 use std::{
     env,
     fs::File,
@@ -8,20 +21,6 @@ use std::{
     },
     time::Duration,
 };
-
-use lib_audio::{
-    MicrophoneProcessor,
-    bus::{
-        AudioClock, AudioComponent,
-        mixer::{Mixer, MixerTrack},
-        publishers::{MicPublisher, Mp3Publisher},
-        subscribers::SpeakersSubscriber,
-        ult_bus::UltBus,
-    },
-    converters::AudioPipeline,
-};
-use lib_protocol::{Identity, Slot, Ssrc};
-use lib_quic::tls::TlsLoader;
 use tracing::{error, info};
 use vibraudio::{
     core::{AudioConfig, Channels},
@@ -104,14 +103,14 @@ async fn run_client(
     let speakers_identity2 = Identity(SERVER_SSRC, MIC_SLOT);
 
     // 1. AudioBus
-    let bus_handler = UltBus::spawn();
+    let bus_handler = Bus::spawn();
 
     // subscriptions
-    let mic_sender = bus_handler.add_publisher(mic_identity);
-    let mp3_sender = bus_handler.add_publisher(mp3_identity);
+    let mic_sender = bus_handler.add_publisher(mic_identity)?;
+    let mp3_sender = bus_handler.add_publisher(mp3_identity)?;
 
-    let mic_receiver = bus_handler.add_subscriber(mic_identity, speakers_identity1);
-    let mp3_receiver = bus_handler.add_subscriber(mp3_identity, speakers_identity2);
+    let mic_receiver = bus_handler.add_subscriber(mic_identity, speakers_identity1)?;
+    let mp3_receiver = bus_handler.add_subscriber(mp3_identity, speakers_identity2)?;
 
     let file = File::open("./audio/5.mp3")?;
     let mp3_publisher = Mp3Publisher::new(file, mp3_sender, clock.create_waiter(), mp3_identity);

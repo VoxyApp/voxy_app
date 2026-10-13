@@ -1,5 +1,5 @@
 use crate::MicrophoneProcessor;
-use crate::bus::ult_bus::PubBusSender;
+use crate::bus::kind::AudioPublisher;
 use crate::bus::{
     AudioClockWaiter, AudioComponent, AudioPublisherTrait, BaseAudioPublisher, Error, Result,
 };
@@ -17,7 +17,7 @@ const MAX_FRAME_SIZE: usize = 3840; // 96kHz * 20ms * 2ch
 pub struct MicPublisher<const SIZE: usize> {
     base: BaseAudioPublisher,
     reader: BufferReader<SIZE, f32>,
-    sender: PubBusSender,
+    sender: AudioPublisher,
     processor: MicrophoneProcessor,
     clock: AudioClockWaiter,
     identity: Identity,
@@ -29,7 +29,7 @@ impl<const SIZE: usize> MicPublisher<SIZE> {
         channels: Channels,
         processor: MicrophoneProcessor,
         reader: BufferReader<SIZE, f32>,
-        sender: PubBusSender,
+        sender: AudioPublisher,
         clock: AudioClockWaiter,
         identity: Identity,
     ) -> Self {
@@ -106,7 +106,7 @@ impl<const SIZE: usize> AudioComponent for MicPublisher<SIZE> {
             bytes.put_f32_slice(&f32_buffer[..capture_frame_size]);
 
             let audio_frame = AudioFrame {
-                data: bytes.split().freeze(),
+                samples: bytes.split().freeze(),
                 sample_rate: self.base.sample_rate(),
                 channels: self.base.channels(),
                 timestamp: SystemTime::now()
@@ -119,7 +119,7 @@ impl<const SIZE: usize> AudioComponent for MicPublisher<SIZE> {
             };
             seq += 1;
 
-            if let Err(e) = self.sender.send_audio(audio_frame) {
+            if let Err(e) = self.sender.publish(audio_frame) {
                 error!("MicPublisher: failed to send audio: {:?}", e);
             }
         }

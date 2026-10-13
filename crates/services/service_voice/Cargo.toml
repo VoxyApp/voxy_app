@@ -1,5 +1,5 @@
 [package]
-name = "service_media"
+name = "service_voice"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -22,7 +22,7 @@ vibraudio = { workspace = true }
 lib_audio = { workspace = true }
 lib_protocol = {
     workspace = true,
-    features = ["envelope", "quinn", "commands", "events", "state", "handler"]}
+    features = ["envelope", "quinn", "commands", "state", "handler"]}
 lib_quic = { workspace = true }
 lib_nats = { workspace = true }
 lib_common = { workspace = true }

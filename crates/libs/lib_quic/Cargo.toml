@@ -17,7 +17,7 @@ workspace = true
 
 [dependencies]
 # -- My libs
-lib_protocol = { workspace = true, features = ["quinn", "types", "envelope", "codec", "events", "commands", "handler"] }
+lib_protocol = { workspace = true, features = ["quinn", "types", "envelope", "codec", "commands", "handler"] }
 lib_crypto = { workspace = true, features = [] }
 
 # -- QUIC + crypt

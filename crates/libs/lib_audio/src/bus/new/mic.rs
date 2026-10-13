@@ -1,5 +1,5 @@
 use crate::{
-    bus::{AudioClockWaiter, AudioFormat, AudioFrame, ult_bus::PubBusSender},
+    bus::{AudioClockWaiter, AudioFormat, AudioFrame, kind::AudioPublisher},
     ext::BytesMutExt,
 };
 use lib_protocol::{Identity, bytes::BytesMut};
@@ -18,7 +18,7 @@ pub struct MicSource<const SIZE: usize> {
     identity: Identity,
     waiter: AudioClockWaiter,
     reader: BufferReader<SIZE, f32>,
-    sender: PubBusSender,
+    sender: AudioPublisher,
 }
 
 impl<const SIZE: usize> MicSource<SIZE> {
@@ -26,7 +26,7 @@ impl<const SIZE: usize> MicSource<SIZE> {
         identity: Identity,
         waiter: AudioClockWaiter,
         reader: BufferReader<SIZE, f32>,
-        sender: PubBusSender,
+        sender: AudioPublisher,
     ) -> Self {
         Self {
             identity,
@@ -78,7 +78,7 @@ impl<const SIZE: usize> MicSource<SIZE> {
                 bytes.put_f32_slice(&f32_buffer[..capture_frame_size]);
 
                 let audio_frame = AudioFrame {
-                    data: bytes.split().freeze(),
+                    samples: bytes.split().freeze(),
                     sample_rate: 48_000,
                     channels: Channels::Stereo,
                     timestamp: SystemTime::now()
@@ -91,7 +91,7 @@ impl<const SIZE: usize> MicSource<SIZE> {
                 };
                 seq += 1;
 
-                if let Err(e) = self.sender.send_audio(audio_frame) {
+                if let Err(e) = self.sender.publish(audio_frame) {
                     tracing::error!("MicPublisher: failed to send audio: {:?}", e);
                 }
             }
