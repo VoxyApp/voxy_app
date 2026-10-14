@@ -19,13 +19,14 @@ grapple_utils = { workspace = true }
 vibraudio = { workspace = true }
 
 # -- Internal App Libs
-lib_audio = { workspace = true }
+lib_media = { workspace = true }
 lib_protocol = {
     workspace = true,
     features = ["envelope", "quinn", "commands", "state", "handler"]}
 lib_quic = { workspace = true }
 lib_nats = { workspace = true }
 lib_common = { workspace = true }
+lib_thread = { workspace = true }
 lib_auth = { workspace = true }
 lib_utils = { workspace = true }
 

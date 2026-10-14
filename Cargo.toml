@@ -3,7 +3,8 @@
 resolver = "3"
 members = [
     # -- Application Libraries
-    "crates/libs/lib_audio",
+    # "crates/libs/lib_audio",
+    "crates/libs/lib_media",
     "crates/libs/lib_common",
     "crates/libs/lib_sqlx",
     "crates/libs/lib_crypto",
@@ -61,7 +62,8 @@ unused = { level = "allow", priority = -1 } # For exploratory dev.
 # ─────────────────────────────────────────────────────────────
 lib_thread   = { path = "crates/libs/lib_thread",   default-features = false }
 lib_bus      = { path = "crates/libs/lib_bus",      default-features = false }
-lib_audio    = { path = "crates/libs/lib_audio",    default-features = false }
+lib_media    = { path = "crates/libs/lib_media",    default-features = false }
+# lib_audio    = { path = "crates/libs/lib_audio",    default-features = false }
 lib_protocol = { path = "crates/libs/lib_protocol", default-features = false }
 lib_utils    = { path = "crates/libs/lib_utils",    default-features = false }
 lib_token    = { path = "crates/libs/lib_token",    default-features = false }

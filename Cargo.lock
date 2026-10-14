@@ -3962,42 +3962,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
-name = "lib_audio"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "audioadapter-buffers",
- "crossfire",
- "derive_more",
- "enum_dispatch",
- "futures",
- "lib_auth",
- "lib_bus",
- "lib_nats",
- "lib_protocol",
- "lib_quic",
- "lib_thread",
- "lib_utils",
- "nnnoiseless",
- "opus-rs",
- "paste",
- "rubato",
- "scopeguard",
- "serde",
- "serde_bytes",
- "serde_json",
- "serde_qs",
- "serde_repr",
- "serde_with",
- "tokio",
- "tokio_with_wasm",
- "tracing",
- "tracing-subscriber",
- "vibraudio",
- "winapi",
-]
-
-[[package]]
 name = "lib_auth"
 version = "0.1.0"
 dependencies = [
@@ -4075,6 +4039,40 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "zeroize",
+]
+
+[[package]]
+name = "lib_media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "audioadapter-buffers",
+ "crossfire",
+ "derive_more",
+ "enum_dispatch",
+ "futures",
+ "lib_bus",
+ "lib_protocol",
+ "lib_quic",
+ "lib_thread",
+ "lib_utils",
+ "nnnoiseless",
+ "opus-rs",
+ "paste",
+ "rubato",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "serde_qs",
+ "serde_repr",
+ "serde_with",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio_with_wasm",
+ "tracing",
+ "tracing-subscriber",
+ "vibraudio",
+ "winapi",
 ]
 
 [[package]]
@@ -6698,12 +6696,13 @@ dependencies = [
  "enum_dispatch",
  "futures",
  "grapple_utils",
- "lib_audio",
  "lib_auth",
  "lib_common",
+ "lib_media",
  "lib_nats",
  "lib_protocol",
  "lib_quic",
+ "lib_thread",
  "lib_utils",
  "paste",
  "scopeguard",
