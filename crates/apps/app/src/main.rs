@@ -1,279 +1,288 @@
-// use app::ui::{self, ButtonVariant, button};
-// use iced::theme::{Custom, Palette};
-// use iced::widget::{checkbox, column, container, row, text};
-// use iced::{Center, Color, Element, Fill, Subscription, Task, Theme};
-// use std::sync::Arc;
+use eframe::{SurfaceConfig, egui};
+use egui_dock::{DockArea, DockState, Style, TabViewer};
 
-// pub mod primitives {
-//     use iced::Color;
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
+enum Tab {
+    Explorer,
+    Editor(String),
+    Inspector,
+}
 
-//     // Нейтральная шкала
-//     pub const C_141210: Color = Color::from_rgb8(0x14, 0x12, 0x10);
-//     pub const C_1A1A1A: Color = Color::from_rgb8(0x1A, 0x1A, 0x1A);
-//     pub const C_1E1B19: Color = Color::from_rgb8(0x1E, 0x1B, 0x19);
-//     pub const C_242120: Color = Color::from_rgb8(0x24, 0x21, 0x20);
-//     pub const C_2E2A27: Color = Color::from_rgb8(0x2E, 0x2A, 0x27);
-//     pub const C_F2F0EB: Color = Color::from_rgb8(0xF2, 0xF0, 0xEB);
-//     pub const C_B8B8B0: Color = Color::from_rgb8(0xB8, 0xB8, 0xB0);
-//     pub const C_5A5550: Color = Color::from_rgb8(0x5A, 0x55, 0x50);
+#[derive(Clone, Debug)]
+struct Card {
+    id: u64,
+    title: String,
+    body: String,
+    owner: Tab,
+}
 
-//     // Семантическая шкала
-//     pub const C_38A169: Color = Color::from_rgb8(0x38, 0xA1, 0x69);
-//     pub const C_76B896: Color = Color::from_rgb8(0x76, 0xB8, 0x96);
-//     pub const C_CF5C5C: Color = Color::from_rgb8(0xCF, 0x5C, 0x5C);
-//     pub const C_FCA5A5: Color = Color::from_rgb8(0xFC, 0xA5, 0xA5);
-//     pub const C_D9822B: Color = Color::from_rgb8(0xD9, 0x82, 0x2B);
-//     pub const C_FCD34D: Color = Color::from_rgb8(0xFC, 0xD3, 0x4D);
-//     pub const C_3B82F6: Color = Color::from_rgb8(0x3B, 0x82, 0xF6);
-//     pub const C_93C5FD: Color = Color::from_rgb8(0x93, 0xC5, 0xFD);
-// }
+struct AppState {
+    cards: Vec<Card>,
+    next_id: u64,
+    dragging: Option<u64>,
+    show_floating_window: bool,
+    editor_counter: usize,
+}
 
-// pub struct ThemeTokens {
-//     pub bg_root: Color,
-//     pub bg_card: Color,
-//     pub bg_surface: Color,
-//     pub bg_surface_hover: Color,
-//     pub bg_elevated: Color,
+impl Default for AppState {
+    fn default() -> Self {
+        let mut state = Self {
+            cards: Vec::new(),
+            next_id: 1,
+            dragging: None,
+            show_floating_window: true,
+            editor_counter: 0,
+        };
+        for i in 0..5 {
+            state.spawn_card(Tab::Explorer, format!("Item #{i}"));
+        }
+        state
+    }
+}
 
-//     pub text_primary: Color,
-//     pub text_muted: Color,
-//     pub border_subtle: Color,
+impl AppState {
+    fn spawn_card(&mut self, owner: Tab, title: String) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.cards.push(Card {
+            id,
+            title,
+            body: format!("Содержимое карточки #{id}."),
+            owner,
+        });
+        id
+    }
 
-//     pub success_base: Color,
-//     pub success_soft: Color,
-//     pub danger_base: Color,
-//     pub danger_soft: Color,
-//     pub warning_base: Color,
-//     pub warning_soft: Color,
-//     pub primary_base: Color,
-//     pub primary_soft: Color,
-// }
+    fn cards_of(&self, tab: &Tab) -> Vec<Card> {
+        self.cards
+            .iter()
+            .filter(|c| &c.owner == tab)
+            .cloned()
+            .collect()
+    }
 
-// pub const DARK_TOKENS: ThemeTokens = ThemeTokens {
-//     bg_root: primitives::C_141210,
-//     bg_card: primitives::C_1A1A1A,
-//     bg_surface: primitives::C_1E1B19,
-//     bg_surface_hover: primitives::C_242120,
-//     bg_elevated: primitives::C_2E2A27,
+    fn move_card(&mut self, card_id: u64, target: Tab) {
+        if let Some(card) = self.cards.iter_mut().find(|c| c.id == card_id) {
+            card.owner = target;
+        }
+    }
+}
 
-//     text_primary: primitives::C_F2F0EB,
-//     text_muted: primitives::C_B8B8B0,
-//     border_subtle: primitives::C_5A5550,
+struct VoxyTabViewer<'a> {
+    state: &'a mut AppState,
+}
 
-//     success_base: primitives::C_38A169,
-//     success_soft: primitives::C_76B896,
-//     danger_base: primitives::C_CF5C5C,
-//     danger_soft: primitives::C_FCA5A5,
-//     warning_base: primitives::C_D9822B,
-//     warning_soft: primitives::C_FCD34D,
-//     primary_base: primitives::C_3B82F6,
-//     primary_soft: primitives::C_93C5FD,
-// };
+impl<'a> TabViewer for VoxyTabViewer<'a> {
+    type Tab = Tab;
 
-// pub fn dark_palette() -> Palette {
-//     Palette {
-//         background: DARK_TOKENS.bg_root,
-//         text: DARK_TOKENS.text_primary,
-//         primary: DARK_TOKENS.primary_base,
-//         success: DARK_TOKENS.success_base,
-//         warning: DARK_TOKENS.warning_base,
-//         danger: DARK_TOKENS.danger_base,
-//     }
-// }
+    fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
+        egui::Id::new(tab)
+    }
 
-// #[derive(Debug, Clone)]
-// enum Message {
-//     NextTheme,
+    fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
+        match tab {
+            Tab::Explorer => "📁 Explorer".into(),
+            Tab::Editor(name) => format!("📝 {name}").into(),
+            Tab::Inspector => "🔍 Inspector".into(),
+        }
+    }
 
-//     Navigate(VoxyScreen),
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
+        match tab.clone() {
+            Tab::Explorer => self.ui_explorer(ui),
+            Tab::Editor(name) => self.ui_editor(ui, &name),
+            Tab::Inspector => self.ui_inspector(ui),
+        }
+    }
 
-//     Empty,
-// }
+    fn is_closeable(&self, tab: &Self::Tab) -> bool {
+        matches!(tab, Tab::Editor(_))
+    }
+}
 
-// #[derive(Clone)]
-// enum VoxyTheme {
-//     Dark(Arc<Custom>),
-//     Light(Arc<Custom>),
-//     Cappuccino(Arc<Custom>),
-//     Custom(Arc<Custom>),
-// }
+impl<'a> VoxyTabViewer<'a> {
+    fn ui_explorer(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Файлы / элементы");
+        ui.separator();
 
-// impl VoxyTheme {
-//     const fn name(&self) -> &'static str {
-//         match self {
-//             Self::Dark(_) => "Dark",
-//             Self::Light(_) => "Light",
-//             Self::Cappuccino(_) => "Cappuccino",
-//             Self::Custom(_) => "Custom",
-//         }
-//     }
+        if ui.button("➕ Добавить элемент").clicked() {
+            let n = self.state.cards.len();
+            self.state.spawn_card(Tab::Explorer, format!("Item #{n}"));
+        }
+        ui.add_space(6.0);
 
-//     fn as_iced_theme(&self) -> Theme {
-//         match self {
-//             Self::Dark(c) => Theme::Custom(c.clone()),
-//             Self::Light(c) => Theme::Custom(c.clone()),
-//             Self::Cappuccino(c) => Theme::Custom(c.clone()),
-//             Self::Custom(c) => Theme::Custom(c.clone()),
-//         }
-//     }
-// }
+        let cards = self.state.cards_of(&Tab::Explorer);
+        for card in cards {
+            draw_draggable_card(ui, self.state, &card, Tab::Explorer);
+        }
+    }
 
-// fn init_themes() -> Vec<VoxyTheme> {
-//     let dark = Arc::new(Custom::new("Voxy Dark".to_string(), dark_palette()));
+    fn ui_editor(&mut self, ui: &mut egui::Ui, name: &str) {
+        ui.heading(format!("Редактор: {name}"));
+        ui.separator();
+        ui.label("Перетащи сюда карточку:");
 
-//     let light = Arc::new(Custom::new(
-//         "Voxy Light".to_string(),
-//         Palette {
-//             background: Color::from_rgb8(245, 245, 250),
-//             text: Color::from_rgb8(30, 30, 35),
-//             primary: Color::from_rgb8(30, 102, 245),
-//             success: Color::from_rgb8(64, 160, 43),
-//             danger: Color::from_rgb8(210, 15, 57),
-//             warning: Color::from_rgb8(223, 142, 29),
-//         },
-//     ));
+        let tab = Tab::Editor(name.to_string());
+        let cards = self.state.cards_of(&tab);
+        if cards.is_empty() {
+            ui.weak("(пусто)");
+        }
+        for card in cards {
+            draw_draggable_card(ui, self.state, &card, tab.clone());
+        }
+    }
 
-//     let cappuccino = Arc::new(Custom::new(
-//         "Voxy Cappuccino".to_string(),
-//         Palette {
-//             background: Color::from_rgb8(44, 34, 30),
-//             text: Color::from_rgb8(237, 224, 212),
-//             primary: Color::from_rgb8(176, 137, 104),
-//             success: Color::from_rgb8(127, 147, 89),
-//             danger: Color::from_rgb8(184, 80, 66),
-//             warning: Color::from_rgb8(224, 159, 62),
-//         },
-//     ));
+    fn ui_inspector(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Инспектор");
+        ui.separator();
 
-//     vec![
-//         VoxyTheme::Dark(dark),
-//         VoxyTheme::Light(light),
-//         VoxyTheme::Cappuccino(cappuccino),
-//     ]
-// }
+        let cards = self.state.cards_of(&Tab::Inspector);
+        ui.label(format!("Всего карточек: {}", self.state.cards.len()));
+        ui.label(format!("В инспекторе: {}", cards.len()));
+        ui.add_space(6.0);
+        for card in cards {
+            draw_draggable_card(ui, self.state, &card, Tab::Inspector);
+        }
+    }
+}
 
-// struct Voxy {
-//     themes: Vec<VoxyTheme>,
-//     current_index: usize,
-//     current_screen: VoxyScreen,
-// }
+fn draw_draggable_card(ui: &mut egui::Ui, state: &mut AppState, card: &Card, owner: Tab) {
+    let frame = egui::Frame::group(ui.style())
+        .fill(ui.visuals().extreme_bg_color)
+        .inner_margin(egui::Margin::same(8));
 
-// #[derive(Debug, Default, Clone)]
-// enum VoxyScreen {
-//     #[default]
-//     Chats,
-//     Theme,
-// }
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let handle = ui.label(egui::RichText::new("⠿").size(16.0).weak());
+            if handle.drag_started() {
+                state.dragging = Some(card.id);
+            }
+            ui.label(egui::RichText::new(&card.title).strong());
 
-// impl Voxy {
-//     fn new() -> (Self, Task<Message>) {
-//         (
-//             Self {
-//                 current_screen: VoxyScreen::Chats,
-//                 themes: init_themes(),
-//                 current_index: 0,
-//             },
-//             Task::none(),
-//         )
-//     }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("✖").clicked() {
+                    state.cards.retain(|c| c.id != card.id);
+                }
+            });
+        });
+        ui.label(egui::RichText::new(&card.body).small().weak());
+    });
 
-//     fn theme(&self) -> Theme {
-//         self.themes[self.current_index].as_iced_theme()
-//     }
+    if let Some(dragged_id) = state.dragging {
+        if dragged_id != card.id {
+            let rect = ui.allocate_space(egui::vec2(ui.available_width(), 4.0)).1;
+            if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_released()) {
+                state.move_card(dragged_id, owner.clone());
+                state.dragging = None;
+            }
+        }
+    }
+}
 
-//     fn update(&mut self, message: Message) -> Task<Message> {
-//         match message {
-//             Message::NextTheme => {
-//                 self.current_index = (self.current_index + 1) % self.themes.len();
-//             }
+struct VoxyApp {
+    state: AppState,
+    dock: DockState<Tab>,
+}
 
-//             Message::Navigate(screen) => {
-//                 self.current_screen = screen;
-//             }
+impl Default for VoxyApp {
+    fn default() -> Self {
+        let mut dock = DockState::new(vec![Tab::Explorer]);
+        let surface = dock.main_surface_mut();
 
-//             Message::Empty => {
-//                 // nothing
-//             }
-//         }
-//         Task::none()
-//     }
+        let [_explorer, right] = surface.split_right(
+            egui_dock::NodeIndex::root(),
+            0.25,
+            vec![Tab::Editor("main.rs".into())],
+        );
+        let [_editor, _inspector] = surface.split_right(right, 0.65, vec![Tab::Inspector]);
 
-//     fn chats_view(&self) -> Element<'_, Message> {
-//         let content = column![
-//             text!("Chats").size(30),
-//             button(
-//                 "Go to themes",
-//                 ButtonVariant::Primary,
-//                 Some(Message::Navigate(VoxyScreen::Theme))
-//             ),
-//         ]
-//         .spacing(15)
-//         .align_x(Center);
+        Self {
+            state: AppState::default(),
+            dock,
+        }
+    }
+}
 
-//         container(content)
-//             .width(Fill)
-//             .height(Fill)
-//             .center_x(Fill)
-//             .center_y(Fill)
-//             .into()
-//     }
+impl eframe::App for VoxyApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.pointer.any_released()) {
+            if let Some(card_id) = self.state.dragging.take() {
+                if let Some((_rect, tab)) = self.dock.find_active_focused() {
+                    let target = tab.clone();
+                    self.state.move_card(card_id, target);
+                }
+            }
+        }
+    }
 
-//     fn theme_view(&self) -> Element<'_, Message> {
-//         let current_theme = &self.themes[self.current_index];
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("top_menu").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("Файл", |ui| {
+                    if ui.button("Новый редактор").clicked() {
+                        let name = format!("file_{}.rs", self.state.editor_counter);
+                        self.state.editor_counter += 1;
+                        let surface = self.dock.main_surface_mut();
+                        surface.push_to_focused_leaf(Tab::Editor(name));
+                    }
+                    if ui.button("Выход").clicked() {
+                        ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
 
-//         let content = column![
-//             text!("Theme: {}", current_theme.name()).size(30),
-//             button("Next", ButtonVariant::Primary, Some(Message::NextTheme)),
-//             button(
-//                 "Go to chats",
-//                 ButtonVariant::Secondary,
-//                 Some(Message::Navigate(VoxyScreen::Chats))
-//             ),
-//             row![
-//                 button("Confirm", ButtonVariant::Primary, Some(Message::Empty)),
-//                 button("Cancel", ButtonVariant::Secondary, Some(Message::Empty)),
-//                 button("Delete", ButtonVariant::Destructive, Some(Message::Empty)),
-//                 button("Ghost", ButtonVariant::Ghost, Some(Message::Empty)),
-//             ]
-//             .spacing(12),
-//             // Для состояния Disabled просто передаём `None` в `on_press`
-//             row![
-//                 button("Confirm", ButtonVariant::Primary, None),
-//                 button("Cancel", ButtonVariant::Secondary, None),
-//                 button("Delete", ButtonVariant::Destructive, None),
-//                 button("Ghost", ButtonVariant::Ghost, None),
-//             ]
-//             .spacing(12),
-//         ]
-//         .spacing(15)
-//         .align_x(Center);
+                ui.separator();
+                ui.label(format!("Карточек: {}", self.state.cards.len()));
+                ui.checkbox(&mut self.state.show_floating_window, "Плавающее окно");
+            });
+        });
 
-//         container(content)
-//             .width(Fill)
-//             .height(Fill)
-//             .center_x(Fill)
-//             .center_y(Fill)
-//             .into()
-//     }
+        egui::Panel::bottom("hint").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("💡 Тащи карточку за ⠿ в другой таб или в Inspector.");
+            });
+        });
 
-//     fn view(&self) -> Element<'_, Message> {
-//         match self.current_screen {
-//             VoxyScreen::Chats => self.chats_view(),
-//             VoxyScreen::Theme => self.theme_view(),
-//         }
-//     }
+        if self.state.show_floating_window {
+            let mut open = self.state.show_floating_window;
+            egui::Window::new("Плавающее окно")
+                .open(&mut open)
+                .resizable(true)
+                .show(ui, |ui| {
+                    ui.label("Отдельное окно.");
+                });
+            self.state.show_floating_window = open;
+        }
 
-//     fn subscription(&self) -> Subscription<Message> {
-//         Subscription::none()
-//     }
-// }
+        egui::CentralPanel::default().show(ui, |ui| {
+            let mut viewer = VoxyTabViewer {
+                state: &mut self.state,
+            };
+            DockArea::new(&mut self.dock)
+                .style(Style::from_egui(ui.style()))
+                .show_inside(ui, &mut viewer);
+        });
+    }
+}
 
-// fn main() -> iced::Result {
-//     // Используем .run_with(Voxy::new), так как new возвращает (Self, Task)
-//     iced::application(Voxy::new, Voxy::update, Voxy::view)
-//         .theme(Voxy::theme)
-//         .subscription(Voxy::subscription)
-//         .run()
-// }
+fn main() -> eframe::Result<()> {
+    let native_options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1100.0, 700.0])
+            .with_title("Voxy Dock Demo"),
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: true,
+            hardware_acceleration: eframe::egui_glow::HardwareAcceleration::Preferred,
+            shader_version: None,
+        },
+        persist_window: false,
+        ..Default::default()
+    };
 
-fn main() {}
+    eframe::run_native(
+        "Voxy Dock Demo",
+        native_options,
+        Box::new(|_cc| Ok(Box::new(VoxyApp::default()))),
+    )
+}
