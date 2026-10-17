@@ -35,9 +35,7 @@ use vibraudio::{
 pub async fn main() -> Result<()> {
     let address = env::var("ADDRESS").unwrap_or("https://127.0.0.1:54321".to_string());
 
-    tracing_subscriber::fmt()
-        .with_env_filter("info,lib_quic=debug")
-        .init();
+    tracing_subscriber::fmt().with_env_filter("debug").init();
 
     TlsLoader::init_provider();
 
