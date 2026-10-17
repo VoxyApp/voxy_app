@@ -2,7 +2,7 @@ use super::Result;
 use lib_protocol::{Identity, Slot, Ssrc};
 use std::sync::Arc;
 use std::time::Duration;
-use webtrans::{Session, quinn::quinn::Connection};
+use webtrans::Session;
 
 pub mod fragmentation;
 pub mod header;
@@ -22,7 +22,6 @@ pub use sender::DatagramSender;
 pub use stats::DatagramStats;
 pub use types::{DatagramFlags, DatagramType};
 
-#[derive(Debug)]
 pub struct Datagram {
     pub sender: DatagramSender,
     pub receiver: DatagramReceiver,
@@ -84,55 +83,65 @@ impl Datagram {
     }
 
     #[inline(always)]
-    pub fn send(
+    pub async fn send(
         &mut self,
         payload: &[u8],
         flags: DatagramFlags,
         typ: DatagramType,
         identity: Identity,
     ) -> Result<u32> {
-        self.sender.send(payload, flags, typ, identity)
+        self.sender.send(payload, flags, typ, identity).await
     }
 
     #[inline(always)]
-    pub fn send_opus(&mut self, opus_data: &[u8], identity: Identity) -> Result<u32> {
-        self.sender.send_opus(opus_data, identity)
+    pub async fn send_opus(&mut self, opus_data: &[u8], identity: Identity) -> Result<u32> {
+        self.sender.send_opus(opus_data, identity).await
     }
 
     #[inline(always)]
-    pub fn send_opus_with_fec(&mut self, opus_data: &[u8], identity: Identity) -> Result<u32> {
-        self.sender.send_opus_with_fec(opus_data, identity)
+    pub async fn send_opus_with_fec(
+        &mut self,
+        opus_data: &[u8],
+        identity: Identity,
+    ) -> Result<u32> {
+        self.sender.send_opus_with_fec(opus_data, identity).await
     }
 
     #[inline(always)]
-    pub fn send_opus_keyframe(&mut self, opus_data: &[u8], identity: Identity) -> Result<u32> {
-        self.sender.send_opus_keyframe(opus_data, identity)
+    pub async fn send_opus_keyframe(
+        &mut self,
+        opus_data: &[u8],
+        identity: Identity,
+    ) -> Result<u32> {
+        self.sender.send_opus_keyframe(opus_data, identity).await
     }
 
     #[inline(always)]
-    pub fn send_h264(
+    pub async fn send_h264(
         &mut self,
         h264_data: &[u8],
         is_keyframe: bool,
         identity: Identity,
     ) -> Result<u32> {
-        self.sender.send_h264(h264_data, is_keyframe, identity)
+        self.sender
+            .send_h264(h264_data, is_keyframe, identity)
+            .await
     }
 
     #[inline(always)]
-    pub fn forward(&mut self, datagram: ReceivedDatagram, identity: Identity) -> Result<u32> {
-        self.sender.forward(datagram, identity)
+    pub async fn forward(&mut self, datagram: ReceivedDatagram, identity: Identity) -> Result<u32> {
+        self.sender.forward(datagram, identity).await
     }
 
     #[inline(always)]
-    pub fn send_large(
+    pub async fn send_large(
         &mut self,
         payload: &[u8],
         flags: DatagramFlags,
         typ: DatagramType,
         identity: Identity,
     ) -> Result<u32> {
-        self.sender.send_large(payload, flags, typ, identity)
+        self.sender.send_large(payload, flags, typ, identity).await
     }
 
     #[inline(always)]
@@ -162,6 +171,7 @@ impl Datagram {
 }
 
 #[cfg(test)]
+#[cfg(feature = "server")]
 mod tests {
     use std::net::SocketAddr;
     use std::path::Path;
@@ -187,6 +197,21 @@ mod tests {
         INIT.call_once(|| {
             TlsLoader::init_provider();
         });
+    }
+
+    fn client() -> QuicClient {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            return QuicClient::new(Path::new(CERT)).unwrap();
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            return QuicClient::new().unwrap();
+        }
+
+        #[allow(unreachable_code)]
+        unreachable!()
     }
 
     fn url_for(addr: SocketAddr) -> Url {
@@ -253,7 +278,7 @@ mod tests {
         init_tests();
         let server_addr = start_test_server().await;
 
-        let client = QuicClient::new(Path::new(CERT)).unwrap();
+        let client = client();
         let session = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
@@ -277,7 +302,7 @@ mod tests {
         init_tests();
         let server_addr = start_test_server().await;
 
-        let client = QuicClient::new(Path::new(CERT)).unwrap();
+        let client = client();
         let session = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
@@ -302,7 +327,7 @@ mod tests {
         init_tests();
         let server_addr = start_test_server().await;
 
-        let client = QuicClient::new(Path::new(CERT)).unwrap();
+        let client = client();
         let session = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
@@ -339,7 +364,7 @@ mod tests {
         init_tests();
         let server_addr = start_test_server().await;
 
-        let client = QuicClient::new(Path::new(CERT)).unwrap();
+        let client = client();
         let session = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
@@ -357,7 +382,7 @@ mod tests {
         init_tests();
         let server_addr = start_test_server().await;
 
-        let client = QuicClient::new(Path::new(CERT)).unwrap();
+        let client = client();
         let session = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
@@ -383,7 +408,7 @@ mod tests {
         init_tests();
         let server_addr = start_test_server().await;
 
-        let client = QuicClient::new(Path::new(CERT)).unwrap();
+        let client = client();
         let session = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));

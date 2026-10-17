@@ -42,8 +42,6 @@ impl FragmentAssembler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::QuicClient;
-    use crate::server::QuicServer;
     use crate::tls::TlsLoader;
     use bytes::Bytes;
     use std::net::SocketAddr;

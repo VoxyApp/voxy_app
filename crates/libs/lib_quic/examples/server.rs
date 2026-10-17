@@ -1,13 +1,13 @@
+use lib_crypto::random::Random;
 use lib_protocol::Message;
 use lib_protocol::handler::{Handler, Role, ServerRole};
-use lib_protocol::identifiers::{IdUuid, UserId};
+use lib_protocol::identifiers::{IdUuid, StreamId, UserId};
 use lib_protocol::{
     Envelope, StreamType,
     commands::chat::ChatCommand,
     events::chat::{ChatEvent, ChatMessage},
     identifiers::MessageId,
 };
-use lib_quic::server::QuicServer;
 use lib_quic::stream::{ChatReader, ChatWriter, QuicStream};
 use lib_quic::tls::TlsLoader;
 use lib_quic::{Error, Result};
@@ -34,7 +34,7 @@ async fn handle_connection(session: Session, _state: DummyState) -> Result<()> {
 
     // Принимаем стримы от клиента с определением типа
     while let Ok((stream_type, send, recv)) = QuicStream::accept_bi_with_type(&session).await {
-        let stream_id = send.id();
+        let stream_id = StreamId::rand();
         tracing::debug!(
             "Processing stream {:?} of type {:?}",
             stream_id,
@@ -99,7 +99,16 @@ async fn handle_connection(session: Session, _state: DummyState) -> Result<()> {
 pub struct DummyState;
 
 #[tokio::main]
+#[cfg(not(feature = "server"))]
 async fn main() -> Result<()> {
+    panic!("this example requires `server` feature to be enabled")
+}
+
+#[tokio::main]
+#[cfg(feature = "server")]
+async fn main() -> Result<()> {
+    use lib_quic::server::QuicServer;
+
     tracing_subscriber::fmt::init();
 
     TlsLoader::init_provider();

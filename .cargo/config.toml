@@ -2,7 +2,7 @@
 # See: https://doc.rust-lang.org/cargo/reference/config.html
 
 [build]
-target = "wasm32-unknown-unknown"
+# target = "wasm32-unknown-unknown"
 
 [alias]
 win = "check --target x86_64-pc-windows-msvc"

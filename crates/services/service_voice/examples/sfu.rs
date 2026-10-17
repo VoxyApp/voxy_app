@@ -72,7 +72,7 @@ async fn server(address: String) -> Result<()> {
 
                                     // Forward с сохранением sequence/timestamp
                                     let identity = Identity(SSRC_SERVER, dgram.slot());
-                                    if let Err(e) = datagram.forward(dgram, identity) {
+                                    if let Err(e) = datagram.forward(dgram, identity).await {
                                         error!("Failed to forward voice: {}", e);
                                     }
                                 },
@@ -84,7 +84,7 @@ async fn server(address: String) -> Result<()> {
                                     );
 
                                     let identity = Identity(SSRC_SERVER, dgram.slot());
-                                    if let Err(e) = datagram.forward(dgram, identity) {
+                                    if let Err(e) = datagram.forward(dgram, identity).await {
                                         error!("Failed to forward heartbeat: {}", e);
                                     }
                                 }

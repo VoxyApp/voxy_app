@@ -1,4 +1,5 @@
 use thiserror::Error;
+#[cfg(not(target_arch = "wasm32"))]
 use webtrans::quinn::{ClientError, ServerError, rustls};
 
 use lib_protocol::{Slot, StreamType};
@@ -30,9 +31,11 @@ pub enum Error {
 
     // ─── WebTransport: высокоуровневые ──────────────────────────
     #[error("Server error: {0}")]
+    #[cfg(not(target_arch = "wasm32"))]
     ServerError(#[from] ServerError),
 
     #[error("Client error: {0}")]
+    #[cfg(not(target_arch = "wasm32"))]
     ClientError(#[from] ClientError),
 
     // ─── Соединение (обёртки над Quinn) ─────────────────────────
@@ -86,7 +89,12 @@ pub enum Error {
 
     // ─── TLS ────────────────────────────────────────────────────
     #[error("TLS error: {0}")]
+    #[cfg(not(target_arch = "wasm32"))]
     Tls(#[from] rustls::Error),
+
+    #[error("WASM error: {0}")]
+    #[cfg(target_arch = "wasm32")]
+    Wasm(#[from] webtrans::wasm::Error),
 
     #[error("Failed to create private key")]
     FailedToCreatePrivateKey,

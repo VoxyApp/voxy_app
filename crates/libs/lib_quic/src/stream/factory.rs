@@ -1,3 +1,4 @@
+use crate::runtime::*;
 use crate::stream::{
     CHAT_MESSAGE_SIZE, CONTROL_MESSAGE_SIZE, FILE_MESSAGE_SIZE, HEADER_SIZE,
     NOTIFICATION_MESSAGE_SIZE, PRESENCE_MESSAGE_SIZE, VOICE_CONTROL_MESSAGE_SIZE,
@@ -5,8 +6,7 @@ use crate::stream::{
 use bytes::BytesMut;
 use lib_crypto::random::Random;
 use lib_protocol::{Encoder, MaskSize, StreamType, identifiers::StreamId};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use webtrans::quinn::quinn::{Connection, RecvStream, SendStream};
+use webtrans::{RecvStream, SendStream, Session};
 
 use super::{
     ChatStreamsPair, ControlStreamsPair, Error, FileStreamsPair, NotificationStreamsPair,
@@ -18,13 +18,13 @@ pub struct QuicStream;
 
 impl QuicStream {
     pub async fn accept_bi_with_type(
-        connection: &Connection,
+        connection: &Session,
     ) -> Result<(StreamType, SendStream, RecvStream)> {
         let (send, mut recv) = connection
             .accept_bi()
             .await
             .map_err(|e| Error::ConnectionLost(e.to_string()))?;
-        let stream_id = send.id();
+        let stream_id = StreamId::rand();
 
         let mut type_buf = [0u8; std::mem::size_of::<MaskSize>()];
         match recv.read_exact(&mut type_buf).await {
@@ -44,7 +44,7 @@ impl QuicStream {
     }
 
     pub async fn open_bi<const N: usize>(
-        connection: &Connection,
+        connection: &Session,
         typ: StreamType,
         auto_flush: bool,
     ) -> Result<(QuicStreamReader<N>, QuicStreamWriter)> {
@@ -106,31 +106,31 @@ impl QuicStream {
 
     // --- Методы открытия (Client) ---
 
-    pub async fn open_control(conn: &Connection, auto_flush: bool) -> Result<ControlStreamsPair> {
+    pub async fn open_control(conn: &Session, auto_flush: bool) -> Result<ControlStreamsPair> {
         Self::open_bi::<CONTROL_MESSAGE_SIZE>(conn, StreamType::Control, auto_flush).await
     }
 
-    pub async fn open_chat(conn: &Connection, auto_flush: bool) -> Result<ChatStreamsPair> {
+    pub async fn open_chat(conn: &Session, auto_flush: bool) -> Result<ChatStreamsPair> {
         Self::open_bi::<CHAT_MESSAGE_SIZE>(conn, StreamType::Chat, auto_flush).await
     }
 
-    pub async fn open_file(conn: &Connection, auto_flush: bool) -> Result<FileStreamsPair> {
+    pub async fn open_file(conn: &Session, auto_flush: bool) -> Result<FileStreamsPair> {
         Self::open_bi::<FILE_MESSAGE_SIZE>(conn, StreamType::File, auto_flush).await
     }
 
     pub async fn open_notification(
-        conn: &Connection,
+        conn: &Session,
         auto_flush: bool,
     ) -> Result<NotificationStreamsPair> {
         Self::open_bi::<NOTIFICATION_MESSAGE_SIZE>(conn, StreamType::Notification, auto_flush).await
     }
 
-    pub async fn open_presence(conn: &Connection, auto_flush: bool) -> Result<PresenceStreamsPair> {
+    pub async fn open_presence(conn: &Session, auto_flush: bool) -> Result<PresenceStreamsPair> {
         Self::open_bi::<PRESENCE_MESSAGE_SIZE>(conn, StreamType::Presence, auto_flush).await
     }
 
     pub async fn open_voice_control(
-        conn: &Connection,
+        conn: &Session,
         auto_flush: bool,
     ) -> Result<VoiceControlStreamsPair> {
         Self::open_bi::<VOICE_CONTROL_MESSAGE_SIZE>(conn, StreamType::VoiceControl, auto_flush)

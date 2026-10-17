@@ -11,9 +11,12 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+mp3 = ["vibraudio/mp3"]
 [dependencies]
 # -- External
-vibraudio = { workspace = true }
+vibraudio = { workspace = true}
 
 # -- Internal App Libs
 lib_protocol = {

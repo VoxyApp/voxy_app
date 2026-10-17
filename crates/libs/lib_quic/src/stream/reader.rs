@@ -1,12 +1,12 @@
 use super::{Error, Result};
-use crate::runtime::tokio;
+use crate::runtime::*;
 use crate::stream::HEADER_SIZE;
 use bytes::{Buf, Bytes, BytesMut};
 use lib_protocol::{Message, StreamType, identifiers::StreamId};
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt;
 use tracing::warn;
-use webtrans::quinn::quinn::RecvStream;
+use webtrans::RecvStream;
 
 #[derive(Debug)]
 pub enum ReadState {
@@ -73,7 +73,12 @@ impl<const N: usize> QuicStreamReader<N> {
         }
 
         match self.recv.read_buf(&mut self.buf).await {
+            #[cfg(target_arch = "wasm32")]
+            Ok(Some(0)) => Err(Error::Eof),
+
+            #[cfg(not(target_arch = "wasm32"))]
             Ok(0) => Err(Error::Eof),
+
             Ok(_) => Ok(()),
             Err(e) => Err(Error::StreamReadFailed(e.to_string())),
         }

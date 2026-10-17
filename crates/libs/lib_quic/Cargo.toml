@@ -62,3 +62,4 @@ tokio = { workspace = true, features = ["sync"] }
 tokio_with_wasm = { workspace = true, features = ["sync"] }
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
 getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+futures-util = "0.3.34"

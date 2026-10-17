@@ -42,7 +42,11 @@ async fn main() -> Result<()> {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Envelope<ChatCommand>>();
 
     // 2. Подключаемся к серверу
+    #[cfg(not(target_arch = "wasm32"))]
     let client = QuicClient::new(Path::new(".certs/cert.pem"))?;
+    #[cfg(target_arch = "wasm32")]
+    let client = QuicClient::new()?;
+
     let session = client
         .connect("https://127.0.0.1:4433".parse().unwrap())
         .await?;

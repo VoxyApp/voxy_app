@@ -83,7 +83,7 @@ async fn server() -> Result<()> {
                                     );
 
                                     // Эхо обратно клиенту (меняем SSRC на серверный)
-                                    if let Err(e) = datagram.forward(dgram, Identity(SSRC_SERVER, slot)) {
+                                    if let Err(e) = datagram.forward(dgram, Identity(SSRC_SERVER, slot)).await {
                                         error!("Failed to echo: {}", e);
                                     }
                                 },
@@ -129,7 +129,10 @@ async fn client() -> Result<()> {
 
     for i in 0..10 {
         // Отправляем тестовый пакет
-        if let Err(e) = datagram.send_opus(&test_audio, Identity(SSRC_CLIENT, slot)) {
+        if let Err(e) = datagram
+            .send_opus(&test_audio, Identity(SSRC_CLIENT, slot))
+            .await
+        {
             error!("Failed to send: {}", e);
         } else {
             info!("📤 Sent packet #{}", i + 1);
@@ -138,12 +141,15 @@ async fn client() -> Result<()> {
         // Отправляем heartbeat каждые 2 секунды
         if i % 2 == 0 {
             let heartbeat_data = format!("ping-{}", i);
-            if let Err(e) = datagram.send(
-                heartbeat_data.as_bytes(),
-                DatagramFlags::empty(),
-                lib_quic::datagram::DatagramType::Heartbeat,
-                Identity(SSRC_CLIENT, Slot(0)),
-            ) {
+            if let Err(e) = datagram
+                .send(
+                    heartbeat_data.as_bytes(),
+                    DatagramFlags::empty(),
+                    lib_quic::datagram::DatagramType::Heartbeat,
+                    Identity(SSRC_CLIENT, Slot(0)),
+                )
+                .await
+            {
                 warn!("Heartbeat send failed: {}", e);
             }
         }

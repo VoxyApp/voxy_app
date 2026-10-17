@@ -1,6 +1,6 @@
 use lib_common::runtime::tokio;
 use lib_protocol::crypto::StateCrypto;
-use lib_quic::quinn::Session;
+use lib_quic::Session;
 use lib_quic::server::QuicServer;
 use lib_quic::tls::TlsLoader;
 use service_messages::{Error, Result};

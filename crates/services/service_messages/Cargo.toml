@@ -22,7 +22,7 @@ grapple_db = { workspace = true }
 lib_protocol = {
     workspace = true,
     features = ["envelope", "commands", "state", "handler"]}
-lib_quic = { workspace = true }
+lib_quic = { workspace = true, features = ["server"] }
 lib_nats = { workspace = true }
 lib_crypto = { workspace = true }
 lib_common = { workspace = true }

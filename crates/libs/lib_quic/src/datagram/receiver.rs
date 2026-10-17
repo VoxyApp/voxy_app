@@ -3,17 +3,14 @@ use super::{
     packet::ReceivedDatagram,
     stats::DatagramStats,
 };
-use crate::runtime::tokio;
+use crate::runtime::*;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tracing::{debug, warn};
-use webtrans::{
-    Session,
-    quinn::{generic::Session as SessionTrait, quinn::Connection},
-};
+use webtrans::Session;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DatagramReceiver {
     session: Session,
     stats: Arc<DatagramStats>,
@@ -25,7 +22,13 @@ impl DatagramReceiver {
     }
 
     pub async fn receive(&self) -> Option<ReceivedDatagram> {
-        match self.session.recv_datagram().await {
+        #[cfg(not(target_arch = "wasm32"))]
+        let dtg = self.session.read_datagram().await;
+
+        #[cfg(target_arch = "wasm32")]
+        let dtg = self.session.recv_datagram().await;
+
+        match dtg {
             Ok(raw) => {
                 if raw.len() < DATAGRAM_HEADER_SIZE {
                     warn!("Received malformed datagram: too short");

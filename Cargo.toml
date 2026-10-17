@@ -75,7 +75,7 @@ lib_common   = { path = "crates/libs/lib_common",   default-features = false }
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)
 # ─────────────────────────────────────────────────────────────
-vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", branch = "dev" }
+vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", features = [], branch = "dev" }
 
 # ─── "My" external crates (crates.io) ───
 grapple_utils = { version = "0.2", features = ["b64", "b58", "cuuid"] }

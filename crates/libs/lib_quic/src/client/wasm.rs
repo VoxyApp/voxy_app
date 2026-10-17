@@ -1,30 +1,36 @@
 use crate::{Error, Result};
-use std::{path::Path, time::Duration};
 use tracing::info;
 use url::Url;
 use webtrans::{Client, ClientBuilder, CongestionControl, Session};
 
-pub struct QuicClient;
+pub struct QuicClient {
+    // Client уже настроен в new() и готов к connect()
+    client: Client,
+}
 
 impl QuicClient {
+    /// Создаёт клиент, использующий системные корневые сертификаты браузера.
     pub fn new() -> Result<Self> {
-        // 2. Строим клиент
         let client = ClientBuilder::new()
-            .with_transport_config(transport)
             .with_congestion_control(CongestionControl::LowLatency)
-            .with_dns_timeout(Duration::from_secs(5))
-            .with_handshake_timeout(Duration::from_secs(10))
-            .with_server_certificates(cert_chain)?;
+            .with_system_roots();
 
-        Ok(Self)
+        Ok(Self { client })
+    }
+
+    /// Создаёт клиент с pinned сертификатом (SHA-256 fingerprint).
+    /// Полезно, если сервер использует self-signed сертификат.
+    pub fn with_cert_hash(hash: Vec<u8>) -> Result<Self> {
+        let client = ClientBuilder::new()
+            .with_congestion_control(CongestionControl::LowLatency)
+            .with_server_certificate_hashes(vec![hash]);
+
+        Ok(Self { client })
     }
 
     pub async fn connect(&self, url: Url) -> Result<Session> {
-        info!("✅ Connecting to {}", url.as_str());
-
-        // connect принимает Url, внутри сам делает DNS lookup
+        info!("✅ Connecting to {} (wasm)", url.as_str());
         let session = self.client.connect(url).await?;
-
         Ok(session)
     }
 }

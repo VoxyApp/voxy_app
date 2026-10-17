@@ -5,7 +5,7 @@ use bytes::{Bytes, BytesMut};
 use lib_protocol::{Identity, Slot};
 use rustc_hash::FxHashMap;
 use tracing::info;
-use webtrans::{Session, quinn::quinn::Connection};
+use webtrans::Session;
 
 use super::{
     header::{DATAGRAM_HEADER_SIZE, DatagramHeader},
@@ -22,7 +22,6 @@ use crate::{
     },
 };
 
-#[derive(Debug)]
 pub struct DatagramSender {
     session: Session,
     buf: BytesMut,
@@ -115,8 +114,14 @@ impl DatagramSender {
     }
 
     #[inline(always)]
-    fn send_packet(&self, packet: Bytes, payload_len: usize) -> Result<()> {
-        match self.session.send_datagram(packet) {
+    async fn send_packet(&self, packet: Bytes, payload_len: usize) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let send_packet = self.session.send_datagram(packet);
+
+        #[cfg(target_arch = "wasm32")]
+        let send_packet = self.session.send_datagram(packet).await;
+
+        match send_packet {
             Ok(()) => {
                 self.stats.packets_sent.fetch_add(1, Ordering::Relaxed);
                 self.stats.bytes_sent.fetch_add(
@@ -132,7 +137,7 @@ impl DatagramSender {
         }
     }
 
-    pub fn send(
+    pub async fn send(
         &mut self,
         payload: &[u8],
         flags: DatagramFlags,
@@ -160,10 +165,14 @@ impl DatagramSender {
         let timestamp = state.next_timestamp();
 
         let packet = self.prepare_packet(payload, flags, seq, typ, identity, timestamp);
-        self.send_packet(packet, payload.len()).map(|_| seq)
+        self.send_packet(packet, payload.len()).await.map(|_| seq)
     }
 
-    pub fn forward(&mut self, datagram: ReceivedDatagram, new_identity: Identity) -> Result<u32> {
+    pub async fn forward(
+        &mut self,
+        datagram: ReceivedDatagram,
+        new_identity: Identity,
+    ) -> Result<u32> {
         let data_len = datagram.data.len();
         if data_len > self.max_payload_size() {
             return Err(Error::DatagramTooLarge {
@@ -189,10 +198,10 @@ impl DatagramSender {
         self.buf.extend_from_slice(&datagram.data);
 
         let packet = self.buf.split().freeze();
-        self.send_packet(packet, data_len).map(|_| seq)
+        self.send_packet(packet, data_len).await.map(|_| seq)
     }
 
-    pub fn send_large(
+    pub async fn send_large(
         &mut self,
         payload: &[u8],
         flags: DatagramFlags,
@@ -200,7 +209,7 @@ impl DatagramSender {
         identity: Identity,
     ) -> Result<u32> {
         if payload.len() <= self.max_payload_size() {
-            return self.send(payload, flags, typ, identity);
+            return self.send(payload, flags, typ, identity).await;
         }
 
         let slot = identity.slot();
@@ -233,23 +242,28 @@ impl DatagramSender {
             );
 
             let packet = self.prepare_packet(chunk, frag_flags, seq, typ, identity, timestamp);
-            self.send_packet(packet, chunk.len())?;
+            self.send_packet(packet, chunk.len()).await?;
         }
 
         Ok(first_seq)
     }
 
     #[inline(always)]
-    pub fn send_opus(&mut self, opus_data: &[u8], identity: Identity) -> Result<u32> {
+    pub async fn send_opus(&mut self, opus_data: &[u8], identity: Identity) -> Result<u32> {
         self.send(
             opus_data,
             DatagramFlags::empty(),
             DatagramType::Voice,
             identity,
         )
+        .await
     }
 
-    pub fn send_opus_with_fec(&mut self, opus_data: &[u8], identity: Identity) -> Result<u32> {
+    pub async fn send_opus_with_fec(
+        &mut self,
+        opus_data: &[u8],
+        identity: Identity,
+    ) -> Result<u32> {
         let fec = Self::calculate_fec(opus_data);
         let mut data_with_fec = BytesMut::with_capacity(opus_data.len() + 4);
         data_with_fec.extend_from_slice(opus_data);
@@ -260,16 +274,22 @@ impl DatagramSender {
             DatagramType::Voice,
             identity,
         )
+        .await
     }
 
     #[inline(always)]
-    pub fn send_opus_keyframe(&mut self, opus_data: &[u8], identity: Identity) -> Result<u32> {
+    pub async fn send_opus_keyframe(
+        &mut self,
+        opus_data: &[u8],
+        identity: Identity,
+    ) -> Result<u32> {
         self.send(
             opus_data,
             DatagramFlags::KEYFRAME,
             DatagramType::Voice,
             identity,
         )
+        .await
     }
 
     fn calculate_fec(data: &[u8]) -> [u8; 4] {
@@ -287,7 +307,7 @@ impl DatagramSender {
     }
 
     #[inline(always)]
-    pub fn send_h264(
+    pub async fn send_h264(
         &mut self,
         h264_data: &[u8],
         is_keyframe: bool,
@@ -299,5 +319,6 @@ impl DatagramSender {
             DatagramFlags::empty()
         };
         self.send(h264_data, flags, DatagramType::Video, identity)
+            .await
     }
 }

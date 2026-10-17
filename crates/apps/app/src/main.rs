@@ -290,6 +290,8 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(target_arch = "wasm32")]
 fn main() -> eframe::Result<()> {
+    use eframe::wasm_bindgen::JsCast;
+
     // Перенаправляем паники в консоль браузера
     console_error_panic_hook::set_once();
 
@@ -311,4 +313,6 @@ fn main() -> eframe::Result<()> {
             .await
             .expect("failed to start eframe");
     });
+
+    Ok(())
 }

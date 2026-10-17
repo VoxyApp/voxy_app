@@ -166,7 +166,7 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
 }
 
 pub struct NetworkSenderHandle {
-    handle: thread::JoinHandle<()>,
+    handle: tokio::task::JoinHandle<()>,
 }
 
 pub struct NetworkSender {
@@ -199,20 +199,22 @@ impl NetworkSender {
     }
 
     #[inline(always)]
-    fn encode_send(
+    async fn encode_send(
         &mut self,
         converted: &[f32],
         opus_buffer: &mut [u8],
         identity: Identity,
     ) -> Result<()> {
         let encoded = self.encoder.encode(converted, opus_buffer)?;
-        self.dtg_send.send_opus(&opus_buffer[..encoded], identity)?;
+        self.dtg_send
+            .send_opus(&opus_buffer[..encoded], identity)
+            .await?;
 
         Ok(())
     }
 
     pub fn spawn(mut self) -> NetworkSenderHandle {
-        let handle = thread::spawn(move || {
+        let handle = tokio::spawn(async move {
             set_thread_priority(Priority::Highest);
 
             let mut output = [0.0f32; 8192];
@@ -249,7 +251,7 @@ impl NetworkSender {
                     (_, _) => unreachable!("only mono or stereo sound supported"),
                 };
 
-                match result {
+                match result.await {
                     Ok(_) => {
                         frames_sent += 1;
                         if frames_sent % 250 == 0 {
