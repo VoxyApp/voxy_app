@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tracing::{debug, warn};
-use webtrans::{Session, quinn::quinn::Connection};
+use webtrans::{
+    Session,
+    quinn::{generic::Session as SessionTrait, quinn::Connection},
+};
 
 #[derive(Debug, Clone)]
 pub struct DatagramReceiver {
@@ -22,7 +25,7 @@ impl DatagramReceiver {
     }
 
     pub async fn receive(&self) -> Option<ReceivedDatagram> {
-        match self.session.read_datagram().await {
+        match self.session.recv_datagram().await {
             Ok(raw) => {
                 if raw.len() < DATAGRAM_HEADER_SIZE {
                     warn!("Received malformed datagram: too short");

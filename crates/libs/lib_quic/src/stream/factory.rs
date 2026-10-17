@@ -3,6 +3,7 @@ use crate::stream::{
     NOTIFICATION_MESSAGE_SIZE, PRESENCE_MESSAGE_SIZE, VOICE_CONTROL_MESSAGE_SIZE,
 };
 use bytes::BytesMut;
+use lib_crypto::random::Random;
 use lib_protocol::{Encoder, MaskSize, StreamType, identifiers::StreamId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use webtrans::quinn::quinn::{Connection, RecvStream, SendStream};
@@ -83,7 +84,7 @@ impl QuicStream {
             )));
         }
 
-        let id = StreamId::from(send.id());
+        let id = StreamId::rand();
 
         Ok((
             QuicStreamReader {

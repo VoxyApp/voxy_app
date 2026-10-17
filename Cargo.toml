@@ -166,7 +166,7 @@ bincode = "2"
 enum_dispatch = "0.3"
 moka = { version = "0.12", features = ["future"] }
 strum_macros = "0.27"
-uuid = { version = "1", features = ["v4", "v7", "fast-rng", "serde"] }
+uuid = { version = "1", features = ["v4", "v7", "fast-rng", "serde", "js"] }
 chrono = { version = "0.4", features = ["serde"] }
 crossfire = "3.1.19"
 

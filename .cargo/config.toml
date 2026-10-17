@@ -1,6 +1,19 @@
 # Cargo config file.
 # See: https://doc.rust-lang.org/cargo/reference/config.html
 
+[build]
+target = "wasm32-unknown-unknown"
+
+[alias]
+win = "check --target x86_64-pc-windows-msvc"
+wasm = "check --target wasm32-unknown-unknown"
+
+
+[target.wasm32-unknown-unknown]
+rustflags = [
+    '--cfg', 'getrandom_backend="wasm_js"',
+    '--cfg', 'web_sys_unstable_apis',
+]
 
 [env]
 # ==================== LOGGING CONFIGURATION ====================

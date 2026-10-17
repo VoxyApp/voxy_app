@@ -18,9 +18,8 @@ grapple_utils = { workspace = true }
 # -- Internal App Libs
 lib_protocol = {
     workspace = true,
-    features = ["envelope", "quinn", "commands", "state", "handler"]}
+    features = ["envelope", "commands", "state", "handler"]}
 lib_quic = { workspace = true }
-lib_nats = { workspace = true }
 lib_crypto = { workspace = true }
 lib_common = { workspace = true }
 lib_token = { workspace = true }
@@ -56,6 +55,14 @@ serde_bytes = { workspace = true }
 #Other
 crossfire = { workspace = true }
 egui_dock = "0.21.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
+console_error_panic_hook = "0.1"
+
+# getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+# getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
 anyhow = { workspace = true }

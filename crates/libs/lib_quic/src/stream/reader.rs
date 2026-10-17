@@ -1,4 +1,5 @@
 use super::{Error, Result};
+use crate::runtime::tokio;
 use crate::stream::HEADER_SIZE;
 use bytes::{Buf, Bytes, BytesMut};
 use lib_protocol::{Message, StreamType, identifiers::StreamId};

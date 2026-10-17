@@ -22,7 +22,7 @@ vibraudio = { workspace = true }
 lib_media = { workspace = true }
 lib_protocol = {
     workspace = true,
-    features = ["envelope", "quinn", "commands", "state", "handler"]}
+    features = ["envelope", "commands", "state", "handler"]}
 lib_quic = { workspace = true }
 lib_nats = { workspace = true }
 lib_common = { workspace = true }

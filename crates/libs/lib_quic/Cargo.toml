@@ -12,19 +12,23 @@ repository.workspace = true
 name = "slots_benchmark"
 harness = false
 
+[features]
+default = []
+# Серверная часть доступна только на нативных платформах
+server = []
+
 [lints]
 workspace = true
 
 [dependencies]
 # -- My libs
-lib_protocol = { workspace = true, features = ["quinn", "types", "envelope", "codec", "commands", "handler"] }
+lib_protocol = { workspace = true, features = ["types", "envelope", "codec", "commands", "handler"] }
 lib_crypto = { workspace = true, features = [] }
 
 # -- QUIC + crypt
 webtrans = { workspace = true }
 
 # -- TLS
-rcgen = { workspace = true }
 rustls-pemfile = { workspace = true }
 rmpv = { workspace = true }
 
@@ -49,9 +53,12 @@ anyhow = { workspace = true }
 tracing-subscriber = { workspace = true }
 chrono = { workspace = true }
 criterion = { workspace = true }
+rcgen = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["sync"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tokio_with_wasm = { workspace = true, features = ["sync"] }
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }

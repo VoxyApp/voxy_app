@@ -265,6 +265,7 @@ impl eframe::App for VoxyApp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -285,4 +286,29 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(|_cc| Ok(Box::new(VoxyApp::default()))),
     )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() -> eframe::Result<()> {
+    // Перенаправляем паники в консоль браузера
+    console_error_panic_hook::set_once();
+
+    wasm_bindgen_futures::spawn_local(async {
+        let document = web_sys::window().unwrap().document().unwrap();
+        let canvas = document
+            .get_element_by_id("the_canvas_id")
+            .unwrap()
+            .dyn_into::<web_sys::HtmlCanvasElement>()
+            .unwrap();
+
+        let runner = eframe::WebRunner::new();
+        runner
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(|_cc| Ok(Box::new(VoxyApp::default()))),
+            )
+            .await
+            .expect("failed to start eframe");
+    });
 }

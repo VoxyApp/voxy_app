@@ -1,10 +1,7 @@
+use lib_crypto::random::{self, Random};
 use serde::{Deserialize, Serialize};
-#[cfg(not(feature = "quinn"))]
 use std::fmt;
 use std::str::FromStr;
-
-#[cfg(feature = "quinn")]
-mod quinn;
 
 /// Идентификатор стрима в QUIC соединении
 ///
@@ -27,12 +24,12 @@ impl StreamId {
     }
 
     /// Возвращает сырое значение StreamId
-    pub fn raw(&self) -> u64 {
+    pub const fn raw(&self) -> u64 {
         self.0
     }
 
     /// Возвращает индекс стрима (порядковый номер среди стримов одного типа)
-    pub fn index(&self) -> u64 {
+    pub const fn index(&self) -> u64 {
         self.0 >> 2
     }
 }
@@ -49,7 +46,13 @@ impl From<StreamId> for u64 {
     }
 }
 
-#[cfg(not(feature = "quinn"))]
+impl Random for StreamId {
+    #[inline(always)]
+    fn rand() -> Self {
+        Self(random::random())
+    }
+}
+
 impl fmt::Display for StreamId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "stream {} (raw: {})", self.index(), self.0)

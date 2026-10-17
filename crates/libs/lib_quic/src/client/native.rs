@@ -1,11 +1,8 @@
-use super::Result;
-use crate::tls::TlsLoader;
-use std::path::Path;
-use std::time::Duration;
+use crate::{Error, Result, tls::TlsLoader};
+use std::{path::Path, time::Duration};
 use tracing::info;
 use url::Url;
-use webtrans::quinn::quinn::TransportConfig;
-use webtrans::quinn::{Client, ClientBuilder, CongestionControl, Session};
+use webtrans::{Client, ClientBuilder, CongestionControl, Session, quinn::quinn::TransportConfig};
 
 pub struct QuicClient {
     client: Client,

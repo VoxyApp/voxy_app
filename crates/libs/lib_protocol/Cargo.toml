@@ -15,7 +15,6 @@ types = ["dep:chrono", "identifiers", "perm_mask"]
 identifiers = ["dep:uuid", "dep:paste"]
 commands = ["types", "identifiers"]
 codec = ["dep:rmp-serde"]
-quinn = ["dep:webtrans"]
 perm_mask = ["dep:uuid"]
 scylla = ["dep:scylla", "dep:charybdis", "dep:paste"]
 handler = ["envelope", "identifiers", "codec"]
@@ -45,9 +44,6 @@ paste = { workspace = true, optional = true }
 
 # -- Time
 chrono = { workspace = true, optional = true }
-
-# -- QUIC
-webtrans = { workspace = true, optional = true}
 
 # -- DB
 grapple_db = { workspace = true, features = ["scylla"], optional = true }

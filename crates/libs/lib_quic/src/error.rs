@@ -1,5 +1,5 @@
 use thiserror::Error;
-use webtrans::quinn::{rustls, ClientError, ServerError};
+use webtrans::quinn::{ClientError, ServerError, rustls};
 
 use lib_protocol::{Slot, StreamType};
 
@@ -87,9 +87,6 @@ pub enum Error {
     // ─── TLS ────────────────────────────────────────────────────
     #[error("TLS error: {0}")]
     Tls(#[from] rustls::Error),
-
-    #[error("Rcgen error: {0}")]
-    RcGen(#[from] rcgen::Error),
 
     #[error("Failed to create private key")]
     FailedToCreatePrivateKey,
