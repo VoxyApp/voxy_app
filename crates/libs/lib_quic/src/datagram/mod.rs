@@ -262,7 +262,7 @@ mod tests {
 
                 // Эхо: отправляем те же данные обратно
                 let identity = dgram.identity;
-                if let Err(e) = sender.forward(dgram, identity) {
+                if let Err(e) = sender.forward(dgram, identity).await {
                     info!("Test server echo failed: {:?}", e);
                     break;
                 }
@@ -285,7 +285,7 @@ mod tests {
         let mut datagram = Datagram::new(session).with_opus(identity.slot());
 
         let payload = b"Hello Voice!";
-        datagram.send_opus(payload, identity).unwrap();
+        datagram.send_opus(payload, identity).await.unwrap();
 
         let received = datagram
             .receive_timeout(Duration::from_secs(2))
@@ -310,7 +310,7 @@ mod tests {
 
         for i in 0..5 {
             let payload = format!("Packet {}", i);
-            datagram.send_opus(payload.as_bytes(), identity).unwrap();
+            datagram.send_opus(payload.as_bytes(), identity).await.unwrap();
 
             let received = datagram
                 .receive_timeout(Duration::from_secs(2))
@@ -340,7 +340,7 @@ mod tests {
                 DatagramFlags::empty(),
                 DatagramType::Voice,
                 identity,
-            )
+            ).await
             .unwrap();
 
         let mut assembler = FragmentAssembler::new();
@@ -388,9 +388,9 @@ mod tests {
         let identity = Identity(Ssrc(3), Slot(1));
         let mut datagram = Datagram::new(session).with_opus(identity.slot());
 
-        datagram.send_opus(b"normal", identity).unwrap();
-        datagram.send_opus_keyframe(b"keyframe", identity).unwrap();
-        datagram.send_opus_with_fec(b"with fec", identity).unwrap();
+        datagram.send_opus(b"normal", identity).await.unwrap();
+        datagram.send_opus_keyframe(b"keyframe", identity).await.unwrap();
+        datagram.send_opus_with_fec(b"with fec", identity).await.unwrap();
 
         assert_eq!(
             datagram.stats().packets_sent.load(Ordering::Relaxed),
@@ -415,7 +415,7 @@ mod tests {
         let mut datagram = Datagram::new(session).with_opus(identity.slot());
 
         datagram.set_slot_enabled(identity.slot(), false);
-        let result = datagram.send_opus(b"should fail", identity);
+        let result = datagram.send_opus(b"should fail", identity).await;
 
         assert!(result.is_err(), "Send to disabled slot should fail");
     }
