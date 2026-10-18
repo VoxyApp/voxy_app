@@ -17,3 +17,4 @@ pub type AudioBusHandler = BusHandler<AudioFrame>;
 pub type AudioBusSender = BusSender<AudioFrame>;
 pub type AudioPublisher = PublisherSender<AudioFrame>;
 pub type AudioStream = BusReceiver<AudioFrame>;
+pub type AudioStreamAsync = BusReceiverAsync<AudioFrame>;

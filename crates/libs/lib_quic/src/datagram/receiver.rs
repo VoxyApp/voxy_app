@@ -23,7 +23,7 @@ impl DatagramReceiver {
 
     pub async fn receive(&self) -> Option<ReceivedDatagram> {
         #[cfg(not(target_arch = "wasm32"))]
-        let dtg = self.session.read_datagram().await;
+        let dtg = { self.session.read_datagram().await };
 
         #[cfg(target_arch = "wasm32")]
         let dtg = self.session.recv_datagram().await;

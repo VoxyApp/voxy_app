@@ -1,3 +1,4 @@
+use crate::audio::kind::AudioStreamAsync;
 use crate::audio::{OPUS_MAX_PACKET_SIZE, OPUS_SAMPLE_RATE};
 use crate::runtime::tokio;
 use crate::{
@@ -176,7 +177,7 @@ pub struct NetworkSender {
     one_to_two: ChannelConverter,
     two_to_one: ChannelConverter,
     target_channels: Channels,
-    receiver: AudioStream,
+    receiver: AudioStreamAsync,
 }
 
 impl NetworkSender {
@@ -194,11 +195,10 @@ impl NetworkSender {
             one_to_two: ChannelConverter::new(Channels::Mono, Channels::Stereo),
             two_to_one: ChannelConverter::new(Channels::Stereo, Channels::Mono),
             target_channels,
-            receiver,
+            receiver: receiver.into_async(),
         }
     }
 
-    #[inline(always)]
     async fn encode_send(
         &mut self,
         converted: &[f32],
@@ -215,13 +215,11 @@ impl NetworkSender {
 
     pub fn spawn(mut self) -> NetworkSenderHandle {
         let handle = tokio::spawn(async move {
-            set_thread_priority(Priority::Highest);
-
             let mut output = [0.0f32; 8192];
             let mut opus_buffer = [0u8; OPUS_MAX_PACKET_SIZE];
             let mut frames_sent = 0u64;
 
-            while let Ok(frame) = self.receiver.recv() {
+            while let Ok(frame) = self.receiver.recv().await {
                 if frame.sample_rate != OPUS_SAMPLE_RATE {
                     tracing::warn!("Expected 48_000 sample rate from bus");
                     continue;
