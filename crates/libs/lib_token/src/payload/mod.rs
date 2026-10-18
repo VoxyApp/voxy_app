@@ -2,9 +2,10 @@ use super::Result;
 use crate::{Error, header::PayloadType};
 use bytes::{BufMut, Bytes, BytesMut};
 use lib_protocol::identifiers::{IdUuid, TokenId};
+use lib_utils::time::Timestamp;
+use lib_utils::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fmt::Debug;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod access;
 mod csrf;
@@ -20,10 +21,7 @@ pub use tmp::TmpPayload;
 
 #[inline]
 pub(crate) fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    Timestamp::unix_secs() as i64
 }
 
 // ---------------------------------------------------------------------------

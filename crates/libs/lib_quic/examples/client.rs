@@ -12,7 +12,8 @@ use lib_quic::{
     stream::{ChatReader, ChatWriter, QuicStream},
     tls::TlsLoader,
 };
-use std::{path::Path, time::Duration};
+use lib_utils::time::Duration;
+use std::path::Path;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 

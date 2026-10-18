@@ -1,5 +1,5 @@
 use lib_common::runtime::tokio;
-use std::time::Duration;
+use lib_utils::time::Duration;
 
 async fn client() {
     // get access_token + refresh_token

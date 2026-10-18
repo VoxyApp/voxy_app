@@ -1,7 +1,7 @@
 //! Верхний координатор: роутит Add/Remove/Shutdown и держит паблишеров.
 
+use lib_utils::thread;
 use std::collections::HashMap;
-use std::thread;
 
 use lib_protocol::Identity;
 use lib_protocol::handler::HandlerSync;

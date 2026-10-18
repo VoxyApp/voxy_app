@@ -1,8 +1,8 @@
 //! Микрошина одного паблишера: принимает данные и команды, рассылает
 //! данные всем своим подписчикам.
 
+use lib_utils::thread;
 use std::collections::HashMap;
-use std::thread;
 
 use crossfire::select::{Multiplex, Mux};
 use lib_protocol::Identity;

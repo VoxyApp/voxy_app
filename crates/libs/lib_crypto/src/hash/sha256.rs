@@ -139,11 +139,16 @@ impl Sha256Hash {
         unsafe { &*(self as *const Self as *const Sha256Bytes) }
     }
 
+    /// Считает SHA-256 от произвольных байтов.
+    pub fn from_data(data: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        let hash: [u8; Self::LEN] = Sha256::digest(data).into();
+        Self::from_bytes(&hash)
+    }
+
     /// Создает хэш из секрета (non-const версия)
     pub fn from_secret(secret: &Secret32) -> Self {
-        use sha2::{Digest, Sha256};
-        let hash: [u8; Self::LEN] = Sha256::digest(secret.as_ref()).into();
-        Self::from_bytes(&hash)
+        Self::from_data(secret.as_ref())
     }
 
     /// Проверяет секрет против хэша

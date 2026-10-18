@@ -21,6 +21,7 @@ workspace = true
 
 [dependencies]
 lib_thread = { workspace = true }
+lib_utils = { workspace = true }
 lib_protocol = {
     workspace = true,
     features = ["identifiers", "types", "handler"]}

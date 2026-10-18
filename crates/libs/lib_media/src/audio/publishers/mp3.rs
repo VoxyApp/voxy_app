@@ -7,11 +7,8 @@ use crate::converters::AudioPipeline;
 use crate::ext::BytesMutExt;
 use lib_protocol::Identity;
 use lib_protocol::bytes::BytesMut;
-use std::{
-    fs::File,
-    io::BufReader,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use lib_utils::time::Timestamp;
+use std::{fs::File, io::BufReader};
 use vibraudio::core::Channels;
 use vibraudio::core::Error as CoreError;
 use vibraudio::core::sample::Sample;
@@ -126,10 +123,7 @@ impl AudioComponent for Mp3Publisher {
                                 samples: frame_data,
                                 sample_rate: self.base.sample_rate(),
                                 channels: self.base.channels(),
-                                timestamp: SystemTime::now()
-                                    .duration_since(UNIX_EPOCH)
-                                    .unwrap()
-                                    .as_micros() as u64,
+                                timestamp: Timestamp::unix_micros(),
                                 seq,
                                 typ: AudioFormat::F32,
                                 identity: self.identity,

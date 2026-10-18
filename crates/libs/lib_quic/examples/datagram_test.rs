@@ -15,7 +15,7 @@ use lib_quic::{
     tls::TlsLoader,
 };
 use std::path::Path;
-use std::time::Duration;
+use lib_utils::time::Duration;
 #[cfg(not(all(
     target_family = "wasm",
     target_vendor = "unknown",

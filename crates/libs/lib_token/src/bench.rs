@@ -7,7 +7,7 @@ use lib_protocol::{
     PermMask,
     identifiers::{ClientId, IdUuid, SessionId, TenantId, TokenId, UserId},
 };
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use lib_utils::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 

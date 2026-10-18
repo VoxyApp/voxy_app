@@ -683,7 +683,7 @@ mod tests {
         let handle = StateHandle::new(TestState::new("test"));
         let (_, reader) = handle.split();
 
-        let start = std::time::Instant::now();
+        let start = lib_utils::time::Instant::now();
         for _ in 0..100_000 {
             let _ = black_box(reader.get());
         }
@@ -702,7 +702,7 @@ mod tests {
         let handle = StateHandle::new(TestState::new("test"));
         let (_, reader) = handle.split();
 
-        let start = std::time::Instant::now();
+        let start = lib_utils::time::Instant::now();
         for _ in 0..100_000 {
             let _ = black_box(reader.get_arc());
         }
@@ -721,7 +721,7 @@ mod tests {
         let handle = StateHandle::new(TestState::new("test"));
         let (mut writer, _reader) = handle.split();
 
-        let start = std::time::Instant::now();
+        let start = lib_utils::time::Instant::now();
         for i in 0..10_000 {
             writer
                 .modify(|state| {

@@ -24,9 +24,7 @@ workspace = true
 # -- My libs
 lib_protocol = { workspace = true, features = ["types", "envelope", "codec", "commands", "handler"] }
 lib_crypto = { workspace = true, features = [] }
-
-# -- QUIC + crypt
-webtrans = { workspace = true }
+lib_utils = { workspace = true }
 
 # -- TLS
 rustls-pemfile = { workspace = true }
@@ -57,8 +55,10 @@ rcgen = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["sync"] }
+webtrans = { workspace = true, features = ["quinn"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+webtrans = { workspace = true }
 tokio_with_wasm = { workspace = true, features = ["sync"] }
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
 getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }

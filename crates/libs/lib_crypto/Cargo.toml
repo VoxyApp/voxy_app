@@ -14,8 +14,10 @@ workspace = true
 [dependencies]
 # -- Serialization
 grapple_utils = { workspace = true, features = ["b64"] }
+lib_utils = { workspace = true }
 serde = { workspace = true }
 rmp-serde = { workspace = true }
+
 
 # -- Symmetric crypto
 aes-gcm = "0.10"

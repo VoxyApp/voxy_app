@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn test_envelope_roundtrip_performance() {
-        use std::time::Instant;
+        use lib_utils::time::Instant;
 
         let channel_id = ChannelId::new_v4();
 

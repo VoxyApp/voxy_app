@@ -601,7 +601,7 @@ mod tests {
         events::chat::ChatTarget,
         identifiers::{ChannelId, IdUuid},
     };
-    use std::time::Instant;
+    use lib_utils::time::Instant;
 
     use super::*;
 

@@ -1,8 +1,8 @@
 use super::Result;
 use crate::tls::TlsLoader;
+use lib_utils::time::Duration;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::time::Duration;
 use tokio::task;
 use tracing::{debug, error, info};
 use webtrans::quinn::quinn::{TransportConfig, VarInt};

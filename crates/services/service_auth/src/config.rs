@@ -12,7 +12,7 @@
 use grapple_utils::envs::{Result, get, get_parse};
 use lib_protocol::uuid::Uuid;
 use std::sync::OnceLock;
-use std::time::Duration;
+use lib_utils::time::Duration;
 
 /// Returns the global, immutable `ServiceConfig`.
 ///

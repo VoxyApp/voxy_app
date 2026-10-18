@@ -20,7 +20,8 @@ use crossfire::{Rx, Tx};
 use lib_protocol::{Identity, bytes::BytesMut};
 use lib_quic::datagram::ReceivedDatagram;
 use lib_quic::datagram::{Datagram, DatagramType};
-use std::{collections::HashMap, thread};
+use lib_utils::thread;
+use std::collections::HashMap;
 use tracing::warn;
 use vibraudio::{
     core::Channels,

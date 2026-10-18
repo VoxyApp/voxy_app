@@ -1,6 +1,6 @@
 //! Cookie helpers for access/refresh tokens and the OAuth2 CSRF secret.
 
-use std::time::Duration as StdDuration;
+use lib_utils::time::Duration as StdDuration;
 
 use crate::consts::oauth2;
 use crate::oauth2::StateSecret;

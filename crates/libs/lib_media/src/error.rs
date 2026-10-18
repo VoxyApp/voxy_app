@@ -17,3 +17,5 @@ pub enum Error {
     #[error("Mp3 error: {0}")]
     Mp3(String),
 }
+
+unsafe impl Send for Error {}

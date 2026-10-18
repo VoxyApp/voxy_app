@@ -25,6 +25,7 @@ derive_more = { workspace = true }
 rand = { workspace = true }
 indexmap = { workspace = true }
 bytes = { workspace = true }
+futures-util = "0.3.34"
 
 #-- Async
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -32,6 +33,8 @@ tokio = { workspace = true, optional = true, features = ["sync"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tokio_with_wasm = { workspace = true, optional = true, features = ["sync"] }
+web-time = "1"
+wasm_thread = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }

@@ -45,6 +45,11 @@ rand = { workspace = true }
 bytes = { workspace = true }
 thiserror = { workspace = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
+
 [dev-dependencies]
 rand = { workspace = true }
 criterion = { workspace = true }

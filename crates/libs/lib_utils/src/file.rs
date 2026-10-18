@@ -363,7 +363,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_read_bytes_benchmark_small() {
-        use std::time::Instant;
+        use lib_utils::time::Instant;
 
         let data = vec![0x42; 1024]; // 1KB
         let temp_file = create_temp_file(&data).await;

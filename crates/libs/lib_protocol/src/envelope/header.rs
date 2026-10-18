@@ -513,7 +513,7 @@ mod tests {
         // Полный парсинг
         const ITERATIONS: u32 = 100_000;
 
-        let start = std::time::Instant::now();
+        let start = lib_utils::time::Instant::now();
         for _ in 0..ITERATIONS {
             let msg = crate::decode::<Envelope<ChatCommand>>(&bytes).unwrap();
             assert_eq!(msg.payload.channel_id(), Some(channel_id));
@@ -528,7 +528,7 @@ mod tests {
         );
 
         // Только заголовок
-        let start = std::time::Instant::now();
+        let start = lib_utils::time::Instant::now();
         for _ in 0..ITERATIONS {
             let (header, _header_offset) = EnvelopeHeader::from_bytes(&bytes).unwrap();
             assert_eq!(header.request_id, envelope.request_id);

@@ -4,7 +4,7 @@
 
 #![allow(dead_code)]
 
-use std::time::Duration;
+use lib_utils::time::Duration;
 
 use lib_bus::prelude::*;
 use lib_protocol::bytes::Bytes;

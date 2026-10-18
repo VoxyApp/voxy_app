@@ -14,7 +14,7 @@ use lib_token::{
 };
 use rand::Rng;
 use std::hint::black_box;
-use std::time::Duration;
+use lib_utils::time::Duration;
 
 // =============================================================================
 // SETUP
@@ -46,8 +46,8 @@ fn setup() -> BenchContext {
     };
 
     // Создаём payload
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let now = lib_utils::time::SystemTime::now()
+        .duration_since(lib_utils::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
 

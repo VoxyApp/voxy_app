@@ -1,7 +1,7 @@
 use super::Result;
 use lib_protocol::{Identity, Slot, Ssrc};
 use std::sync::Arc;
-use std::time::Duration;
+use lib_utils::time::Duration;
 use webtrans::Session;
 
 pub mod fragmentation;
@@ -177,7 +177,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Once;
     use std::sync::atomic::Ordering;
-    use std::time::Duration;
+    use lib_utils::time::Duration;
 
     use tokio::time;
     use tracing::info;

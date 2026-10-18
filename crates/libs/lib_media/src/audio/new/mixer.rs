@@ -1,6 +1,7 @@
 use crate::audio::{codec::OPUS_FRAME_SIZE, kind::AudioStream};
 use lib_protocol::Identity;
-use std::{collections::HashMap, thread};
+use lib_utils::thread;
+use std::collections::HashMap;
 use vibraudio::ringbuffer::{BufferReader, BufferWriter};
 
 pub const TRACK_BUFFER_SIZE: usize = OPUS_FRAME_SIZE * 4;

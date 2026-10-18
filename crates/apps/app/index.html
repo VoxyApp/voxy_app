@@ -4,11 +4,31 @@
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Voxy Dock Demo (Web)</title>
-        <!-- Указываем Trunk собрать наш Rust-код -->
-        <link data-trunk rel="rust" />
+        <style>
+            /* Убираем отступы и растягиваем canvas на весь экран */
+            html,
+            body {
+                margin: 0;
+                padding: 0;
+                width: 100%;
+                height: 100%;
+                overflow: hidden; /* убираем полосы прокрутки */
+            }
+            canvas {
+                width: 100%;
+                height: 100%;
+                display: block; /* убирает лишние отступы вокруг canvas */
+            }
+        </style>
+
+        <link data-trunk rel="copy-file" href="worklet.js" />
+        <link
+            data-trunk
+            rel="rust"
+            data-wasm-opt-params="--enable-threads --enable-bulk-memory"
+        />
     </head>
     <body>
-        <!-- ID должен совпадать с тем, что в main.rs -->
         <canvas id="the_canvas_id"></canvas>
     </body>
 </html>

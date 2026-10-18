@@ -14,3 +14,11 @@ pub mod audio;
 pub mod bus {
     pub use lib_bus::*;
 }
+
+pub mod vibraudio {
+    pub use vibraudio::*;
+}
+
+pub mod thread {
+    pub use lib_thread::*;
+}

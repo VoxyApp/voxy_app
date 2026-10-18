@@ -1,6 +1,7 @@
 //! Main Crate Error
 
 use derive_more::derive::From;
+use lib_media::vibraudio;
 
 pub type Result<T> = core::result::Result<T, Error>;
 
@@ -10,8 +11,18 @@ pub enum Error {
     #[from]
     Quic(lib_quic::Error),
 
-    // #[from]
-    // Scylla(grapple_db::scylla::Error),
+    #[from]
+    Bus(lib_media::bus::Error),
+
+    #[from]
+    Vibraudio(vibraudio::core::Error),
+
+    #[from]
+    Media(lib_media::Error),
+
+    #[from]
+    Eframe(eframe::Error),
+
     #[from]
     Token(lib_token::Error),
 

@@ -1,10 +1,8 @@
 use crate::bus::{AudioComponent, Error, Result, kind::AudioStream};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+use lib_utils::time::{Duration, Instant};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use tracing::info;
 

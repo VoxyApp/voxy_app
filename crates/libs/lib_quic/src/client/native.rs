@@ -1,5 +1,6 @@
 use crate::{Error, Result, tls::TlsLoader};
-use std::{path::Path, time::Duration};
+use lib_utils::time::Duration;
+use std::path::Path;
 use tracing::info;
 use url::Url;
 use webtrans::{Client, ClientBuilder, CongestionControl, Session, quinn::quinn::TransportConfig};

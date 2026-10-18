@@ -21,6 +21,7 @@ tracing = { workspace = true }
 # -- NATS
 async-nats = { workspace = true }
 futures = { workspace = true }
+lib_utils = { workspace = true }
 
 # -- Serialization
 serde = { workspace = true }

@@ -1,0 +1,124 @@
+use egui::{Color32, RichText, Ui};
+
+#[derive(Clone, Debug)]
+pub struct VoiceParticipant {
+    pub name: String,
+    pub volume: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VoiceStatus {
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+pub struct VoiceUiState {
+    pub status: VoiceStatus,
+    pub selected_channel: String,
+    pub channels: Vec<String>,
+    pub participants: Vec<VoiceParticipant>,
+}
+
+impl Default for VoiceUiState {
+    fn default() -> Self {
+        Self {
+            status: VoiceStatus::Disconnected,
+            selected_channel: "General".into(),
+            channels: vec!["General".into(), "Gaming".into(), "Music".into()],
+            participants: vec![
+                VoiceParticipant {
+                    name: "Alice".into(),
+                    volume: 0.8,
+                },
+                VoiceParticipant {
+                    name: "Bob".into(),
+                    volume: 1.0,
+                },
+                VoiceParticipant {
+                    name: "Carol".into(),
+                    volume: 0.6,
+                },
+            ],
+        }
+    }
+}
+
+impl VoiceUiState {
+    pub fn ui(&mut self, ui: &mut Ui) {
+        ui.heading("🎙 Голосовой канал");
+        ui.separator();
+
+        // --- Канал ---
+        ui.horizontal(|ui| {
+            ui.label("Канал:");
+            egui::ComboBox::from_id_salt("voice_channel")
+                .selected_text(&self.selected_channel)
+                .show_ui(ui, |ui| {
+                    for ch in &self.channels {
+                        ui.selectable_value(&mut self.selected_channel, ch.clone(), ch);
+                    }
+                });
+        });
+
+        ui.add_space(6.0);
+
+        // --- Статус + кнопка ---
+        ui.horizontal(|ui| {
+            let (dot, text, color) = match self.status {
+                VoiceStatus::Disconnected => ("⚪", "Не подключено", Color32::GRAY),
+                VoiceStatus::Connecting => ("🟡", "Подключение…", Color32::YELLOW),
+                VoiceStatus::Connected => ("🟢", "Подключено", Color32::GREEN),
+            };
+            ui.label(RichText::new(dot).color(color));
+            ui.label(RichText::new(text).color(color));
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = match self.status {
+                    VoiceStatus::Disconnected => "🔌 Подключиться",
+                    VoiceStatus::Connecting => "⏳ Подключение…",
+                    VoiceStatus::Connected => "🔌 Отключиться",
+                };
+                let enabled = self.status != VoiceStatus::Connecting;
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    self.status = match self.status {
+                        VoiceStatus::Disconnected => VoiceStatus::Connecting,
+                        VoiceStatus::Connected => VoiceStatus::Disconnected,
+                        VoiceStatus::Connecting => VoiceStatus::Connecting,
+                    };
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // --- Участники ---
+        ui.label(RichText::new("В комнате").strong());
+        ui.separator();
+
+        if self.participants.is_empty() {
+            ui.weak("(никого нет)");
+        } else {
+            for p in &mut self.participants {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&p.name).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut p.volume, 0.0..=1.0)
+                                .show_value(false)
+                                .clamping(egui::SliderClamping::Always),
+                        );
+                        ui.label("🔊");
+                    });
+                });
+            }
+        }
+
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("💡 Это макет UI. Реальный звук не подключён.")
+                .small()
+                .weak(),
+        );
+    }
+}

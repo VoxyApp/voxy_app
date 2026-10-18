@@ -5,8 +5,8 @@ use lib_nats::{Error, NatsClient, Result};
 use lib_protocol::envelope::EnvelopeKind;
 use lib_protocol::identifiers::{ChannelId, IdUuid, UserId};
 use lib_protocol::{CommandType, Envelope, EventType, ServiceType, encode};
+use lib_utils::time::Duration;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 use tokio::task;
 use tracing::{error, info};
 

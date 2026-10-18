@@ -15,7 +15,7 @@ const SSRC_SERVER: Ssrc = Ssrc(2001);
 async fn main() -> Result<()> {
     let address = env::var("ADDRESS").unwrap_or("127.0.0.1:54321".to_string());
 
-    tracing_subscriber::fmt().with_env_filter("debug").init();
+    tracing_subscriber::fmt().with_env_filter("info").init();
 
     TlsLoader::init_provider();
 

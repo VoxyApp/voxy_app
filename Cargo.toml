@@ -75,7 +75,8 @@ lib_common   = { path = "crates/libs/lib_common",   default-features = false }
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)
 # ─────────────────────────────────────────────────────────────
-vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", features = [], branch = "dev" }
+# vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", features = [], branch = "dev" }
+vibraudio = { path = "crates/libs/vibraudio/crates/libs/vibraudio", features = [] }
 
 # ─── "My" external crates (crates.io) ───
 grapple_utils = { version = "0.2", features = ["b64", "b58", "cuuid"] }
@@ -138,10 +139,9 @@ reqwest = { version = "0.13", features = ["json", "form"] }
 form_urlencoded = "1"
 url = "2"
 regex = "1"
-lazy_static = "1"
 
 # ─── QUIC / TLS ───
-webtrans = { version = "0.6", features = ["quinn"]}
+webtrans = { version = "0.6"}
 rcgen = "0.14"
 rustls-pemfile = "2"
 
@@ -162,21 +162,17 @@ paste = "1"
 async-trait = "0.1"
 indexmap = "2"
 dashmap = "6.2"
-bincode = "2"
 enum_dispatch = "0.3"
-moka = { version = "0.12", features = ["future"] }
 strum_macros = "0.27"
 uuid = { version = "1", features = ["v4", "v7", "fast-rng", "serde", "js"] }
 chrono = { version = "0.4", features = ["serde"] }
 crossfire = "3.1.19"
+wasm_thread = "0.3"
 
 # ─── Windows / platform ───
-windows = { version = "0.52", features = ["Win32_System_Com"] }
 winapi = { version = "0.3", features = ["winbase", "processthreadsapi", "avrt"] }
 
 # ─── Dev ───
 anyhow = "1"
-httpc-test = "0.1"
-serial_test = "2"
-criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
+criterion = { version = "0.8", default-features = false, features = ["html_reports", "async_tokio"] }
 tempfile = "3"

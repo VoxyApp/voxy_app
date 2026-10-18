@@ -18,7 +18,9 @@ use crate::{
 use lib_bus::Bus;
 use lib_protocol::{Identity, Slot, Ssrc, bytes::BytesMut};
 use lib_quic::{client::QuicClient, datagram::Datagram, tls::TlsLoader};
-use std::{env, fs::File, io::BufReader, path::Path, thread, time::Duration};
+use lib_utils::thread;
+use lib_utils::time::Duration;
+use std::{env, fs::File, io::BufReader, path::Path};
 use tracing::info;
 use vibraudio::{
     core::{AudioConfig, Channels},

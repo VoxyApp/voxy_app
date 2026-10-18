@@ -4,9 +4,9 @@ use super::{
     stats::DatagramStats,
 };
 use crate::runtime::*;
+use lib_utils::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 use tracing::{debug, warn};
 use webtrans::Session;
 

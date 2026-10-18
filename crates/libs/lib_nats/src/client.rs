@@ -3,7 +3,7 @@ use async_nats::{
     jetstream::{self},
 };
 use futures::StreamExt;
-use std::time::Duration;
+use lib_utils::time::Duration;
 use tracing::{debug, error};
 
 use lib_protocol::{Encoder, ServiceType};

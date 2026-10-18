@@ -1,8 +1,6 @@
 use crate::audio::AudioFrame;
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+use lib_utils::time::{Duration, Instant};
+use std::collections::VecDeque;
 
 // ============================================================
 // Адаптивный джиттер-буфер без лишних аллокаций

@@ -195,7 +195,7 @@ mod tests {
         let payload = make(3600);
         let exp_time = payload
             .exp_time()
-            .duration_since(std::time::UNIX_EPOCH)
+            .duration_since(lib_utils::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
 
@@ -208,7 +208,7 @@ mod tests {
         let iat_time = payload
             .iat_time()
             .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
+            .duration_since(lib_utils::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
 

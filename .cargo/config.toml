@@ -2,17 +2,29 @@
 # See: https://doc.rust-lang.org/cargo/reference/config.html
 
 [build]
-# target = "wasm32-unknown-unknown"
+target = "wasm32-unknown-unknown"
 
 [alias]
 win = "check --target x86_64-pc-windows-msvc"
 wasm = "check --target wasm32-unknown-unknown"
 
 
+[unstable]
+build-std = ["std", "panic_abort"]
+
 [target.wasm32-unknown-unknown]
 rustflags = [
-    '--cfg', 'getrandom_backend="wasm_js"',
-    '--cfg', 'web_sys_unstable_apis',
+    "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals",
+    "-C", "link-arg=--shared-memory",
+    "-C", "link-arg=--import-memory",
+    "-C", "link-arg=--max-memory=1073741824",
+    "-C", "link-arg=--export=__heap_base",
+    "-C", "link-arg=--export=__wasm_init_tls",
+    "-C", "link-arg=--export=__tls_size",
+    "-C", "link-arg=--export=__tls_align",
+    "-C", "link-arg=--export=__tls_base",
+    "--cfg", 'getrandom_backend="wasm_js"',
+    "--cfg", "web_sys_unstable_apis",
 ]
 
 [env]

@@ -8,10 +8,9 @@ use lib_token::{
     keystore::{KeyFile, KeyStore, KeyStoreConfig},
     payload::{AccessPayload, PayloadTrait},
 };
-use std::{
-    path::PathBuf,
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
+use std::path::PathBuf;
+
+use lib_utils::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(all(
     target_family = "wasm",

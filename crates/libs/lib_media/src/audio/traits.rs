@@ -1,4 +1,4 @@
-use std::thread;
+use lib_utils::thread;
 use tracing::{error, info};
 use vibraudio::core::Channels;
 use vibraudio::thread::Priority;
@@ -11,7 +11,7 @@ use vibraudio::thread::MmcssValue;
 // ============================================================
 
 pub trait AudioComponent: Sized + Send + 'static {
-    type Error: std::error::Error + Send + Sync;
+    type Error: std::error::Error + Send;
 
     /// Синхронный запуск (блокирует поток)
     fn run(&mut self) -> std::result::Result<(), Self::Error>;

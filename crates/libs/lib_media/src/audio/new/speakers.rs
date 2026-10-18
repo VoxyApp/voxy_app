@@ -5,7 +5,7 @@ use crate::{
     },
     clock::ClockWaiter,
 };
-use std::thread;
+use lib_utils::thread;
 use vibraudio::ringbuffer::BufferWriter;
 
 pub struct SpeakersSinkHandle {

@@ -6,7 +6,7 @@ use service_auth::service_config;
 use service_auth::state::AppState;
 use service_auth::{Result, db, web};
 use std::sync::Arc;
-use std::time::Duration;
+use lib_utils::time::Duration;
 use tokio::net::TcpListener;
 use tokio::signal;
 

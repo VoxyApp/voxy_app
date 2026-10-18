@@ -19,6 +19,7 @@ grapple_utils = { workspace = true }
 lib_protocol = {
     workspace = true,
     features = ["envelope", "commands", "state", "handler"]}
+lib_media = { workspace = true }
 lib_quic = { workspace = true }
 lib_crypto = { workspace = true }
 lib_common = { workspace = true }
@@ -43,7 +44,7 @@ egui = { version = "0.36.2", features = ["color-hex"] }
 eframe = { version = "0.36.2", features = ["glow"] }
 egui_extras = "0.36.2"
 egui_virtual_list = "0.12.0"
-egui_infinite_scroll = "0.12.0"
+# egui_infinite_scroll = "0.12.0"
 egui_commonmark = "0.25.0"
 hello_egui = "0.13.0"
 
@@ -56,13 +57,15 @@ serde_bytes = { workspace = true }
 crossfire = { workspace = true }
 egui_dock = "0.21.1"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["sync"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio_with_wasm = { workspace = true, features = ["sync"] }
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
 console_error_panic_hook = "0.1"
-
-# getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
-# getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+tracing-wasm = "0.2"
 
 [dev-dependencies]
 anyhow = { workspace = true }

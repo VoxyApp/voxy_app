@@ -1,11 +1,9 @@
 use lib_thread::{Priority, set_thread_priority};
-use std::{
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
+use lib_utils::thread;
+use lib_utils::time::{Duration, Instant};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 
 pub struct MediaClock {

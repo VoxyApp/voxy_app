@@ -1,272 +1,28 @@
+use lib_utils::time::Duration;
+
+use app::docked::VoxyApp;
+use app::{Error, Result};
 use eframe::{SurfaceConfig, egui};
-use egui_dock::{DockArea, DockState, Style, TabViewer};
-
-#[derive(Clone, PartialEq, Eq, Debug, Hash)]
-enum Tab {
-    Explorer,
-    Editor(String),
-    Inspector,
-}
-
-#[derive(Clone, Debug)]
-struct Card {
-    id: u64,
-    title: String,
-    body: String,
-    owner: Tab,
-}
-
-struct AppState {
-    cards: Vec<Card>,
-    next_id: u64,
-    dragging: Option<u64>,
-    show_floating_window: bool,
-    editor_counter: usize,
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        let mut state = Self {
-            cards: Vec::new(),
-            next_id: 1,
-            dragging: None,
-            show_floating_window: true,
-            editor_counter: 0,
-        };
-        for i in 0..5 {
-            state.spawn_card(Tab::Explorer, format!("Item #{i}"));
-        }
-        state
-    }
-}
-
-impl AppState {
-    fn spawn_card(&mut self, owner: Tab, title: String) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.cards.push(Card {
-            id,
-            title,
-            body: format!("Содержимое карточки #{id}."),
-            owner,
-        });
-        id
-    }
-
-    fn cards_of(&self, tab: &Tab) -> Vec<Card> {
-        self.cards
-            .iter()
-            .filter(|c| &c.owner == tab)
-            .cloned()
-            .collect()
-    }
-
-    fn move_card(&mut self, card_id: u64, target: Tab) {
-        if let Some(card) = self.cards.iter_mut().find(|c| c.id == card_id) {
-            card.owner = target;
-        }
-    }
-}
-
-struct VoxyTabViewer<'a> {
-    state: &'a mut AppState,
-}
-
-impl<'a> TabViewer for VoxyTabViewer<'a> {
-    type Tab = Tab;
-
-    fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
-        egui::Id::new(tab)
-    }
-
-    fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
-        match tab {
-            Tab::Explorer => "📁 Explorer".into(),
-            Tab::Editor(name) => format!("📝 {name}").into(),
-            Tab::Inspector => "🔍 Inspector".into(),
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
-        match tab.clone() {
-            Tab::Explorer => self.ui_explorer(ui),
-            Tab::Editor(name) => self.ui_editor(ui, &name),
-            Tab::Inspector => self.ui_inspector(ui),
-        }
-    }
-
-    fn is_closeable(&self, tab: &Self::Tab) -> bool {
-        matches!(tab, Tab::Editor(_))
-    }
-}
-
-impl<'a> VoxyTabViewer<'a> {
-    fn ui_explorer(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Файлы / элементы");
-        ui.separator();
-
-        if ui.button("➕ Добавить элемент").clicked() {
-            let n = self.state.cards.len();
-            self.state.spawn_card(Tab::Explorer, format!("Item #{n}"));
-        }
-        ui.add_space(6.0);
-
-        let cards = self.state.cards_of(&Tab::Explorer);
-        for card in cards {
-            draw_draggable_card(ui, self.state, &card, Tab::Explorer);
-        }
-    }
-
-    fn ui_editor(&mut self, ui: &mut egui::Ui, name: &str) {
-        ui.heading(format!("Редактор: {name}"));
-        ui.separator();
-        ui.label("Перетащи сюда карточку:");
-
-        let tab = Tab::Editor(name.to_string());
-        let cards = self.state.cards_of(&tab);
-        if cards.is_empty() {
-            ui.weak("(пусто)");
-        }
-        for card in cards {
-            draw_draggable_card(ui, self.state, &card, tab.clone());
-        }
-    }
-
-    fn ui_inspector(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Инспектор");
-        ui.separator();
-
-        let cards = self.state.cards_of(&Tab::Inspector);
-        ui.label(format!("Всего карточек: {}", self.state.cards.len()));
-        ui.label(format!("В инспекторе: {}", cards.len()));
-        ui.add_space(6.0);
-        for card in cards {
-            draw_draggable_card(ui, self.state, &card, Tab::Inspector);
-        }
-    }
-}
-
-fn draw_draggable_card(ui: &mut egui::Ui, state: &mut AppState, card: &Card, owner: Tab) {
-    let frame = egui::Frame::group(ui.style())
-        .fill(ui.visuals().extreme_bg_color)
-        .inner_margin(egui::Margin::same(8));
-
-    frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let handle = ui.label(egui::RichText::new("⠿").size(16.0).weak());
-            if handle.drag_started() {
-                state.dragging = Some(card.id);
-            }
-            ui.label(egui::RichText::new(&card.title).strong());
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("✖").clicked() {
-                    state.cards.retain(|c| c.id != card.id);
-                }
-            });
-        });
-        ui.label(egui::RichText::new(&card.body).small().weak());
-    });
-
-    if let Some(dragged_id) = state.dragging {
-        if dragged_id != card.id {
-            let rect = ui.allocate_space(egui::vec2(ui.available_width(), 4.0)).1;
-            if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_released()) {
-                state.move_card(dragged_id, owner.clone());
-                state.dragging = None;
-            }
-        }
-    }
-}
-
-struct VoxyApp {
-    state: AppState,
-    dock: DockState<Tab>,
-}
-
-impl Default for VoxyApp {
-    fn default() -> Self {
-        let mut dock = DockState::new(vec![Tab::Explorer]);
-        let surface = dock.main_surface_mut();
-
-        let [_explorer, right] = surface.split_right(
-            egui_dock::NodeIndex::root(),
-            0.25,
-            vec![Tab::Editor("main.rs".into())],
-        );
-        let [_editor, _inspector] = surface.split_right(right, 0.65, vec![Tab::Inspector]);
-
-        Self {
-            state: AppState::default(),
-            dock,
-        }
-    }
-}
-
-impl eframe::App for VoxyApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if ctx.input(|i| i.pointer.any_released()) {
-            if let Some(card_id) = self.state.dragging.take() {
-                if let Some((_rect, tab)) = self.dock.find_active_focused() {
-                    let target = tab.clone();
-                    self.state.move_card(card_id, target);
-                }
-            }
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("top_menu").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("Файл", |ui| {
-                    if ui.button("Новый редактор").clicked() {
-                        let name = format!("file_{}.rs", self.state.editor_counter);
-                        self.state.editor_counter += 1;
-                        let surface = self.dock.main_surface_mut();
-                        surface.push_to_focused_leaf(Tab::Editor(name));
-                    }
-                    if ui.button("Выход").clicked() {
-                        ui.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-
-                ui.separator();
-                ui.label(format!("Карточек: {}", self.state.cards.len()));
-                ui.checkbox(&mut self.state.show_floating_window, "Плавающее окно");
-            });
-        });
-
-        egui::Panel::bottom("hint").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("💡 Тащи карточку за ⠿ в другой таб или в Inspector.");
-            });
-        });
-
-        if self.state.show_floating_window {
-            let mut open = self.state.show_floating_window;
-            egui::Window::new("Плавающее окно")
-                .open(&mut open)
-                .resizable(true)
-                .show(ui, |ui| {
-                    ui.label("Отдельное окно.");
-                });
-            self.state.show_floating_window = open;
-        }
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            let mut viewer = VoxyTabViewer {
-                state: &mut self.state,
-            };
-            DockArea::new(&mut self.dock)
-                .style(Style::from_egui(ui.style()))
-                .show_inside(ui, &mut viewer);
-        });
-    }
-}
+use lib_media::audio::OPUS_SAMPLE_RATE;
+use lib_media::audio::encoder::opus::OpusEncoder;
+use lib_media::audio::new::mic::MicSource;
+use lib_media::audio::new::mixer::{MixerReceiver, SubMixerTrack, TRACK_BUFFER_SIZE};
+use lib_media::audio::new::net::{NetReceiver, NetSource, NetworkSender};
+use lib_media::audio::new::speakers::SpeakersSink;
+use lib_media::clock::MediaClock;
+use lib_media::vibraudio::core::{AudioConfig, Channels};
+use lib_media::vibraudio::devices::{Mic, Speakers};
+use lib_media::vibraudio::ringbuffer;
+use lib_media::vibraudio::thread::Priority;
+use lib_media::{bus::Bus, runtime::*};
+use lib_media::{runtime::*, vibraudio};
+use lib_protocol::{Identity, Slot, Ssrc};
+use lib_quic::client::QuicClient;
+use lib_quic::datagram::Datagram;
+use tracing::{error, info};
 
 #[cfg(not(target_arch = "wasm32"))]
-fn main() -> eframe::Result<()> {
+fn run_native() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -289,7 +45,7 @@ fn main() -> eframe::Result<()> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn main() -> eframe::Result<()> {
+fn run_wasm() -> eframe::Result<()> {
     use eframe::wasm_bindgen::JsCast;
 
     // Перенаправляем паники в консоль браузера
@@ -313,6 +69,149 @@ fn main() -> eframe::Result<()> {
             .await
             .expect("failed to start eframe");
     });
+
+    Ok(())
+}
+
+fn run_app() -> eframe::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return run_wasm();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        return run_native();
+    }
+
+    unreachable!("should be one of the targets above")
+}
+
+async fn run_audio() -> Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    let client = {
+        const CERT_DER: &[u8] = include_bytes!("./../.certs/cert.der");
+
+        QuicClient::with_cert_der(CERT_DER)?
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let client = QuicClient::new(std::path::Path::new(".certs/cert.pem")).unwrap();
+
+    let session = client
+        .connect("https://127.0.0.1:54321".parse().unwrap())
+        .await
+        .unwrap();
+
+    info!("✅ Client connected");
+
+    let timer = MediaClock::new(
+        Duration::from_millis(20),
+        lib_media::thread::Priority::Critical,
+    );
+
+    // 2. Аудио устройства
+    let (mic_writer, mic_reader) = ringbuffer::create_pair::<4096, f32>();
+    let (speakers_writer, speakers_reader) = ringbuffer::create_pair::<4096, f32>();
+
+    let mic_config = AudioConfig::new(OPUS_SAMPLE_RATE as u32, Channels::Stereo, 10_000);
+    let mut mic = Mic::new(mic_config)?;
+    mic.run(
+        mic_writer,
+        Priority::Critical,
+        #[cfg(target_os = "windows")]
+        vibraudio::thread::MmcssValue::Audio,
+    )?;
+
+    let speakers_config = AudioConfig::new(OPUS_SAMPLE_RATE as u32, Channels::Stereo, 10_000);
+    let mut speakers = Speakers::new(speakers_config)?;
+    speakers.run(
+        speakers_reader,
+        Priority::Critical,
+        #[cfg(target_os = "windows")]
+        vibraudio::thread::MmcssValue::Audio,
+    )?;
+
+    // Bus
+    let bus = Bus::spawn();
+
+    // Mic source
+    let mic_identity = Identity(Ssrc(1001), Slot(0));
+    let _mic_source_handle = MicSource::new(
+        mic_identity,
+        timer.create_waiter(),
+        mic_reader,
+        bus.add_publisher(mic_identity)?,
+    )
+    .spawn();
+
+    // -- NETWORK OUTPUT (one per every streaming slot)
+    let net_out_identity0 = Identity(Ssrc(4001), Slot(0));
+    let _net_sender_handle = NetworkSender::new(
+        net_out_identity0,
+        Datagram::new(session.clone()).with_opus(net_out_identity0.slot()),
+        OpusEncoder::music_optimized()?,
+        bus.add_subscriber(mic_identity, net_out_identity0)?,
+        Channels::Stereo,
+    )
+    .spawn();
+
+    // -- NETWORK INPUT (one per every streaming slot)
+    // регистрируем NetReceivers
+    let net_identity0 = Identity(Ssrc(2001), Slot(0));
+    let net_receiver0 =
+        NetReceiver::<1920>::spawn(net_identity0, bus.add_publisher(net_identity0)?);
+
+    // Запускаем прослушивание сетевых пакетов
+    let _net_source_handle = NetSource::new(Datagram::new(session.clone()))
+        .with_receiver(net_identity0, net_receiver0)
+        .spawn();
+
+    // -- MIXER AND SPEAKERS
+    let mixer_identity = Identity(Ssrc(3001), Slot(0));
+
+    let mixer_identity0 = mixer_identity.with_slot(Slot(0));
+    let (mixer0_writer, mixer0_reader) = ringbuffer::create_pair::<TRACK_BUFFER_SIZE, f32>();
+    let _mixer0_handle = MixerReceiver::new(
+        mixer_identity0,
+        mixer0_writer,
+        bus.add_subscriber(net_identity0, mixer_identity0)?,
+    )
+    .spawn();
+
+    let _speakers_handle = SpeakersSink::new(timer.create_waiter(), speakers_writer)
+        .with_mic(SubMixerTrack {
+            identity: mixer_identity0,
+            reader: mixer0_reader,
+            volume: 1.0,
+        })
+        .spawn();
+
+    session.closed().await;
+
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    tracing_subscriber::fmt()
+        .with_env_filter("debug")
+        .without_time()
+        .init();
+
+    #[cfg(target_arch = "wasm32")]
+    tracing_wasm::set_as_global_default();
+
+    let audio_handle = tokio::spawn(async move {
+        if let Err(e) = run_audio().await {
+            error!("audio error: {e}");
+        }
+    });
+
+    run_app()?;
+
+    audio_handle.await.unwrap();
 
     Ok(())
 }

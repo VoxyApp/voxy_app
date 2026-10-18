@@ -6,10 +6,8 @@ use crate::{
     ext::bytes::BytesMutExt,
 };
 use lib_protocol::{Identity, bytes::BytesMut};
-use std::{
-    thread,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use lib_utils::thread;
+use lib_utils::time::Timestamp;
 use vibraudio::{core::Channels, ringbuffer::BufferReader};
 
 pub struct MicSourceHandle {
@@ -84,10 +82,7 @@ impl<const SIZE: usize> MicSource<SIZE> {
                     samples: bytes.split().freeze(),
                     sample_rate: OPUS_SAMPLE_RATE,
                     channels: Channels::Stereo,
-                    timestamp: SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap()
-                        .as_micros() as u64,
+                    timestamp: Timestamp::unix_micros(),
                     seq,
                     typ: AudioFormat::F32,
                     identity: self.identity,

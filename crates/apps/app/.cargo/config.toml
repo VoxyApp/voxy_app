@@ -1,0 +1,8 @@
+# Cargo config file.
+# See: https://doc.rust-lang.org/cargo/reference/config.html
+
+[build]
+target = "wasm32-unknown-unknown"
+
+[env]
+RUST_LOG = "debug"

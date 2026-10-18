@@ -41,7 +41,12 @@ pub async fn main() -> Result<()> {
 
     let bus = Bus::spawn();
 
-    let client = QuicClient::new(Path::new(".certs/cert.pem")).unwrap();
+    #[cfg(target_arch = "wasm32")]
+    let client = QuicClient::new().unwrap();
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let client = QuicClient::new(std::path::Path::new(".certs/cert.pem")).unwrap();
+
     let connection = client
         .connect(address.as_str().parse().unwrap())
         .await
