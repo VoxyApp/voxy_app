@@ -114,4 +114,14 @@ impl ClockWaiter {
 
         self.inner.running.load(Ordering::Relaxed)
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub async fn wait_for_tick_async(&self) -> bool {
+        if !self.inner.running.load(Ordering::Relaxed) {
+            return false;
+        }
+        // Просто ждём один тик через tokio::time::sleep
+        lib_utils::runtime::tokio::time::sleep(self.inner.frame_duration).await;
+        self.inner.running.load(Ordering::Relaxed)
+    }
 }

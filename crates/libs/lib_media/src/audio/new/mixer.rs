@@ -1,11 +1,19 @@
-use crate::audio::{codec::OPUS_FRAME_SIZE, kind::AudioStream};
+use crate::audio::{
+    codec::OPUS_FRAME_SIZE,
+    kind::{AudioStream, AudioStreamAsync},
+};
 use lib_protocol::Identity;
-use lib_utils::thread;
 use std::collections::HashMap;
 use vibraudio::ringbuffer::{BufferReader, BufferWriter};
 
+#[cfg(target_arch = "wasm32")]
+use lib_utils::runtime::tokio;
+#[cfg(not(target_arch = "wasm32"))]
+use lib_utils::thread;
+
 pub const TRACK_BUFFER_SIZE: usize = OPUS_FRAME_SIZE * 4;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct MixerReceiverHandle {
     #[allow(unused)]
     identity: Identity,
@@ -13,10 +21,22 @@ pub struct MixerReceiverHandle {
     handle: thread::JoinHandle<()>,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub struct MixerReceiverHandle {
+    #[allow(unused)]
+    identity: Identity,
+    #[allow(unused)]
+    handle: tokio::task::JoinHandle<()>,
+}
+
 pub struct MixerReceiver {
     identity: Identity,
     writer: BufferWriter<TRACK_BUFFER_SIZE, f32>,
+    #[cfg(not(target_arch = "wasm32"))]
     receiver: AudioStream,
+
+    #[cfg(target_arch = "wasm32")]
+    receiver: AudioStreamAsync,
 }
 
 impl MixerReceiver {
@@ -28,10 +48,14 @@ impl MixerReceiver {
         Self {
             identity,
             writer,
+            #[cfg(not(target_arch = "wasm32"))]
             receiver,
+            #[cfg(target_arch = "wasm32")]
+            receiver: receiver.into_async(),
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn spawn(self) -> MixerReceiverHandle {
         let handle = thread::spawn(move || {
             let _handle = vibraudio::thread::configure_audio_thread(
@@ -46,9 +70,26 @@ impl MixerReceiver {
                 let samples = frame
                     .write_f32_into(&mut f32_buffer[..OPUS_FRAME_SIZE * frame.channels as usize]);
 
-                // 48kHz@2ch -> 48kHz@1ch
+                if samples > 0 {
+                    let _ = self.writer.write(&f32_buffer[..samples]);
+                }
+            }
+        });
 
-                // pipeline (конвертируем в ожидаемый формат миксера)
+        MixerReceiverHandle {
+            identity: self.identity,
+            handle,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn(self) -> MixerReceiverHandle {
+        let handle = tokio::spawn(async move {
+            let mut f32_buffer = [0.0f32; TRACK_BUFFER_SIZE];
+
+            while let Ok(frame) = self.receiver.recv().await {
+                let samples = frame
+                    .write_f32_into(&mut f32_buffer[..OPUS_FRAME_SIZE * frame.channels as usize]);
 
                 if samples > 0 {
                     let _ = self.writer.write(&f32_buffer[..samples]);
@@ -93,8 +134,6 @@ impl SubMixer {
 
 pub struct Mixer {
     pub mic_mixer: SubMixer,
-    // audio_mixer: SubMixer,
-    // sfx_mixer: SubMixer,
 }
 
 impl Mixer {
@@ -110,9 +149,6 @@ impl Mixer {
 
     pub fn mix(&self, output: &mut [f32; TRACK_BUFFER_SIZE]) {
         output.fill(0.0);
-
         self.mic_mixer.mix(output);
-        // self.audio_mixer.mix();
-        // self.sfx_mixer.mix();
     }
 }

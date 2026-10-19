@@ -7988,6 +7988,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "derive_more",
+ "tokio_with_wasm",
  "tracing",
  "tracing-subscriber",
  "vibraudio-alsa",
@@ -8053,6 +8054,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vibraudio-core",
+ "wasm_thread",
  "winapi",
 ]
 
@@ -8079,6 +8081,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vibraudio-core",
+ "vibraudio-ringbuffer",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

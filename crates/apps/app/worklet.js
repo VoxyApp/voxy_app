@@ -1,50 +1,59 @@
-// --- Playback: принимает данные из Rust, отдаёт в output ---
+import * as bindgen from './app.js';
+
 class VibraudioPlaybackProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.buffer = new Float32Array(0);
-    this.port.onmessage = (event) => {
-      const data = event.data;
-      if (data instanceof Float32Array) {
-        const newBuf = new Float32Array(this.buffer.length + data.length);
-        newBuf.set(this.buffer, 0);
-        newBuf.set(data, this.buffer.length);
-        this.buffer = newBuf;
-      }
-    };
-  }
-
-  process(inputs, outputs) {
-    const output = outputs[0];
-    const frames = output[0].length;
-    const channels = output.length;
-    const needed = frames * channels;
-
-    if (this.buffer.length >= needed) {
-      for (let i = 0; i < frames; i++) {
-        for (let ch = 0; ch < channels; ch++) {
-          output[ch][i] = this.buffer[i * channels + ch];
-        }
-      }
-      this.buffer = this.buffer.slice(needed);
-    } else {
-      for (let ch = 0; ch < channels; ch++) {
-        output[ch].fill(0);
-      }
+    constructor(options) {
+        super();
+        const { module, memory, processorHandle } = options.processorOptions;
+        bindgen.initSync({ module, memory });
+        this.handle = processorHandle;
+        bindgen.init_processor(this.handle, sampleRate, 128);
     }
-    return true;
-  }
+
+    process(inputs, outputs) {
+        const out = outputs[0];
+        const frames = out[0].length;
+        const ch = out.length;
+
+        bindgen.process_playback(this.handle, frames);
+
+        const outPtr = bindgen.playback_output_ptr(this.handle);
+        const outBuf = new Float32Array(memory.buffer, outPtr, frames * ch);
+        for (let i = 0; i < frames; i++) {
+            for (let c = 0; c < ch; c++) {
+                out[c][i] = outBuf[i * ch + c];
+            }
+        }
+        return true;
+    }
 }
 registerProcessor("vibraudio-playback", VibraudioPlaybackProcessor);
 
-// --- Capture: читает input (микрофон), отправляет в Rust ---
 class VibraudioCaptureProcessor extends AudioWorkletProcessor {
-  process(inputs, outputs) {
-    const input = inputs[0];
-    if (input && input[0]) {
-      this.port.postMessage(input[0]);
+    constructor(options) {
+        super();
+        const { module, memory, processorHandle } = options.processorOptions;
+        bindgen.initSync({ module, memory });
+        this.handle = processorHandle;
+        bindgen.init_processor(this.handle, sampleRate, 128);
     }
-    return true;
-  }
+
+    process(inputs, outputs) {
+        const input = inputs[0];
+        if (!input || !input[0]) return true;
+
+        const frames = input[0].length;
+        const ch = input.length;
+
+        const inPtr = bindgen.capture_input_ptr(this.handle);
+        const inBuf = new Float32Array(memory.buffer, inPtr, frames * ch);
+        for (let i = 0; i < frames; i++) {
+            for (let c = 0; c < ch; c++) {
+                inBuf[i * ch + c] = input[c][i];
+            }
+        }
+
+        bindgen.process_capture(this.handle, frames);
+        return true;
+    }
 }
 registerProcessor("vibraudio-capture", VibraudioCaptureProcessor);

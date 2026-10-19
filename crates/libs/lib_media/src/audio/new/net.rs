@@ -20,13 +20,15 @@ use crossfire::{Rx, Tx};
 use lib_protocol::{Identity, bytes::BytesMut};
 use lib_quic::datagram::ReceivedDatagram;
 use lib_quic::datagram::{Datagram, DatagramType};
-use lib_utils::thread;
 use std::collections::HashMap;
 use tracing::warn;
 use vibraudio::{
     core::Channels,
     thread::{Priority, set_thread_priority},
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+use lib_utils::thread;
 
 pub type DatagramReceiver = Rx<crossfire::spsc::Array<ReceivedDatagram>>;
 pub type DatagramSender = Tx<crossfire::spsc::Array<ReceivedDatagram>>;
@@ -66,7 +68,6 @@ impl NetSource {
                         DatagramType::Voice => {
                             let identity = dtg.identity;
 
-                            // find receiver and send datagram to it
                             if let Some(receiver) = self.receivers.get(&identity) {
                                 match receiver.tx.send(dtg) {
                                     Ok(_) => {}
@@ -91,8 +92,16 @@ impl NetSource {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct NetReceiverHandle {
     handle: thread::JoinHandle<()>,
+    tx: DatagramSender,
+    identity: Identity,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub struct NetReceiverHandle {
+    handle: tokio::task::JoinHandle<()>,
     tx: DatagramSender,
     identity: Identity,
 }
@@ -110,6 +119,7 @@ pub struct NetReceiver<const FRAME_SIZE: usize> {
 }
 
 impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn spawn(identity: Identity, audio_tx: AudioPublisher) -> NetReceiverHandle {
         let (tx, rx) = datagram_pair(100);
 
@@ -124,19 +134,14 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
             let mut decoder = OpusDecoder::new(&OpusDecoderConfig::stereo_48khz()).unwrap();
             let mut audio_jitter = processing::jitter::JitterBuffer::<FRAME_SIZE>::new();
 
-            // buffers
             let mut bytes = BytesMut::with_capacity(FRAME_SIZE * 4);
 
             while let Ok(dtg) = rx.recv() {
-                // сетевой джиттер
                 for dtg in net_jitter.push(dtg) {
-                    // делаем декодирование
-
                     if let Ok((decoded, bytes)) =
                         decoder.decode_bytes::<FRAME_SIZE>(&dtg.data, &mut bytes)
                     {
                         if decoded == FRAME_SIZE {
-                            // создаем фрейм
                             let frame = AudioFrame {
                                 samples: bytes,
                                 sample_rate: OPUS_SAMPLE_RATE,
@@ -147,7 +152,52 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
                                 identity,
                             };
 
-                            // аудио джиттер
+                            audio_jitter.push(frame);
+                        }
+                    };
+
+                    while let Some(frame) = audio_jitter.pop() {
+                        let _ = audio_tx.publish(frame);
+                    }
+                }
+            }
+        });
+
+        NetReceiverHandle {
+            handle,
+            tx,
+            identity,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn(identity: Identity, audio_tx: AudioPublisher) -> NetReceiverHandle {
+        let (tx, rx) = datagram_pair(100);
+
+        let handle = tokio::spawn(async move {
+            let mut net_jitter = lib_quic::datagram::jitter::JitterBuffer::new(16);
+            let mut decoder = OpusDecoder::new(&OpusDecoderConfig::stereo_48khz()).unwrap();
+            let mut audio_jitter = processing::jitter::JitterBuffer::<FRAME_SIZE>::new();
+
+            let mut bytes = BytesMut::with_capacity(FRAME_SIZE * 4);
+            let rx_async = rx.into_async();
+
+            while let Ok(dtg) = rx_async.recv().await {
+                for dtg in net_jitter.push(dtg) {
+                    if let Ok((decoded, bytes)) =
+                        decoder.decode_bytes::<FRAME_SIZE>(&dtg.data, &mut bytes)
+                    {
+                        if decoded == FRAME_SIZE {
+                            let frame = AudioFrame {
+                                samples: bytes,
+                                sample_rate: OPUS_SAMPLE_RATE,
+                                channels: Channels::Stereo,
+                                timestamp: dtg.timestamp as u64,
+                                seq: dtg.sequence,
+                                typ: AudioFormat::F32,
+                                identity,
+                            };
+
                             audio_jitter.push(frame);
                         }
                     };
@@ -226,7 +276,6 @@ impl NetworkSender {
                     continue;
                 }
 
-                // convert to target channels
                 let result = match (frame.channels, self.target_channels) {
                     (Channels::Mono, Channels::Stereo) => {
                         let converted = self

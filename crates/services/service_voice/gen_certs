@@ -12,3 +12,5 @@ openssl req -x509 \
 
 
 & "C:\Program Files\OpenSSL-Win64\bin\openssl.exe" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -keyout .certs/key.pem -out .certs/cert.pem -days 13 -nodes -subj "/CN=localhost" -addext "basicConstraints=critical,CA:FALSE" -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:192.168.0.151,IP:192.168.0.152"
+
+openssl x509 -in .certs/cert.pem -outform DER -out .certs/cert.der

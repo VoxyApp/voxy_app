@@ -31,7 +31,7 @@ impl<K: BusKind> PublisherSender<K> {
         &self,
         data: K,
     ) -> std::result::Result<(), crossfire::SendError<PublisherCommand<K>>> {
-        trace!("publish");
+        // trace!("publish");
         self.data_tx.send(PublisherCommand::Data(data))
     }
 
@@ -230,7 +230,7 @@ impl<K: BusKind> HandlerSync for Publisher<K> {
             },
 
             PublisherCommand::Data(payload) => {
-                trace!(subscribers = self.subscribers.len(), "broadcast");
+                // trace!(subscribers = self.subscribers.len(), "broadcast");
                 for sub in self.subscribers.values() {
                     let _ = sub.send(payload.clone());
                 }

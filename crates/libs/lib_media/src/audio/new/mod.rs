@@ -1,3 +1,4 @@
+pub mod logger;
 pub mod mic;
 pub mod mixer;
 #[cfg(feature = "mp3")]

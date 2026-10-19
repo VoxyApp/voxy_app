@@ -5,12 +5,23 @@ use crate::{
     },
     clock::ClockWaiter,
 };
-use lib_utils::thread;
 use vibraudio::ringbuffer::BufferWriter;
 
+#[cfg(target_arch = "wasm32")]
+use lib_utils::runtime::tokio;
+#[cfg(not(target_arch = "wasm32"))]
+use lib_utils::thread;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub struct SpeakersSinkHandle {
     #[allow(unused)]
     handle: thread::JoinHandle<()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub struct SpeakersSinkHandle {
+    #[allow(unused)]
+    handle: tokio::task::JoinHandle<()>,
 }
 
 pub struct SpeakersSink<const SIZE: usize> {
@@ -33,6 +44,7 @@ impl<const SIZE: usize> SpeakersSink<SIZE> {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn spawn(self) -> SpeakersSinkHandle {
         let handle = thread::spawn(move || {
             let _handle = vibraudio::thread::configure_audio_thread(
@@ -50,7 +62,25 @@ impl<const SIZE: usize> SpeakersSink<SIZE> {
                 }
 
                 self.mixer.mix(&mut mixer_buffer);
+                let _ = self.writer.write(&mixer_buffer[..capture_frame_size]);
+            }
+        });
 
+        SpeakersSinkHandle { handle }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn spawn(self) -> SpeakersSinkHandle {
+        let handle = tokio::spawn(async move {
+            let mut mixer_buffer = [0.0; TRACK_BUFFER_SIZE];
+            let capture_frame_size = OPUS_CAPTURE_FRAME_SIZE * 2;
+
+            loop {
+                if !self.waiter.wait_for_tick_async().await {
+                    break;
+                }
+
+                self.mixer.mix(&mut mixer_buffer);
                 let _ = self.writer.write(&mixer_buffer[..capture_frame_size]);
             }
         });

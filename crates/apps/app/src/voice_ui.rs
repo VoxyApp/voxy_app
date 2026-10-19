@@ -1,4 +1,6 @@
 use egui::{Color32, RichText, Ui};
+use lib_utils::runtime::tokio; // твой алиас: tokio_with_wasm на wasm, tokio на нативе
+use tokio::task::JoinHandle;
 
 #[derive(Clone, Debug)]
 pub struct VoiceParticipant {
@@ -18,6 +20,7 @@ pub struct VoiceUiState {
     pub selected_channel: String,
     pub channels: Vec<String>,
     pub participants: Vec<VoiceParticipant>,
+    audio_handle: Option<JoinHandle<()>>,
 }
 
 impl Default for VoiceUiState {
@@ -40,11 +43,35 @@ impl Default for VoiceUiState {
                     volume: 0.6,
                 },
             ],
+            audio_handle: None,
         }
     }
 }
 
 impl VoiceUiState {
+    fn start_audio(&mut self) {
+        if self.audio_handle.is_some() {
+            return;
+        }
+        self.status = VoiceStatus::Connecting;
+
+        let handle = tokio::spawn(async {
+            if let Err(e) = crate::audio::run_audio().await {
+                tracing::error!("audio error: {e}");
+            }
+        });
+
+        self.audio_handle = Some(handle);
+        self.status = VoiceStatus::Connected;
+    }
+
+    fn stop_audio(&mut self) {
+        if let Some(handle) = self.audio_handle.take() {
+            handle.abort();
+        }
+        self.status = VoiceStatus::Disconnected;
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) {
         ui.heading("🎙 Голосовой канал");
         ui.separator();
@@ -81,11 +108,11 @@ impl VoiceUiState {
                 };
                 let enabled = self.status != VoiceStatus::Connecting;
                 if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                    self.status = match self.status {
-                        VoiceStatus::Disconnected => VoiceStatus::Connecting,
-                        VoiceStatus::Connected => VoiceStatus::Disconnected,
-                        VoiceStatus::Connecting => VoiceStatus::Connecting,
-                    };
+                    match self.status {
+                        VoiceStatus::Disconnected => self.start_audio(),
+                        VoiceStatus::Connected => self.stop_audio(),
+                        VoiceStatus::Connecting => {}
+                    }
                 }
             });
         });
@@ -116,7 +143,7 @@ impl VoiceUiState {
 
         ui.add_space(8.0);
         ui.label(
-            RichText::new("💡 Это макет UI. Реальный звук не подключён.")
+            RichText::new("💡 Подключение запускает реальный аудиопоток.")
                 .small()
                 .weak(),
         );

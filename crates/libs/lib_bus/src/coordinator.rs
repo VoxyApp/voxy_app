@@ -1,5 +1,6 @@
 //! Верхний координатор: роутит Add/Remove/Shutdown и держит паблишеров.
 
+use crossfire::oneshot::RxOneshot;
 use lib_utils::thread;
 use std::collections::HashMap;
 
@@ -35,7 +36,10 @@ impl<K: BusKind> BusSender<K> {
         }
     }
 
-    pub fn add_publisher(&self, identity: Identity) -> Result<PublisherSender<K>> {
+    fn add_publisher_inner(
+        &self,
+        identity: Identity,
+    ) -> Result<RxOneshot<Result<PublisherSender<K>>>> {
         debug!(identity = ?identity, "add_publisher request");
 
         let (tx, rx) = crossfire::oneshot::oneshot();
@@ -51,6 +55,27 @@ impl<K: BusKind> BusSender<K> {
             warn!(identity = ?identity, "AddPublisher send failed, channel closed");
             return Err(Error::ChannelClosed);
         }
+
+        Ok(rx)
+    }
+
+    pub async fn add_publisher_async(&self, identity: Identity) -> Result<PublisherSender<K>> {
+        let rx = self.add_publisher_inner(identity)?;
+
+        match rx.recv_async().await {
+            Ok(result) => {
+                debug!(identity = ?identity, "add_publisher response received");
+                result
+            }
+            Err(_) => {
+                warn!(identity = ?identity, "AddPublisher response dropped");
+                Err(Error::ChannelClosed)
+            }
+        }
+    }
+
+    pub fn add_publisher(&self, identity: Identity) -> Result<PublisherSender<K>> {
+        let rx = self.add_publisher_inner(identity)?;
 
         match rx.recv() {
             Ok(result) => {
@@ -77,11 +102,11 @@ impl<K: BusKind> BusSender<K> {
         Ok(())
     }
 
-    pub fn add_subscriber(
+    fn add_subscriber_inner(
         &self,
         pub_identity: Identity,
         sub_identity: Identity,
-    ) -> Result<BusReceiver<K>> {
+    ) -> Result<RxOneshot<Result<BusReceiver<K>>>> {
         debug!(
             pub_identity = ?pub_identity,
             sub_identity = ?sub_identity,
@@ -107,7 +132,44 @@ impl<K: BusKind> BusSender<K> {
             return Err(Error::ChannelClosed);
         }
 
+        Ok(rx)
+    }
+
+    pub fn add_subscriber(
+        &self,
+        pub_identity: Identity,
+        sub_identity: Identity,
+    ) -> Result<BusReceiver<K>> {
+        let rx = self.add_subscriber_inner(pub_identity, sub_identity)?;
+
         match rx.recv() {
+            Ok(result) => {
+                debug!(
+                    pub_identity = ?pub_identity,
+                    sub_identity = ?sub_identity,
+                    "add_subscriber response received",
+                );
+                result
+            }
+            Err(_) => {
+                warn!(
+                    pub_identity = ?pub_identity,
+                    sub_identity = ?sub_identity,
+                    "AddSubscriber response dropped",
+                );
+                Err(Error::ChannelClosed)
+            }
+        }
+    }
+
+    pub async fn add_subscriber_async(
+        &self,
+        pub_identity: Identity,
+        sub_identity: Identity,
+    ) -> Result<BusReceiver<K>> {
+        let rx = self.add_subscriber_inner(pub_identity, sub_identity)?;
+
+        match rx.recv_async().await {
             Ok(result) => {
                 debug!(
                     pub_identity = ?pub_identity,
@@ -163,12 +225,26 @@ impl<K: BusKind> BusHandler<K> {
         self.sender.sender()
     }
 
+    pub async fn add_publisher_async(&self, identity: Identity) -> Result<PublisherSender<K>> {
+        self.sender.add_publisher_async(identity).await
+    }
+
     pub fn add_publisher(&self, identity: Identity) -> Result<PublisherSender<K>> {
         self.sender.add_publisher(identity)
     }
 
     pub fn remove_publisher(&self, identity: Identity) -> Result<()> {
         self.sender.remove_publisher(identity)
+    }
+
+    pub async fn add_subscriber_async(
+        &self,
+        pub_identity: Identity,
+        sub_identity: Identity,
+    ) -> Result<BusReceiver<K>> {
+        self.sender
+            .add_subscriber_async(pub_identity, sub_identity)
+            .await
     }
 
     pub fn add_subscriber(
