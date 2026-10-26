@@ -1,59 +1,53 @@
 import * as bindgen from './app.js';
 
-class VibraudioPlaybackProcessor extends AudioWorkletProcessor {
-    constructor(options) {
-        super();
-        const { module, memory, processorHandle } = options.processorOptions;
+let wasmInited = false;
+function ensureInit(module, memory) {
+    if (!wasmInited) {
         bindgen.initSync({ module, memory });
-        this.handle = processorHandle;
-        bindgen.init_processor(this.handle, sampleRate, 128);
-    }
-
-    process(inputs, outputs) {
-        const out = outputs[0];
-        const frames = out[0].length;
-        const ch = out.length;
-
-        bindgen.process_playback(this.handle, frames);
-
-        const outPtr = bindgen.playback_output_ptr(this.handle);
-        const outBuf = new Float32Array(memory.buffer, outPtr, frames * ch);
-        for (let i = 0; i < frames; i++) {
-            for (let c = 0; c < ch; c++) {
-                out[c][i] = outBuf[i * ch + c];
-            }
-        }
-        return true;
+        wasmInited = true;
     }
 }
-registerProcessor("vibraudio-playback", VibraudioPlaybackProcessor);
 
-class VibraudioCaptureProcessor extends AudioWorkletProcessor {
+class CaptureProcessor extends AudioWorkletProcessor {
     constructor(options) {
         super();
-        const { module, memory, processorHandle } = options.processorOptions;
-        bindgen.initSync({ module, memory });
-        this.handle = processorHandle;
-        bindgen.init_processor(this.handle, sampleRate, 128);
+        const { module, memory } = options.processorOptions;
+        ensureInit(module, memory);
+        this.mem = memory;
+        this.inPtr = bindgen.input_ptr();
     }
-
-    process(inputs, outputs) {
+    process(inputs) {
         const input = inputs[0];
         if (!input || !input[0]) return true;
-
-        const frames = input[0].length;
-        const ch = input.length;
-
-        const inPtr = bindgen.capture_input_ptr(this.handle);
-        const inBuf = new Float32Array(memory.buffer, inPtr, frames * ch);
-        for (let i = 0; i < frames; i++) {
-            for (let c = 0; c < ch; c++) {
-                inBuf[i * ch + c] = input[c][i];
-            }
-        }
-
-        bindgen.process_capture(this.handle, frames);
+        const inCh = input[0];
+        const frames = inCh.length;
+        const buf = new Float32Array(this.mem.buffer, this.inPtr, frames);
+        buf.set(inCh);
+        bindgen.capture_process(frames);
         return true;
     }
 }
-registerProcessor("vibraudio-capture", VibraudioCaptureProcessor);
+
+class PlaybackProcessor extends AudioWorkletProcessor {
+    constructor(options) {
+        super();
+        const { module, memory } = options.processorOptions;
+        ensureInit(module, memory);
+        this.mem = memory;
+        this.outPtr = bindgen.output_ptr();
+    }
+    process(_inputs, outputs) {
+        const output = outputs[0];
+        if (!output || !output[0]) return true;
+        const outCh = output[0];
+        const frames = outCh.length;
+        bindgen.playback_process(frames);
+        const buf = new Float32Array(this.mem.buffer, this.outPtr, frames);
+        outCh.set(buf);
+        if (output[1]) output[1].set(buf);
+        return true;
+    }
+}
+
+registerProcessor('vibraudio-capture',  CaptureProcessor);
+registerProcessor('vibraudio-playback', PlaybackProcessor);

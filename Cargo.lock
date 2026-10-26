@@ -6590,6 +6590,7 @@ dependencies = [
  "lib_protocol",
  "lib_sqlx",
  "lib_token",
+ "lib_utils",
  "paste",
  "rand 0.10.3",
  "regex",

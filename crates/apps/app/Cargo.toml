@@ -16,9 +16,7 @@ workspace = true
 grapple_utils = { workspace = true }
 
 # -- Internal App Libs
-lib_protocol = {
-    workspace = true,
-    features = ["envelope", "commands", "state", "handler"]}
+lib_protocol = { workspace = true, features = ["envelope", "commands", "state", "handler"]}
 lib_media = { workspace = true }
 lib_quic = { workspace = true }
 lib_crypto = { workspace = true }
@@ -62,10 +60,13 @@ tokio = { workspace = true, features = ["sync"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tokio_with_wasm = { workspace = true, features = ["sync"] }
-wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement"] }
 console_error_panic_hook = "0.1"
 tracing-wasm = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    # Базовые DOM-типы
+    "Window", "Document", "HtmlCanvasElement", "Navigator",
+] }
 
 [dev-dependencies]
 anyhow = { workspace = true }

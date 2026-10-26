@@ -22,10 +22,9 @@ grapple_pwd = { workspace = true }
 grapple_db = { workspace = true, features = ["redis"] }
 
 # -- Internal App Libs
-lib_protocol = {
-    workspace = true,
-    features = ["types"]}
+lib_protocol = { workspace = true, features = ["types"] }
 lib_crypto = { workspace = true }
+lib_utils = { workspace = true }
 lib_common = { workspace = true }
 lib_auth = { workspace = true }
 lib_token = { workspace = true }
