@@ -65,3 +65,4 @@ tokio_with_wasm = { workspace = true, optional = true, features = ["sync"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+lib_utils = { workspace = true }

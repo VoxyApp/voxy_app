@@ -4086,6 +4086,7 @@ dependencies = [
  "hex",
  "lib_crypto",
  "lib_sqlx",
+ "lib_utils",
  "paste",
  "rmp-serde",
  "scylla",
