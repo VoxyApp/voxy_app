@@ -59,35 +59,48 @@ unused = { level = "allow", priority = -1 } # For exploratory dev.
 # ─────────────────────────────────────────────────────────────
 # Internal libs (path-based)
 # ─────────────────────────────────────────────────────────────
-lib_thread   = { path = "crates/libs/lib_thread",   default-features = false }
-lib_bus      = { path = "crates/libs/lib_bus",      default-features = false }
-lib_media    = { path = "crates/libs/lib_media",    default-features = false }
+lib_thread = { path = "crates/libs/lib_thread", default-features = false }
+lib_bus = { path = "crates/libs/lib_bus", default-features = false }
+lib_media = { path = "crates/libs/lib_media", default-features = false }
 lib_protocol = { path = "crates/libs/lib_protocol", default-features = false }
-lib_utils    = { path = "crates/libs/lib_utils",    default-features = false }
-lib_token    = { path = "crates/libs/lib_token",    default-features = false }
-lib_auth     = { path = "crates/libs/lib_auth",     default-features = false }
-lib_quic     = { path = "crates/libs/lib_quic",     default-features = false }
-lib_nats     = { path = "crates/libs/lib_nats",     default-features = false }
-lib_sqlx     = { path = "crates/libs/lib_sqlx",     default-features = false }
-lib_crypto   = { path = "crates/libs/lib_crypto",   default-features = false }
-lib_common   = { path = "crates/libs/lib_common",   default-features = false }
+lib_utils = { path = "crates/libs/lib_utils", default-features = false }
+lib_token = { path = "crates/libs/lib_token", default-features = false }
+lib_auth = { path = "crates/libs/lib_auth", default-features = false }
+lib_quic = { path = "crates/libs/lib_quic", default-features = false }
+lib_nats = { path = "crates/libs/lib_nats", default-features = false }
+lib_sqlx = { path = "crates/libs/lib_sqlx", default-features = false }
+lib_crypto = { path = "crates/libs/lib_crypto", default-features = false }
+lib_common = { path = "crates/libs/lib_common", default-features = false }
 
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)
 # ─────────────────────────────────────────────────────────────
 # vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", features = [], branch = "dev" }
-vibraudio = { path = "crates/libs/vibraudio/crates/libs/vibraudio", features = [] }
+vibraudio = { path = "crates/libs/vibraudio/crates/libs/vibraudio", features = [
+] }
 
 # ─── "My" external crates (crates.io) ───
 grapple_utils = { version = "0.2", features = ["b64", "b58", "cuuid"] }
-grapple_db    = { version = "0.5", default-features = false, features = [
-    "redis",
-] }
-grapple_pwd   = { git = "ssh://git@github.com/grapple228/rust_grapple_pwd.git" }
+grapple_db = { version = "0.5", default-features = false, features = ["redis"] }
+grapple_pwd = { git = "ssh://git@github.com/grapple228/rust_grapple_pwd.git" }
 
 # ─── Async ───
-tokio = { version = "1", features = ["macros", "sync", "time", "rt", "rt-multi-thread", "io-util", "fs"] }
-tokio_with_wasm = { version = "0.10.1", features = ["macros", "sync", "time", "rt", "rt-multi-thread", "io-util", "fs"] }
+tokio = { version = "1", features = [
+    "macros",
+    "sync",
+    "time",
+    "rt",
+    "rt-multi-thread",
+    "io-util",
+    "fs",
+] }
+tokio_with_wasm = { version = "0.9.2", features = [
+    "macros",
+    "sync",
+    "time",
+    "rt",
+    "rt-multi-thread",
+] }
 
 # ─── Tracing ───
 tracing = "0.1"
@@ -120,7 +133,7 @@ ed25519-dalek = { version = "2", features = ["serde"] }
 aes-gcm = "0.10.3"
 chacha20poly1305 = "0.10.1"
 hex = "0.4"
-sha2 = {version = "0.10", features = []}
+sha2 = { version = "0.10", features = [] }
 subtle = "2"
 blake3 = { version = "1", features = ["wasm32_simd"] }
 rand = "0.10"
@@ -141,7 +154,7 @@ url = "2"
 regex = "1"
 
 # ─── QUIC / TLS ───
-webtrans = { version = "0.6"}
+webtrans = { version = "0.6" }
 rcgen = "0.14"
 rustls-pemfile = "2"
 
@@ -170,9 +183,16 @@ crossfire = "3.1.19"
 wasm_thread = "0.3"
 
 # ─── Windows / platform ───
-winapi = { version = "0.3", features = ["winbase", "processthreadsapi", "avrt"] }
+winapi = { version = "0.3", features = [
+    "winbase",
+    "processthreadsapi",
+    "avrt",
+] }
 
 # ─── Dev ───
 anyhow = "1"
-criterion = { version = "0.8", default-features = false, features = ["html_reports", "async_tokio"] }
+criterion = { version = "0.8", default-features = false, features = [
+    "html_reports",
+    "async_tokio",
+] }
 tempfile = "3"

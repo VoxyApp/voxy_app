@@ -19,9 +19,12 @@ grapple_db = { workspace = true }
 # -- External
 
 # -- Internal App Libs
-lib_protocol = {
-    workspace = true,
-    features = ["envelope", "commands", "state", "handler"]}
+lib_protocol = { workspace = true, features = [
+    "envelope",
+    "commands",
+    "state",
+    "handler",
+] }
 lib_quic = { workspace = true, features = ["server"] }
 lib_nats = { workspace = true }
 lib_crypto = { workspace = true }

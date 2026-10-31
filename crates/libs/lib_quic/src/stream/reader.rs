@@ -3,8 +3,8 @@ use crate::runtime::*;
 use crate::stream::HEADER_SIZE;
 use bytes::{Buf, Bytes, BytesMut};
 use lib_protocol::{Message, StreamType, identifiers::StreamId};
+use lib_utils::runtime::AsyncReadExt;
 use serde::de::DeserializeOwned;
-use tokio::io::AsyncReadExt;
 use tracing::warn;
 use webtrans::RecvStream;
 

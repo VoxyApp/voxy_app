@@ -22,9 +22,15 @@ workspace = true
 
 [dependencies]
 # -- My libs
-lib_protocol = { workspace = true, features = ["types", "envelope", "codec", "commands", "handler"] }
+lib_protocol = { workspace = true, features = [
+    "types",
+    "envelope",
+    "codec",
+    "commands",
+    "handler",
+] }
 lib_crypto = { workspace = true, features = [] }
-lib_utils = { workspace = true }
+lib_utils = { workspace = true, features = ["runtime"] }
 
 # -- TLS
 rustls-pemfile = { workspace = true }
@@ -61,5 +67,7 @@ webtrans = { workspace = true, features = ["quinn"] }
 webtrans = { workspace = true }
 tokio_with_wasm = { workspace = true, features = ["sync"] }
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
-getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = [
+    "wasm_js",
+] }
 futures-util = "0.3.34"

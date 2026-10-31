@@ -1,6 +1,13 @@
-#[cfg(feature = "file")]
+#[cfg(all(
+    feature = "file",
+    not(all(
+        target_family = "wasm",
+        target_vendor = "unknown",
+        target_os = "unknown"
+    ))
+))]
 pub mod file;
-
+#[cfg(feature = "runtime")]
 pub mod runtime;
 pub mod thread;
 pub mod time;

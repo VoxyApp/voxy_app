@@ -3,7 +3,6 @@ use crate::{Error, Result, token::Token};
 use bytes::Bytes;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use lib_protocol::identifiers::KeyId;
-use lib_utils::file;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tracing::{debug, info, instrument, warn};
@@ -13,12 +12,16 @@ use crate::{TokenBuilder, payload::PayloadTrait};
 #[derive(Debug, Clone)]
 pub enum KeyFormat {
     /// 32 bytes of raw key
+    #[cfg(feature = "file")]
     PrivateRaw,
     /// 32 bytes of raw key
+    #[cfg(feature = "file")]
     PublicRaw,
     /// Der encoded private key (48 bytes)
+    #[cfg(feature = "file")]
     PrivateDer,
     /// Der encoded public key (44 bytes)
+    #[cfg(feature = "file")]
     PublicDer,
     /// 32 bytes of raw key
     PrivateRawLoaded([u8; 32]),
@@ -43,6 +46,25 @@ impl KeyFile {
         Self::default()
     }
 
+    pub fn with_private_loaded(mut self, bytes: [u8; 32]) -> Self {
+        self.private_key = Some(KeyKind {
+            path: None,
+            format: KeyFormat::PrivateRawLoaded(bytes),
+        });
+        self
+    }
+
+    pub fn with_public_loaded(mut self, bytes: [u8; 32]) -> Self {
+        self.public_key = Some(KeyKind {
+            path: None,
+            format: KeyFormat::PublicRawLoaded(bytes),
+        });
+        self
+    }
+}
+
+#[cfg(feature = "file")]
+impl KeyFile {
     pub fn with_private_der(mut self, name: impl Into<PathBuf>) -> Self {
         let name = name.into();
 
@@ -61,22 +83,6 @@ impl KeyFile {
         self.public_key = Some(KeyKind {
             path: Some(name),
             format: KeyFormat::PublicDer,
-        });
-        self
-    }
-
-    pub fn with_private_loaded(mut self, bytes: [u8; 32]) -> Self {
-        self.private_key = Some(KeyKind {
-            path: None,
-            format: KeyFormat::PrivateRawLoaded(bytes),
-        });
-        self
-    }
-
-    pub fn with_public_loaded(mut self, bytes: [u8; 32]) -> Self {
-        self.public_key = Some(KeyKind {
-            path: None,
-            format: KeyFormat::PublicRawLoaded(bytes),
         });
         self
     }
@@ -259,11 +265,16 @@ fn path_from_kind(dir: &PathBuf, kind: &KeyKind) -> Result<PathBuf> {
 /// Загружает ключ с точным размером согласно формату
 #[instrument(skip(kind))]
 async fn load_key_exact(dir: &PathBuf, kind: &KeyKind) -> Result<[u8; 32]> {
+    #[cfg(feature = "file")]
+    use lib_utils::file;
+
     match kind.format {
         KeyFormat::PrivateRawLoaded(bytes) | KeyFormat::PublicRawLoaded(bytes) => {
             debug!("Setting RAW loaded key (32 bytes)");
             Ok(bytes)
         }
+
+        #[cfg(feature = "file")]
         KeyFormat::PublicRaw | KeyFormat::PrivateRaw => {
             let path = path_from_kind(dir, kind)?;
 
@@ -271,6 +282,7 @@ async fn load_key_exact(dir: &PathBuf, kind: &KeyKind) -> Result<[u8; 32]> {
             let bytes: [u8; 32] = file::read_bytes_exact(path).await?;
             Ok(bytes)
         }
+        #[cfg(feature = "file")]
         KeyFormat::PrivateDer => {
             let path = path_from_kind(dir, kind)?;
 
@@ -278,6 +290,7 @@ async fn load_key_exact(dir: &PathBuf, kind: &KeyKind) -> Result<[u8; 32]> {
             let der: [u8; 48] = file::read_bytes_exact(path).await?;
             KeyStore::extract_private_key(&der)
         }
+        #[cfg(feature = "file")]
         KeyFormat::PublicDer => {
             let path = path_from_kind(dir, kind)?;
 

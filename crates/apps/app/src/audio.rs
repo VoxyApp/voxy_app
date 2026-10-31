@@ -19,23 +19,16 @@ use lib_quic::datagram::Datagram;
 use lib_utils::time::Duration;
 use tracing::{error, info, warn};
 
-pub async fn run_audio() -> Result<()> {
-    #[cfg(target_arch = "wasm32")]
+pub async fn run_audio(url: String) -> Result<()> {
     let client = {
-        const CERT_DER: &[u8] = include_bytes!("./../.certs/cert.der");
+        const CERT_DER: &[u8] = include_bytes!("../../.././../.certs/cert.der");
         QuicClient::with_cert_der(CERT_DER)?
     };
 
-    #[cfg(not(target_arch = "wasm32"))]
-    let client = QuicClient::new(std::path::Path::new(".certs/cert.pem")).map_err(Error::from)?;
-
-    let session = client
-        .connect("https://127.0.0.1:54321".parse().unwrap())
-        .await
-        .map_err(|e| {
-            error!("connection failed: {e}");
-            Error::from(e)
-        })?;
+    let session = client.connect(url.parse().unwrap()).await.map_err(|e| {
+        error!("connection failed: {e}");
+        Error::from(e)
+    })?;
 
     info!("✅ Client connected");
 

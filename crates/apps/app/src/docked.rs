@@ -191,6 +191,13 @@ pub struct VoxyApp {
     dock: DockState<Tab>,
 }
 
+impl VoxyApp {
+    pub fn with_address(mut self, address: String) -> Self {
+        self.state.voice.address = address;
+        self
+    }
+}
+
 impl Default for VoxyApp {
     fn default() -> Self {
         let mut dock = DockState::new(vec![Tab::Voice, Tab::Explorer]);

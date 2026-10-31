@@ -20,9 +20,12 @@ vibraudio = { workspace = true }
 
 # -- Internal App Libs
 lib_media = { workspace = true }
-lib_protocol = {
-    workspace = true,
-    features = ["envelope", "commands", "state", "handler"]}
+lib_protocol = { workspace = true, features = [
+    "envelope",
+    "commands",
+    "state",
+    "handler",
+] }
 lib_quic = { workspace = true, features = ["server"] }
 lib_nats = { workspace = true }
 lib_common = { workspace = true }

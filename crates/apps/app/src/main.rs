@@ -1,3 +1,5 @@
+use std::env;
+
 use app::docked::VoxyApp;
 use app::{Error, Result};
 use eframe::{SurfaceConfig, egui};
@@ -22,7 +24,7 @@ use lib_utils::time::Duration;
 use tracing::{error, info};
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_native() -> eframe::Result<()> {
+fn run_native(app: VoxyApp) -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -40,18 +42,19 @@ fn run_native() -> eframe::Result<()> {
     eframe::run_native(
         "Voxy Dock Demo",
         native_options,
-        Box::new(|_cc| Ok(Box::new(VoxyApp::default()))),
+        Box::new(|_cc| Ok(Box::new(app))),
     )
 }
 
 #[cfg(target_arch = "wasm32")]
-fn run_wasm() -> eframe::Result<()> {
+fn run_wasm(app: VoxyApp) -> eframe::Result<()> {
     use eframe::wasm_bindgen::JsCast;
+    use web_sys::js_sys;
 
     // Перенаправляем паники в консоль браузера
     console_error_panic_hook::set_once();
 
-    wasm_bindgen_futures::spawn_local(async {
+    js_sys::futures::spawn_local(async {
         let document = web_sys::window().unwrap().document().unwrap();
         let canvas = document
             .get_element_by_id("the_canvas_id")
@@ -64,7 +67,7 @@ fn run_wasm() -> eframe::Result<()> {
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|_cc| Ok(Box::new(VoxyApp::default()))),
+                Box::new(|_cc| Ok(Box::new(app))),
             )
             .await
             .expect("failed to start eframe");
@@ -73,15 +76,15 @@ fn run_wasm() -> eframe::Result<()> {
     Ok(())
 }
 
-fn run_app() -> eframe::Result<()> {
+fn run_app(app: VoxyApp) -> eframe::Result<()> {
     #[cfg(target_arch = "wasm32")]
     {
-        return run_wasm();
+        return run_wasm(app);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        return run_native();
+        return run_native(app);
     }
 
     unreachable!("should be one of the targets above")
@@ -89,6 +92,8 @@ fn run_app() -> eframe::Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let address = env::var("ADDRESS").unwrap_or("https://127.0.0.1:54321".to_string());
+
     #[cfg(not(target_arch = "wasm32"))]
     tracing_subscriber::fmt()
         .with_env_filter("debug")
@@ -98,7 +103,9 @@ async fn main() -> Result<()> {
     #[cfg(target_arch = "wasm32")]
     tracing_wasm::set_as_global_default();
 
-    run_app()?;
+    let app = VoxyApp::default().with_address(address);
+
+    run_app(app)?;
 
     Ok(())
 }

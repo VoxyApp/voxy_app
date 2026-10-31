@@ -16,6 +16,7 @@ pub enum VoiceStatus {
 }
 
 pub struct VoiceUiState {
+    pub address: String,
     pub status: VoiceStatus,
     pub selected_channel: String,
     pub channels: Vec<String>,
@@ -26,6 +27,7 @@ pub struct VoiceUiState {
 impl Default for VoiceUiState {
     fn default() -> Self {
         Self {
+            address: "https://192.168.0.151:54321".to_string(),
             status: VoiceStatus::Disconnected,
             selected_channel: "General".into(),
             channels: vec!["General".into(), "Gaming".into(), "Music".into()],
@@ -55,8 +57,9 @@ impl VoiceUiState {
         }
         self.status = VoiceStatus::Connecting;
 
+        let address = self.address.clone();
         let handle = tokio::spawn(async {
-            if let Err(e) = crate::audio::run_audio().await {
+            if let Err(e) = crate::audio::run_audio(address).await {
                 tracing::error!("audio error: {e}");
             }
         });

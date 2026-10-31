@@ -16,25 +16,17 @@ default = []
 mp3 = ["vibraudio/mp3"]
 [dependencies]
 # -- External
-vibraudio = { workspace = true}
+vibraudio = { workspace = true }
 
-# -- Internal App Libs
 lib_protocol = {
     workspace = true,
-    features = ["envelope", "commands", "state", "handler"]}
-lib_thread = {
-    workspace = true,
-}
-lib_quic = {
-    workspace = true,
-}
-lib_bus = {
-    workspace = true,
-}
-lib_utils = {
-    workspace = true,
-}
+features = ["envelope", "commands", "state", "handler"]}
+lib_quic = { workspace = true }
+lib_thread = { workspace = true }
+lib_bus = { workspace = true }
+lib_utils = { workspace = true }
 
+# -- Internal App Libs
 # -- Async
 futures = { workspace = true }
 

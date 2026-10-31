@@ -12,8 +12,9 @@ repository.workspace = true
 workspace = true
 
 [features]
-default = ["file"]
-file = ["dep:tokio", "dep:tokio_with_wasm"]
+default = ["runtime"]
+runtime = ["dep:tokio", "dep:tokio_with_wasm"]
+file = ["dep:tokio"]
 
 [dependencies]
 # -- Tracing
@@ -25,7 +26,7 @@ derive_more = { workspace = true }
 rand = { workspace = true }
 indexmap = { workspace = true }
 bytes = { workspace = true }
-futures-util = "0.3.34"
+futures-util = "0.3"
 
 #-- Async
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
