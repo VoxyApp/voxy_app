@@ -95,7 +95,7 @@ async fn server(address: String) -> Result<()> {
                             }
 
                             // Логируем статистику каждые 100 пакетов
-                            if voice_count + heartbeat_count > 0 && (voice_count + heartbeat_count) % 100 == 0 {
+                            if voice_count + heartbeat_count > 0 && (voice_count + heartbeat_count) % 500 == 0 {
                                 let stats = datagram.stats();
                                 info!(
                                     "📊 Stats: voice={}, heartbeat={}, recv={}, sent={}, errors={}",

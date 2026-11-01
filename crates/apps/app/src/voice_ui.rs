@@ -77,6 +77,7 @@ impl VoiceUiState {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         ui.heading("🎙 Голосовой канал");
+        ui.label(&self.address);
         ui.separator();
 
         // --- Канал ---

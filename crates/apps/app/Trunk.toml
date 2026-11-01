@@ -4,3 +4,8 @@
 
 [build]
 filehash = false
+
+[serve]
+addresses = ["192.168.0.151", "127.0.0.1"]
+tls_cert_path = "./.certs/cert.pem"
+tls_key_path = "./.certs/key.pem"

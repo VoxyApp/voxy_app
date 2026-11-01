@@ -92,8 +92,6 @@ fn run_app(app: VoxyApp) -> eframe::Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let address = env::var("ADDRESS").unwrap_or("https://127.0.0.1:54321".to_string());
-
     #[cfg(not(target_arch = "wasm32"))]
     tracing_subscriber::fmt()
         .with_env_filter("debug")
@@ -102,6 +100,12 @@ async fn main() -> Result<()> {
 
     #[cfg(target_arch = "wasm32")]
     tracing_wasm::set_as_global_default();
+
+    let address = option_env!("ADDRESS")
+        .unwrap_or("https://127.0.0.1:54321")
+        .to_string();
+
+    info!("SFU on address: {}", address);
 
     let app = VoxyApp::default().with_address(address);
 
