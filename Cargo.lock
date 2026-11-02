@@ -8081,6 +8081,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vibraudio-core",
+ "vibraudio-ringbuffer",
  "wasm-bindgen",
  "web-sys",
 ]
