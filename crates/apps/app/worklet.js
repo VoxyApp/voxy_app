@@ -8,7 +8,7 @@ function ensureInit(module, memory) {
     }
 }
 
-// Должно совпадать с MAX_FRAMES в crates/libs/vibraudio-web/src/backend.rs
+// Must match MAX_FRAMES in crates/libs/vibraudio-web/src/backend.rs
 const MAX_FRAMES = 256;
 
 class CaptureProcessor extends AudioWorkletProcessor {
@@ -18,7 +18,6 @@ class CaptureProcessor extends AudioWorkletProcessor {
         ensureInit(module, memory);
         this.mem = memory;
         this.inPtr = bindgen.input_ptr();
-        // View создаётся ОДИН РАЗ. Данные не копируются — это окно в wasm-память.
         this._buf = new Float32Array(this.mem.buffer, this.inPtr, MAX_FRAMES * 2);
         this._logged = false;
     }
@@ -41,7 +40,8 @@ class CaptureProcessor extends AudioWorkletProcessor {
             frames = MAX_FRAMES;
         }
 
-        // Если memory.grow случился — view detached, пересоздаём.
+        // Safety: if memory.grow happened after construction, the view
+        // is detached. byteLength === 0 is the only reliable signal.
         if (this._buf.buffer.byteLength === 0) {
             console.error('CaptureProcessor: detached buffer, recreating view');
             this._buf = new Float32Array(this.mem.buffer, this.inPtr, MAX_FRAMES * 2);
@@ -99,8 +99,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
             outR[i] = buf[i * 2 + 1];
         }
 
-        // Если выход моно (outR === outL) — восстанавливаем левый канал,
-        // иначе второй проход затёр его правым.
+        // Mono output: outR === outL, second pass overwrote left channel.
         if (output.length === 1) {
             for (let i = 0; i < frames; i++) {
                 outL[i] = buf[i * 2];
