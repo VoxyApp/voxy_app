@@ -17,7 +17,7 @@ target/
 !.cargo/
 !.sqlx/
 crates/libs/vibraudio
-crates/libs/vibravideo
+crates/libs/vibravidio
 crates/old/
 audio/
 keys/

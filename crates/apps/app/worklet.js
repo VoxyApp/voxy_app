@@ -19,10 +19,14 @@ class CaptureProcessor extends AudioWorkletProcessor {
     process(inputs) {
         const input = inputs[0];
         if (!input || !input[0]) return true;
-        const inCh = input[0];
-        const frames = inCh.length;
-        const buf = new Float32Array(this.mem.buffer, this.inPtr, frames);
-        buf.set(inCh);
+        const inL = input[0];
+        const inR = input[1] || inL;
+        const frames = inL.length;
+        const buf = new Float32Array(this.mem.buffer, this.inPtr, frames * 2);
+        for (let i = 0; i < frames; i++) {
+            buf[i * 2] = inL[i];
+            buf[i * 2 + 1] = inR[i];
+        }
         bindgen.capture_process(frames);
         return true;
     }
@@ -39,15 +43,18 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     process(_inputs, outputs) {
         const output = outputs[0];
         if (!output || !output[0]) return true;
-        const outCh = output[0];
-        const frames = outCh.length;
+        const outL = output[0];
+        const outR = output[1] || outL;
+        const frames = outL.length;
         bindgen.playback_process(frames);
-        const buf = new Float32Array(this.mem.buffer, this.outPtr, frames);
-        outCh.set(buf);
-        if (output[1]) output[1].set(buf);
+        const buf = new Float32Array(this.mem.buffer, this.outPtr, frames * 2);
+        for (let i = 0; i < frames; i++) {
+            outL[i] = buf[i * 2];
+            outR[i] = buf[i * 2 + 1];
+        }
         return true;
     }
 }
 
-registerProcessor('vibraudio-capture',  CaptureProcessor);
+registerProcessor('vibraudio-capture', CaptureProcessor);
 registerProcessor('vibraudio-playback', PlaybackProcessor);

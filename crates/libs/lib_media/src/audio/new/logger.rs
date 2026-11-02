@@ -50,7 +50,7 @@ impl AudioLogger {
                 total_samples += samples as u64;
 
                 // Логируем не каждый фрейм, чтобы не заспамить консоль
-                if seq % 50 == 0 && peak > 0.01 {
+                if seq % 500 == 0 && peak > 0.01 {
                     debug!(
                         ?identity,
                         seq,
@@ -62,17 +62,6 @@ impl AudioLogger {
                         total_samples,
                         "🎧 {} frame",
                         self.name
-                    );
-                }
-
-                if seq % 500 == 0 {
-                    info!(
-                        ?identity,
-                        seq,
-                        total_samples,
-                        peak = format!("{peak:.4}").as_str(),
-                        "🎧 {} summary",
-                        self.name,
                     );
                 }
             }
