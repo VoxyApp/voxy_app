@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::Result;
 use webtrans::{ClientBuilder, CongestionControl};
 
 impl super::QuicClient {

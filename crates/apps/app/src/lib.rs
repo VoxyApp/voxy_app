@@ -4,9 +4,10 @@
 mod config;
 mod error;
 
-pub mod audio;
+pub mod components;
 pub mod docked;
-pub mod runtime;
+pub mod media;
+pub mod video_ui;
 pub mod voice_ui;
 
 // -- Flatten

@@ -1,35 +1,26 @@
-use lib_protocol::{
-    PermMask,
-    crypto::random::Random,
-    identifiers::{ClientId, IdUuid, KeyId, SessionId, TenantId, TokenId, UserId},
-};
-use lib_token::{
-    Attributes, Token,
-    keystore::{KeyFile, KeyStore, KeyStoreConfig},
-    payload::{AccessPayload, PayloadTrait},
-};
-use std::path::PathBuf;
-
-use lib_utils::time::{Instant, SystemTime, UNIX_EPOCH};
-
-#[cfg(all(
-    target_family = "wasm",
-    target_vendor = "unknown",
-    target_os = "unknown"
-))]
-use tokio_with_wasm as tokio;
-
-#[cfg(not(all(
-    target_family = "wasm",
-    target_vendor = "unknown",
-    target_os = "unknown"
-)))]
-use tokio;
-
 pub type Result<T> = core::result::Result<T, Box<dyn std::error::Error>>;
 
+#[cfg(not(feature = "file"))]
+fn main() {
+    panic!("shoud enable `file` feature")
+}
+
 #[tokio::main]
+#[cfg(feature = "file")]
 async fn main() -> Result<()> {
+    use lib_protocol::{
+        PermMask,
+        crypto::random::Random,
+        identifiers::{ClientId, IdUuid, KeyId, SessionId, TenantId, TokenId, UserId},
+    };
+    use lib_token::{
+        Attributes, Token,
+        keystore::{KeyFile, KeyStore, KeyStoreConfig},
+        payload::{AccessPayload, PayloadTrait},
+    };
+    use lib_utils::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::path::PathBuf;
+
     let total_start = Instant::now();
 
     // =========================================================================

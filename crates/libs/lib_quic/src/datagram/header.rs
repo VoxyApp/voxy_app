@@ -1,6 +1,6 @@
 use lib_protocol::Identity;
 
-use crate::datagram::{DatagramFlags, DatagramType, Slot};
+use crate::datagram::{DatagramFlags, DatagramType};
 use crate::{Error, Result};
 
 // Константы для флагов и минимальных размеров

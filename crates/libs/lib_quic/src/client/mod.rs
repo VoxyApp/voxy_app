@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::Result;
 use lib_crypto::hash::Sha256Hash;
 use tracing::info;
 use url::Url;
@@ -7,11 +7,13 @@ use webtrans::{Client, Session};
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 #[cfg(target_arch = "wasm32")]
+#[allow(unused)]
 pub use wasm::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(unused)]
 pub use native::*;
 
 pub struct QuicClient {

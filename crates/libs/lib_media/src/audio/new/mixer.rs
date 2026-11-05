@@ -1,7 +1,4 @@
-use crate::audio::{
-    codec::OPUS_FRAME_SIZE,
-    kind::{AudioStream, AudioStreamAsync},
-};
+use crate::audio::{codec::OPUS_FRAME_SIZE, kind::AudioStream};
 use lib_protocol::Identity;
 use std::collections::HashMap;
 use vibraudio::ringbuffer::{BufferReader, BufferWriter};
@@ -36,7 +33,7 @@ pub struct MixerReceiver {
     receiver: AudioStream,
 
     #[cfg(target_arch = "wasm32")]
-    receiver: AudioStreamAsync,
+    receiver: crate::audio::kind::AudioStreamAsync,
 }
 
 impl MixerReceiver {

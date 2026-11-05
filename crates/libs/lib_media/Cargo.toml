@@ -17,6 +17,7 @@ mp3 = ["vibraudio/mp3"]
 [dependencies]
 # -- External
 vibraudio = { workspace = true }
+vibravidio = { workspace = true }
 
 lib_protocol = {
     workspace = true,
@@ -68,3 +69,4 @@ tokio_with_wasm = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

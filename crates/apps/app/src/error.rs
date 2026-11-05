@@ -1,7 +1,7 @@
 //! Main Crate Error
 
 use derive_more::derive::From;
-use lib_media::vibraudio;
+use lib_media::{vibraudio, vibravidio};
 
 pub type Result<T> = core::result::Result<T, Error>;
 
@@ -16,6 +16,9 @@ pub enum Error {
 
     #[from]
     Vibraudio(vibraudio::core::Error),
+
+    #[from]
+    Vibravidio(vibravidio::core::Error),
 
     #[from]
     Media(lib_media::Error),

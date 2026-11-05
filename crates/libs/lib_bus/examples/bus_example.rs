@@ -6,23 +6,6 @@
 use lib_bus::prelude::*;
 use lib_protocol::{Identity, Slot, Ssrc, bytes::Bytes};
 use lib_thread::Priority;
-use tracing_subscriber::{
-    EnvFilter, fmt::format::FmtSpan, layer::SubscriberExt, util::SubscriberInitExt,
-};
-
-#[cfg(all(
-    target_family = "wasm",
-    target_vendor = "unknown",
-    target_os = "unknown"
-))]
-use tokio_with_wasm as tokio;
-
-#[cfg(not(all(
-    target_family = "wasm",
-    target_vendor = "unknown",
-    target_os = "unknown"
-)))]
-use tokio;
 
 // ============================================================
 // 1. Payload: AudioFrame

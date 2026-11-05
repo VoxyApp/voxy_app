@@ -1,6 +1,6 @@
 use super::Result;
 use crate::{Error, header::PayloadType};
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use lib_protocol::identifiers::{IdUuid, TokenId};
 use lib_utils::time::Timestamp;
 use lib_utils::time::{Duration, SystemTime, UNIX_EPOCH};

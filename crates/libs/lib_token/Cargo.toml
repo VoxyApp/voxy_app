@@ -11,6 +11,7 @@ repository.workspace = true
 [[bench]]
 name = "token_bench"
 harness = false
+features = ["bench"]
 
 [features]
 default = []

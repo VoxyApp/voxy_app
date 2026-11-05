@@ -22,10 +22,7 @@ use lib_quic::datagram::ReceivedDatagram;
 use lib_quic::datagram::{Datagram, DatagramType};
 use std::collections::HashMap;
 use tracing::warn;
-use vibraudio::{
-    core::Channels,
-    thread::{Priority, set_thread_priority},
-};
+use vibraudio::core::Channels;
 
 #[cfg(not(target_arch = "wasm32"))]
 use lib_utils::thread;
@@ -44,6 +41,7 @@ pub struct NetSource {
 }
 
 pub struct NetSourceHandle {
+    #[allow(unused)]
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -92,31 +90,19 @@ impl NetSource {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub struct NetReceiverHandle {
+    #[allow(unused)]
+    #[cfg(not(target_arch = "wasm32"))]
     handle: thread::JoinHandle<()>,
-    tx: DatagramSender,
-    identity: Identity,
-}
-
-#[cfg(target_arch = "wasm32")]
-pub struct NetReceiverHandle {
+    #[cfg(target_arch = "wasm32")]
     handle: tokio::task::JoinHandle<()>,
     tx: DatagramSender,
+    #[allow(unused)]
     identity: Identity,
 }
 
 // One per every network slot
-pub struct NetReceiver<const FRAME_SIZE: usize> {
-    identity: Identity,
-    // net -> bus
-    send: AudioPublisher,
-    // incoming datagrams
-    recv: DatagramReceiver,
-    audio_jitter: processing::jitter::JitterBuffer<FRAME_SIZE>,
-    net_jitter: lib_quic::datagram::jitter::JitterBuffer,
-    decoder: OpusDecoder,
-}
+pub struct NetReceiver<const FRAME_SIZE: usize>;
 
 impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -218,10 +204,12 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
 }
 
 pub struct NetworkSenderHandle {
+    #[allow(unused)]
     handle: tokio::task::JoinHandle<()>,
 }
 
 pub struct NetworkSender {
+    #[allow(unused)]
     identity: Identity,
     dtg_send: Datagram,
     encoder: OpusEncoder,

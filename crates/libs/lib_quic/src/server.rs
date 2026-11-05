@@ -10,6 +10,7 @@ use webtrans::quinn::{Server, ServerBuilder, Session};
 
 pub struct QuicServer {
     server: Server,
+    #[allow(unused)]
     addr: SocketAddr,
 }
 

@@ -3676,6 +3676,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4029,6 +4031,7 @@ dependencies = [
  "derive_more",
  "enum_dispatch",
  "futures",
+ "image",
  "lib_bus",
  "lib_protocol",
  "lib_quic",
@@ -4050,6 +4053,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vibraudio",
+ "vibravidio",
  "winapi",
 ]
 
@@ -8086,6 +8090,68 @@ dependencies = [
  "vibraudio-ringbuffer",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "vibravidio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "derive_more",
+ "tokio",
+ "tokio_with_wasm",
+ "tracing",
+ "tracing-subscriber",
+ "vibravidio-core",
+ "vibravidio-ringbuffer",
+ "vibravidio-thread",
+ "vibravidio-v4l2",
+]
+
+[[package]]
+name = "vibravidio-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "derive_more",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "vibravidio-ringbuffer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "derive_more",
+ "tracing",
+ "tracing-subscriber",
+ "vibravidio-core",
+]
+
+[[package]]
+name = "vibravidio-thread"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "derive_more",
+ "tracing",
+ "tracing-subscriber",
+ "vibravidio-core",
+ "wasm_thread",
+ "winapi",
+]
+
+[[package]]
+name = "vibravidio-v4l2"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "derive_more",
+ "tracing",
+ "tracing-subscriber",
+ "vibravidio-core",
 ]
 
 [[package]]

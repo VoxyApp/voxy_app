@@ -11,7 +11,6 @@ use std::{hint::black_box, time::Duration};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 
 use common::{AudioBus, pub_identity, sub_identity};
-use lib_bus::prelude::*;
 
 /// Полный жизненный цикл: spawn шины → add_publisher → shutdown.
 /// Доминируется `thread::spawn` микрошины (~1 мс).

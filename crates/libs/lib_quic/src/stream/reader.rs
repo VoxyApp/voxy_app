@@ -1,9 +1,7 @@
 use super::{Error, Result};
-use crate::runtime::*;
 use crate::stream::HEADER_SIZE;
 use bytes::{Buf, Bytes, BytesMut};
 use lib_protocol::{Message, StreamType, identifiers::StreamId};
-use lib_utils::runtime::AsyncReadExt;
 use serde::de::DeserializeOwned;
 use tracing::warn;
 use webtrans::RecvStream;
@@ -68,6 +66,9 @@ impl<const N: usize> QuicStreamReader<N> {
     }
 
     async fn read_more(&mut self) -> Result<()> {
+        #[allow(unused)]
+        use lib_utils::runtime::AsyncReadExt;
+
         if self.buf.capacity() < Self::TOTAL_CAPACITY {
             self.buf.reserve(Self::TOTAL_CAPACITY - self.buf.len());
         }

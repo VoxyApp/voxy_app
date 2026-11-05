@@ -254,6 +254,7 @@ impl KeyStore {
     }
 }
 
+#[cfg(feature = "file")]
 fn path_from_kind(dir: &PathBuf, kind: &KeyKind) -> Result<PathBuf> {
     let Some(path) = &kind.path else {
         return Err(Error::KeyPathNotSet);

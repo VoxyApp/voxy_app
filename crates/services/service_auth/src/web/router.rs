@@ -208,7 +208,7 @@ mod tests {
 
         // Готовим client_id и кладём его в allow-list
         let client_id = lib_protocol::identifiers::ClientId::now_v7();
-        let mut clients_cache = ClientsCache::default();
+        let clients_cache = ClientsCache::default();
         clients_cache.add(TenantId::SERVICE, client_id);
         let state = crate::state::AppState {
             clients_cache,

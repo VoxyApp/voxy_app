@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 use crate::audio::{
     OPUS_SAMPLE_RATE,
     converters::{

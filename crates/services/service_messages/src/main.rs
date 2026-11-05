@@ -4,11 +4,10 @@ use lib_quic::Session;
 use lib_quic::server::QuicServer;
 use lib_quic::tls::TlsLoader;
 use lib_utils::time::Duration;
-use service_messages::{Error, Result};
+use service_messages::Result;
 use service_messages::{init, service_config};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::net::TcpListener;
 use tokio::signal;
 use tracing::info;
 
@@ -32,7 +31,7 @@ async fn main() -> Result<()> {
     // tracing::info!("✅ Redis ready");
 
     // ---- KeyStore ----
-    let ks = Arc::new(init::init_keystore(&config.KEYS_FOLDER).await?);
+    let _ks = Arc::new(init::init_keystore(&config.KEYS_FOLDER).await?);
     tracing::info!("🔑 KeyStore ready");
 
     // ---- Caches ----
@@ -64,13 +63,12 @@ async fn handle_connection(session: Session, _state: ()) -> lib_quic::Result<()>
 
     // create control stream
 
-    loop {}
-
     info!("👋 Client disconnected.");
 
     Ok(())
 }
 
+#[allow(unused)]
 async fn shutdown_signal() {
     let ctrl_c = async {
         signal::ctrl_c()

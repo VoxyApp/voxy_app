@@ -27,7 +27,7 @@ lib_crypto = { workspace = true }
 lib_utils = { workspace = true }
 lib_common = { workspace = true }
 lib_auth = { workspace = true }
-lib_token = { workspace = true }
+lib_token = { workspace = true, features = ["file"] }
 lib_sqlx = { workspace = true, features = ["filter"] }
 
 # -- Async

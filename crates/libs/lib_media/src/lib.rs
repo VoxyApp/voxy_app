@@ -8,11 +8,15 @@ pub mod clock;
 pub mod runtime;
 
 pub mod audio;
-// mod video;
+pub mod video;
 // mod files;
 
 pub mod bus {
     pub use lib_bus::*;
+}
+
+pub mod vibravidio {
+    pub use vibravidio::*;
 }
 
 pub mod vibraudio {

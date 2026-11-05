@@ -1,7 +1,7 @@
 use super::Result;
-use lib_protocol::{Identity, Slot, Ssrc};
-use std::sync::Arc;
+use lib_protocol::{Identity, Slot};
 use lib_utils::time::Duration;
+use std::sync::Arc;
 use webtrans::Session;
 
 pub mod fragmentation;
@@ -173,11 +173,12 @@ impl Datagram {
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod tests {
+    use lib_protocol::Ssrc;
+    use lib_utils::time::Duration;
     use std::net::SocketAddr;
     use std::path::Path;
     use std::sync::Once;
     use std::sync::atomic::Ordering;
-    use lib_utils::time::Duration;
 
     use tokio::time;
     use tracing::info;
@@ -209,9 +210,6 @@ mod tests {
         {
             return QuicClient::new().unwrap();
         }
-
-        #[allow(unreachable_code)]
-        unreachable!()
     }
 
     fn url_for(addr: SocketAddr) -> Url {
@@ -310,7 +308,10 @@ mod tests {
 
         for i in 0..5 {
             let payload = format!("Packet {}", i);
-            datagram.send_opus(payload.as_bytes(), identity).await.unwrap();
+            datagram
+                .send_opus(payload.as_bytes(), identity)
+                .await
+                .unwrap();
 
             let received = datagram
                 .receive_timeout(Duration::from_secs(2))
@@ -340,7 +341,8 @@ mod tests {
                 DatagramFlags::empty(),
                 DatagramType::Voice,
                 identity,
-            ).await
+            )
+            .await
             .unwrap();
 
         let mut assembler = FragmentAssembler::new();
@@ -389,8 +391,14 @@ mod tests {
         let mut datagram = Datagram::new(session).with_opus(identity.slot());
 
         datagram.send_opus(b"normal", identity).await.unwrap();
-        datagram.send_opus_keyframe(b"keyframe", identity).await.unwrap();
-        datagram.send_opus_with_fec(b"with fec", identity).await.unwrap();
+        datagram
+            .send_opus_keyframe(b"keyframe", identity)
+            .await
+            .unwrap();
+        datagram
+            .send_opus_with_fec(b"with fec", identity)
+            .await
+            .unwrap();
 
         assert_eq!(
             datagram.stats().packets_sent.load(Ordering::Relaxed),

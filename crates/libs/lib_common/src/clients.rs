@@ -2,7 +2,7 @@
 
 use dashmap::DashSet;
 use lib_protocol::identifiers::{ClientId, TenantId};
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Debug, Default)]
 struct ClientsCacheInner {
@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn add_remove_contains() {
-        let mut set = ClientsCache::default();
+        let set = ClientsCache::default();
         let tenant_id = TenantId::new(3);
         let c1 = ClientId::now_v7();
         let c2 = ClientId::now_v7();
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn add_remove_contains_cross_tenant() {
-        let mut set = ClientsCache::default();
+        let set = ClientsCache::default();
 
         let ta = TenantId::new(3);
         let tb = TenantId::new(4);
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn add_is_idempotent_within_tenant() {
-        let mut set = ClientsCache::default();
+        let set = ClientsCache::default();
         let t = TenantId::new(3);
         let c = ClientId::now_v7();
 

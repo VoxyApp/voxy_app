@@ -3,7 +3,7 @@ use lib_utils::thread;
 use lib_utils::time::{Duration, Instant};
 use std::sync::{
     Arc, Condvar, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 pub struct MediaClock {

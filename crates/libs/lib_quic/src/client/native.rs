@@ -1,4 +1,4 @@
-use crate::{Error, Result, tls::TlsLoader};
+use crate::{Result, tls::TlsLoader};
 use lib_utils::time::Duration;
 use std::path::Path;
 use webtrans::{ClientBuilder, CongestionControl, quinn::quinn::TransportConfig};

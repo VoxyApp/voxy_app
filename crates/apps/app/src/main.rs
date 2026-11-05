@@ -1,27 +1,8 @@
-use std::env;
-
+use app::Result;
 use app::docked::VoxyApp;
-use app::{Error, Result};
-use eframe::{SurfaceConfig, egui};
-use lib_media::audio::OPUS_SAMPLE_RATE;
-use lib_media::audio::encoder::opus::OpusEncoder;
-use lib_media::audio::new::mic::MicSource;
-use lib_media::audio::new::mixer::{MixerReceiver, SubMixerTrack, TRACK_BUFFER_SIZE};
-use lib_media::audio::new::net::{NetReceiver, NetSource, NetworkSender};
-use lib_media::audio::new::speakers::SpeakersSink;
-use lib_media::clock::MediaClock;
-use lib_media::vibraudio::core::{AudioConfig, Channels};
-use lib_media::vibraudio::devices::{Mic, Speakers};
-use lib_media::vibraudio::ringbuffer;
-use lib_media::vibraudio::thread::Priority;
-use lib_media::{bus::Bus, runtime::*};
-use lib_media::{runtime::*, vibraudio};
-use lib_protocol::{Identity, Slot, Ssrc};
-use lib_quic::client::QuicClient;
-use lib_quic::datagram::Datagram;
-use lib_utils::thread;
-use lib_utils::time::Duration;
-use tracing::{error, info};
+use eframe::egui;
+use lib_media::runtime::*;
+use tracing::info;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_native(app: VoxyApp) -> eframe::Result<()> {
@@ -86,8 +67,6 @@ fn run_app(app: VoxyApp) -> eframe::Result<()> {
     {
         return run_native(app);
     }
-
-    unreachable!("should be one of the targets above")
 }
 
 #[tokio::main]
@@ -107,8 +86,7 @@ async fn main() -> Result<()> {
 
     info!("SFU on address: {}", address);
 
-    let app = VoxyApp::default().with_address(address);
-
+    let app = VoxyApp::new(address);
     run_app(app)?;
 
     Ok(())

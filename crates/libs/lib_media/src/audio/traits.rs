@@ -1,6 +1,5 @@
 use lib_utils::thread;
 use tracing::{error, info};
-use vibraudio::core::Channels;
 use vibraudio::thread::Priority;
 
 #[cfg(target_os = "windows")]

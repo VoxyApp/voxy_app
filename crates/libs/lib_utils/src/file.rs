@@ -1,7 +1,7 @@
 use bytes::{Bytes, BytesMut};
 use std::{fmt::Debug, path::Path};
 use tokio;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::AsyncReadExt;
 use tracing::debug;
 
 pub async fn read_string(filename: impl AsRef<Path> + Debug) -> Result<String, std::io::Error> {

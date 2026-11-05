@@ -1,5 +1,7 @@
 use egui_dock::{DockArea, DockState, Style, TabViewer};
 
+use crate::media::MediaController;
+use crate::video_ui::VideoUiState;
 use crate::voice_ui::VoiceUiState;
 
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
@@ -8,6 +10,7 @@ enum Tab {
     Editor(String),
     Inspector,
     Voice,
+    Video,
 }
 
 #[derive(Clone, Debug)]
@@ -25,10 +28,13 @@ struct AppState {
     show_floating_window: bool,
     editor_counter: usize,
     voice: VoiceUiState,
+    video: VideoUiState,
 }
 
-impl Default for AppState {
-    fn default() -> Self {
+impl AppState {
+    /// Без `video_stream` — stream приходит из `MediaController::poll()`
+    /// в `VoxyApp::logic`, тогда и вызывается `video.replace_stream(...)`.
+    pub fn new() -> Self {
         let mut state = Self {
             cards: Vec::new(),
             next_id: 1,
@@ -36,15 +42,14 @@ impl Default for AppState {
             show_floating_window: false,
             editor_counter: 0,
             voice: VoiceUiState::default(),
+            video: VideoUiState::empty(),
         };
         for i in 0..5 {
             state.spawn_card(Tab::Explorer, format!("Item #{i}"));
         }
         state
     }
-}
 
-impl AppState {
     fn spawn_card(&mut self, owner: Tab, title: String) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -72,8 +77,11 @@ impl AppState {
     }
 }
 
+/// Viewer получает `media` — чтобы голосовой и видео-табы могли
+/// дёргать `request_audio_connect` / `request_video_connect` / `disconnect_*`.
 struct VoxyTabViewer<'a> {
     state: &'a mut AppState,
+    media: &'a mut MediaController,
 }
 
 impl<'a> TabViewer for VoxyTabViewer<'a> {
@@ -89,6 +97,7 @@ impl<'a> TabViewer for VoxyTabViewer<'a> {
             Tab::Editor(name) => format!("📝 {name}").into(),
             Tab::Inspector => "🔍 Inspector".into(),
             Tab::Voice => "🎙 Voice".into(),
+            Tab::Video => "🎥 Video".into(),
         }
     }
 
@@ -97,7 +106,8 @@ impl<'a> TabViewer for VoxyTabViewer<'a> {
             Tab::Explorer => self.ui_explorer(ui),
             Tab::Editor(name) => self.ui_editor(ui, &name),
             Tab::Inspector => self.ui_inspector(ui),
-            Tab::Voice => self.state.voice.ui(ui),
+            Tab::Voice => self.state.voice.ui(ui, self.media),
+            Tab::Video => self.state.video.ui(ui, self.media),
         }
     }
 
@@ -189,18 +199,18 @@ fn draw_draggable_card(ui: &mut egui::Ui, state: &mut AppState, card: &Card, own
 pub struct VoxyApp {
     state: AppState,
     dock: DockState<Tab>,
+    media: MediaController,
 }
 
 impl VoxyApp {
-    pub fn with_address(mut self, address: String) -> Self {
-        self.state.voice.address = address;
-        self
-    }
-}
+    /// `new(address)` — без `video_stream`.
+    /// `MediaController` создаётся сразу, но **не подключается**:
+    /// подключение только по кнопке «Подключиться» / «Включить камеру».
+    pub fn new(address: String) -> Self {
+        let mut state = AppState::new();
+        state.voice.address = address.clone();
 
-impl Default for VoxyApp {
-    fn default() -> Self {
-        let mut dock = DockState::new(vec![Tab::Voice, Tab::Explorer]);
+        let mut dock = DockState::new(vec![Tab::Voice, Tab::Video, Tab::Explorer]);
         let surface = dock.main_surface_mut();
 
         let [_explorer, right] = surface.split_right(
@@ -211,14 +221,25 @@ impl Default for VoxyApp {
         let [_editor, _inspector] = surface.split_right(right, 0.65, vec![Tab::Inspector]);
 
         Self {
-            state: AppState::default(),
+            state,
             dock,
+            media: MediaController::spawn(address),
         }
     }
 }
 
 impl eframe::App for VoxyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // UI читает кадр (если writer уже положил).
+        self.state.video.tick(ctx);
+
+        // poll() возвращает Some(stream) когда video подключилось.
+        // Внутри он же обновляет audio_status/video_status.
+        if let Some(stream) = self.media.poll() {
+            self.state.video.attach(ctx, stream);
+        }
+
+        // Dragging — без изменений.
         if ctx.input(|i| i.pointer.any_released()) {
             if let Some(card_id) = self.state.dragging.take() {
                 if let Some((_rect, tab)) = self.dock.find_active_focused() {
@@ -270,6 +291,7 @@ impl eframe::App for VoxyApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let mut viewer = VoxyTabViewer {
                 state: &mut self.state,
+                media: &mut self.media,
             };
             DockArea::new(&mut self.dock)
                 .style(Style::from_egui(ui.style()))

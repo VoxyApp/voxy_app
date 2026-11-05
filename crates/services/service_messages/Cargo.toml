@@ -29,7 +29,7 @@ lib_quic = { workspace = true, features = ["server"] }
 lib_nats = { workspace = true }
 lib_crypto = { workspace = true }
 lib_common = { workspace = true }
-lib_token = { workspace = true }
+lib_token = { workspace = true, features = ["file"] }
 lib_utils = { workspace = true }
 
 # -- Async

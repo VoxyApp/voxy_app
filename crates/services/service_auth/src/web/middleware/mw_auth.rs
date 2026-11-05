@@ -233,7 +233,6 @@ mod tests {
         identifiers::{ClientId, IdUuid, SessionId, TenantId},
     };
     use lib_token::payload::{AccessPayload, RefreshPayload};
-    use std::sync::Arc;
 
     async fn access_token(ks: &KeyStore, client_id: ClientId, tenant_id: TenantId) -> String {
         let payload = AccessPayload::now(

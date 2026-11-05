@@ -1,10 +1,9 @@
 //! Startup initializers: KeyStore, tenant cache, allowed-clients cache.
 
-use std::collections::HashSet;
-use std::sync::Arc;
-
+use crate::consts::key_id;
+use crate::db::models::tenant::DbTenantInit;
+use crate::error::{Error, Result};
 use dashmap::DashSet;
-use grapple_db::redis::Client as RedisClient;
 use lib_common::{clients::ClientsCache, tenants::TenantCache};
 use lib_protocol::{
     identifiers::{ClientId, TenantId},
@@ -16,10 +15,6 @@ use lib_token::keystore::{KeyFile, KeyStore, KeyStoreConfig};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-
-use crate::consts::key_id;
-use crate::db::models::tenant::DbTenantInit;
-use crate::error::{Error, Result};
 
 pub fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {

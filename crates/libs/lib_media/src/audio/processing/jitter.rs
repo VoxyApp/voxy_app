@@ -132,6 +132,7 @@ impl<const FRAME_SIZE: usize> JitterBuffer<FRAME_SIZE> {
     }
 }
 
+#[allow(unused)]
 #[derive(Debug, Clone)]
 pub struct NetworkStats {
     // Кольцевой буфер для последних 100 задержек
@@ -147,6 +148,7 @@ pub struct NetworkStats {
     lost_packets: u64,
 }
 
+#[allow(unused)]
 impl NetworkStats {
     pub fn new() -> Self {
         Self {
