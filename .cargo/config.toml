@@ -10,7 +10,7 @@ win = "check --target x86_64-pc-windows-msvc"
 wasm = "check --target wasm32-unknown-unknown"
 
 [unstable]
-# build-std = ["std", "panic_abort"]
+build-std = ["std", "panic_abort"]
 
 [target.wasm32-unknown-unknown]
 rustflags = [
