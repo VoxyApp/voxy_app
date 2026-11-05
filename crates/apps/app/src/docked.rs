@@ -1,7 +1,7 @@
 use egui_dock::{DockArea, DockState, Style, TabViewer};
 
 use crate::media::MediaController;
-use crate::video_ui::VideoUiState;
+use crate::video_ui::{VideoUiKind, VideoUiState};
 use crate::voice_ui::VoiceUiState;
 
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
@@ -10,7 +10,8 @@ enum Tab {
     Editor(String),
     Inspector,
     Voice,
-    Video,
+    Camera,
+    Screen,
 }
 
 #[derive(Clone, Debug)]
@@ -28,7 +29,8 @@ struct AppState {
     show_floating_window: bool,
     editor_counter: usize,
     voice: VoiceUiState,
-    video: VideoUiState,
+    camera: VideoUiState,
+    screen: VideoUiState,
 }
 
 impl AppState {
@@ -42,7 +44,8 @@ impl AppState {
             show_floating_window: false,
             editor_counter: 0,
             voice: VoiceUiState::default(),
-            video: VideoUiState::empty(),
+            camera: VideoUiState::new(VideoUiKind::Camera),
+            screen: VideoUiState::new(VideoUiKind::Screen),
         };
         for i in 0..5 {
             state.spawn_card(Tab::Explorer, format!("Item #{i}"));
@@ -97,17 +100,19 @@ impl<'a> TabViewer for VoxyTabViewer<'a> {
             Tab::Editor(name) => format!("📝 {name}").into(),
             Tab::Inspector => "🔍 Inspector".into(),
             Tab::Voice => "🎙 Voice".into(),
-            Tab::Video => "🎥 Video".into(),
+            Tab::Camera => "🎥 Camera".into(),
+            Tab::Screen => "🖥 Screen".into(),
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
-        match tab.clone() {
+        match tab {
             Tab::Explorer => self.ui_explorer(ui),
             Tab::Editor(name) => self.ui_editor(ui, &name),
             Tab::Inspector => self.ui_inspector(ui),
             Tab::Voice => self.state.voice.ui(ui, self.media),
-            Tab::Video => self.state.video.ui(ui, self.media),
+            Tab::Camera => self.state.camera.ui(ui, self.media),
+            Tab::Screen => self.state.screen.ui(ui, self.media),
         }
     }
 
@@ -210,7 +215,7 @@ impl VoxyApp {
         let mut state = AppState::new();
         state.voice.address = address.clone();
 
-        let mut dock = DockState::new(vec![Tab::Voice, Tab::Video, Tab::Explorer]);
+        let mut dock = DockState::new(vec![Tab::Voice, Tab::Camera, Tab::Screen, Tab::Explorer]);
         let surface = dock.main_surface_mut();
 
         let [_explorer, right] = surface.split_right(
@@ -230,16 +235,27 @@ impl VoxyApp {
 
 impl eframe::App for VoxyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // UI читает кадр (если writer уже положил).
-        self.state.video.tick(ctx);
+        // 1. Дренирует update-канал: обновляет audio/camera/screen статусы,
+        //    копит готовые стримы в `camera_stream` / `screen_stream`.
+        self.media.poll();
 
-        // poll() возвращает Some(stream) когда video подключилось.
-        // Внутри он же обновляет audio_status/video_status.
-        if let Some(stream) = self.media.poll() {
-            self.state.video.attach(ctx, stream);
+        // 2. UI читает кадры (если writer уже положил в watch).
+        //    Возвращаемое значение не нужно: texture.update сам решает,
+        //    когда `load_texture`/`set`.
+        self.state.camera.tick(ctx);
+        self.state.screen.tick(ctx);
+
+        // 3. Стримы приходят один раз на «Ready» — attach ровно один раз.
+        //    `take_*_stream()` забирает и обнуляет поле в контроллере,
+        //    так что повторный вызов вернёт None.
+        if let Some(stream) = self.media.take_camera_stream() {
+            self.state.camera.attach(ctx, stream);
+        }
+        if let Some(stream) = self.media.take_screen_stream() {
+            self.state.screen.attach(ctx, stream);
         }
 
-        // Dragging — без изменений.
+        // 4. Dragging
         if ctx.input(|i| i.pointer.any_released()) {
             if let Some(card_id) = self.state.dragging.take() {
                 if let Some((_rect, tab)) = self.dock.find_active_focused() {

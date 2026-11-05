@@ -1,5 +1,6 @@
-//! Единый контроллер: одна QUIC-сессия, два независимых pipeline'а.
-//! Сессия создаётся при первом `Enable*` и переиспользуется вторым.
+//! Единый контроллер: одна QUIC-сессия, три независимых pipeline'а
+//! (audio, camera, screen). Сессия создаётся при первом `Enable*`
+//! и переиспользуется остальными.
 
 use lib_media::video::kind::VideoStream;
 use lib_quic::Session;
@@ -7,8 +8,9 @@ use tokio::sync::mpsc;
 use tracing::{error, info};
 
 use super::audio::{AudioRig, run_audio};
+use super::camera::{CameraRig, run_camera};
 use super::connection::connect;
-use super::video::{VideoRig, run_video};
+use super::screen::{ScreenRig, run_screen};
 
 use lib_quic::client::QuicClient;
 
@@ -29,15 +31,19 @@ pub enum VideoStatus {
 enum Cmd {
     EnableAudio,
     DisableAudio,
-    EnableVideo,
-    DisableVideo,
+    EnableCamera,
+    DisableCamera,
+    EnableScreen,
+    DisableScreen,
 }
 
 enum Update {
     AudioReady,
     AudioFailed(String),
-    VideoReady(VideoStream),
-    VideoFailed(String),
+    CameraReady(VideoStream),
+    CameraFailed(String),
+    ScreenReady(VideoStream),
+    ScreenFailed(String),
 }
 
 pub struct MediaController {
@@ -45,7 +51,13 @@ pub struct MediaController {
     update_rx: mpsc::Receiver<Update>,
 
     audio_status: AudioStatus,
-    video_status: VideoStatus,
+    camera_status: VideoStatus,
+    screen_status: VideoStatus,
+
+    /// Готовые стримы, накопленные `poll()`. Забираются через `take_*`.
+    camera_stream: Option<VideoStream>,
+    screen_stream: Option<VideoStream>,
+
     #[allow(unused)]
     worker_handle: tokio::task::JoinHandle<()>,
 }
@@ -62,7 +74,10 @@ impl MediaController {
             update_rx,
             worker_handle,
             audio_status: AudioStatus::Disconnected,
-            video_status: VideoStatus::Disconnected,
+            camera_status: VideoStatus::Disconnected,
+            screen_status: VideoStatus::Disconnected,
+            camera_stream: None,
+            screen_stream: None,
         }
     }
 
@@ -90,37 +105,60 @@ impl MediaController {
         }
     }
 
-    // ---- Video ---------------------------------------------------------
+    // ---- Camera --------------------------------------------------------
 
-    pub fn video_status(&self) -> VideoStatus {
-        self.video_status
+    pub fn camera_status(&self) -> VideoStatus {
+        self.camera_status
     }
 
-    pub fn video_is_connected(&self) -> bool {
-        matches!(self.video_status, VideoStatus::Connected)
+    pub fn camera_is_connected(&self) -> bool {
+        matches!(self.camera_status, VideoStatus::Connected)
     }
 
-    pub fn request_video_connect(&mut self) {
-        if matches!(self.video_status, VideoStatus::Disconnected) {
-            self.video_status = VideoStatus::Connecting;
-            let _ = self.cmd_tx.try_send(Cmd::EnableVideo);
+    pub fn request_camera_connect(&mut self) {
+        if matches!(self.camera_status, VideoStatus::Disconnected) {
+            self.camera_status = VideoStatus::Connecting;
+            let _ = self.cmd_tx.try_send(Cmd::EnableCamera);
         }
     }
 
-    pub fn disconnect_video(&mut self) {
-        if !matches!(self.video_status, VideoStatus::Disconnected) {
-            self.video_status = VideoStatus::Disconnected;
-            let _ = self.cmd_tx.try_send(Cmd::DisableVideo);
+    pub fn disconnect_camera(&mut self) {
+        if !matches!(self.camera_status, VideoStatus::Disconnected) {
+            self.camera_status = VideoStatus::Disconnected;
+            let _ = self.cmd_tx.try_send(Cmd::DisableCamera);
+        }
+    }
+
+    // ---- Screen --------------------------------------------------------
+
+    pub fn screen_status(&self) -> VideoStatus {
+        self.screen_status
+    }
+
+    pub fn screen_is_connected(&self) -> bool {
+        matches!(self.screen_status, VideoStatus::Connected)
+    }
+
+    pub fn request_screen_connect(&mut self) {
+        if matches!(self.screen_status, VideoStatus::Disconnected) {
+            self.screen_status = VideoStatus::Connecting;
+            let _ = self.cmd_tx.try_send(Cmd::EnableScreen);
+        }
+    }
+
+    pub fn disconnect_screen(&mut self) {
+        if !matches!(self.screen_status, VideoStatus::Disconnected) {
+            self.screen_status = VideoStatus::Disconnected;
+            let _ = self.cmd_tx.try_send(Cmd::DisableScreen);
         }
     }
 
     // ---- Poll ----------------------------------------------------------
 
-    /// Поллится из `logic()`. Возвращает `Some(stream)`, если видео готово
-    /// и нужно передать stream в `VideoUiState`.
-    pub fn poll(&mut self) -> Option<VideoStream> {
-        let mut stream_to_return = None;
-
+    /// Дренирует update-канал: обновляет статусы, копит готовые стримы.
+    /// Стримы забираются через `take_camera_stream()` / `take_screen_stream()`.
+    /// Вызывается каждый кадр из `logic()`.
+    pub fn poll(&mut self) {
         while let Ok(update) = self.update_rx.try_recv() {
             match update {
                 Update::AudioReady => {
@@ -130,30 +168,45 @@ impl MediaController {
                     error!("audio failed: {reason}");
                     self.audio_status = AudioStatus::Disconnected;
                 }
-                Update::VideoReady(stream) => {
-                    self.video_status = VideoStatus::Connected;
-                    stream_to_return = Some(stream);
+                Update::CameraReady(stream) => {
+                    self.camera_status = VideoStatus::Connected;
+                    self.camera_stream = Some(stream);
                 }
-                Update::VideoFailed(reason) => {
-                    error!("video failed: {reason}");
-                    self.video_status = VideoStatus::Disconnected;
+                Update::CameraFailed(reason) => {
+                    error!("camera failed: {reason}");
+                    self.camera_status = VideoStatus::Disconnected;
+                }
+                Update::ScreenReady(stream) => {
+                    self.screen_status = VideoStatus::Connected;
+                    self.screen_stream = Some(stream);
+                }
+                Update::ScreenFailed(reason) => {
+                    error!("screen failed: {reason}");
+                    self.screen_status = VideoStatus::Disconnected;
                 }
             }
         }
+    }
 
-        stream_to_return
+    pub fn take_camera_stream(&mut self) -> Option<VideoStream> {
+        self.camera_stream.take()
+    }
+
+    pub fn take_screen_stream(&mut self) -> Option<VideoStream> {
+        self.screen_stream.take()
     }
 }
 
 // ============================================================================
-// Worker — держит сессию и оба rig'а, обрабатывает команды последовательно
+// Worker
 // ============================================================================
 
 async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>, address: String) {
     let mut _client: Option<QuicClient> = None;
     let mut session: Option<Session> = None;
     let mut audio: Option<AudioRig> = None;
-    let mut video: Option<VideoRig> = None;
+    let mut camera: Option<CameraRig> = None;
+    let mut screen: Option<ScreenRig> = None;
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
@@ -161,33 +214,27 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 if audio.is_some() {
                     continue;
                 }
-
                 if session.is_none() {
-                    // convert app::Error -> String BEFORE the match
                     let conn: core::result::Result<(QuicClient, Session), String> =
                         connect(address.clone())
                             .await
                             .map_err(|e| format!("connect: {e}"));
-
                     match conn {
                         Ok((c, s)) => {
                             _client = Some(c);
                             session = Some(s);
                         }
                         Err(msg) => {
-                            // msg: String — Send, held safely across await
                             let _ = update_tx.send(Update::AudioFailed(msg)).await;
                             continue;
                         }
                     }
                 }
-
                 info!("audio: starting pipeline");
                 let start: core::result::Result<AudioRig, String> =
                     run_audio(session.as_ref().unwrap().clone())
                         .await
                         .map_err(|e| format!("{e}"));
-
                 match start {
                     Ok(rig) => {
                         audio = Some(rig);
@@ -204,49 +251,86 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 info!("audio: stopped");
             }
 
-            Cmd::EnableVideo => {
-                if video.is_some() {
+            Cmd::EnableCamera => {
+                if camera.is_some() {
                     continue;
                 }
-
                 if session.is_none() {
                     let conn: core::result::Result<(QuicClient, Session), String> =
                         connect(address.clone())
                             .await
                             .map_err(|e| format!("connect: {e}"));
-
                     match conn {
                         Ok((c, s)) => {
                             _client = Some(c);
                             session = Some(s);
                         }
                         Err(msg) => {
-                            let _ = update_tx.send(Update::VideoFailed(msg)).await;
+                            let _ = update_tx.send(Update::CameraFailed(msg)).await;
                             continue;
                         }
                     }
                 }
-
-                info!("video: starting pipeline");
-                let start: core::result::Result<(VideoRig, VideoStream), String> =
-                    run_video(session.as_ref().unwrap().clone())
+                info!("camera: starting pipeline");
+                let start: core::result::Result<(CameraRig, VideoStream), String> =
+                    run_camera(session.as_ref().unwrap().clone())
                         .await
                         .map_err(|e| format!("{e}"));
-
                 match start {
                     Ok((rig, stream)) => {
-                        video = Some(rig);
-                        let _ = update_tx.send(Update::VideoReady(stream)).await;
+                        camera = Some(rig);
+                        let _ = update_tx.send(Update::CameraReady(stream)).await;
                     }
                     Err(msg) => {
-                        let _ = update_tx.send(Update::VideoFailed(msg)).await;
+                        let _ = update_tx.send(Update::CameraFailed(msg)).await;
                     }
                 }
             }
 
-            Cmd::DisableVideo => {
-                video.take();
-                info!("video: stopped");
+            Cmd::DisableCamera => {
+                camera.take();
+                info!("camera: stopped");
+            }
+
+            Cmd::EnableScreen => {
+                if screen.is_some() {
+                    continue;
+                }
+                if session.is_none() {
+                    let conn: core::result::Result<(QuicClient, Session), String> =
+                        connect(address.clone())
+                            .await
+                            .map_err(|e| format!("connect: {e}"));
+                    match conn {
+                        Ok((c, s)) => {
+                            _client = Some(c);
+                            session = Some(s);
+                        }
+                        Err(msg) => {
+                            let _ = update_tx.send(Update::ScreenFailed(msg)).await;
+                            continue;
+                        }
+                    }
+                }
+                info!("screen: starting pipeline");
+                let start: core::result::Result<(ScreenRig, VideoStream), String> =
+                    run_screen(session.as_ref().unwrap().clone())
+                        .await
+                        .map_err(|e| format!("{e}"));
+                match start {
+                    Ok((rig, stream)) => {
+                        screen = Some(rig);
+                        let _ = update_tx.send(Update::ScreenReady(stream)).await;
+                    }
+                    Err(msg) => {
+                        let _ = update_tx.send(Update::ScreenFailed(msg)).await;
+                    }
+                }
+            }
+
+            Cmd::DisableScreen => {
+                screen.take();
+                info!("screen: stopped");
             }
         }
     }

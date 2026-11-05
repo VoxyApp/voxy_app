@@ -179,7 +179,7 @@ impl VideoFrame {
                         drow[x * 4] = srow[x * 4 + 2];
                         drow[x * 4 + 1] = srow[x * 4 + 1];
                         drow[x * 4 + 2] = srow[x * 4];
-                        drow[x * 4 + 3] = srow[x * 4 + 3];
+                        drow[x * 4 + 3] = 255;
                     }
                 }
                 needed
@@ -450,9 +450,9 @@ mod tests {
     fn to_rgba8_rgba_direct_copy() {
         let data = vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         let f = rgba_frame(data.clone(), 2, 2, 8);
-        let mut out = vec![0u8; 16];
+        let mut out = [0u8; 16];
         assert_eq!(f.to_rgba8(&mut out), 16);
-        assert_eq!(out, data);
+        assert_eq!(&out, data.as_slice());
     }
 
     #[test]
@@ -462,7 +462,7 @@ mod tests {
             1u8, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 9, 10, 11, 12, 13, 14, 15, 16, 0, 0, 0, 0,
         ];
         let f = rgba_frame(data, 2, 2, 12);
-        let mut out = vec![0u8; 16];
+        let mut out = [0u8; 16];
         assert_eq!(f.to_rgba8(&mut out), 16);
         assert_eq!(&out[..8], &[1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(&out[8..], &[9, 10, 11, 12, 13, 14, 15, 16]);
@@ -481,10 +481,10 @@ mod tests {
             seq: 0,
             identity: ident(),
         };
-        let mut out = vec![0u8; 8];
+        let mut out = [0u8; 8];
         assert_eq!(f.to_rgba8(&mut out), 8);
-        assert_eq!(&out[..4], &[30, 20, 10, 40]);
-        assert_eq!(&out[4..8], &[70, 60, 50, 80]);
+        assert_eq!(&out[..4], &[30, 20, 10, 255]);
+        assert_eq!(&out[4..8], &[70, 60, 50, 255]);
     }
 
     #[test]

@@ -50,6 +50,7 @@ impl VideoLogger {
                     // Быстрая проверка «есть ли картинка» — пик по сэмплам.
                     // Для YUYV: Y-байт чётный, U/V нечётный — берём Y.
                     let peak = frame.pixels.iter().step_by(2).copied().max().unwrap_or(0);
+                    let any_nonzero = frame.pixels.iter().any(|&b| b != 0);
 
                     debug!(
                         ?identity,
@@ -60,7 +61,8 @@ impl VideoLogger {
                         format = ?frame.format,
                         bytes = frame.pixels.len(),
                         total_bytes,
-                        y_peak = peak,
+                        peak,
+                        any_nonzero,
                         fps_approx = format!("{fps:.1}").as_str(),
                         "🎬 {} frame",
                         self.name

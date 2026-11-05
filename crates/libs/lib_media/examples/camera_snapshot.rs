@@ -12,8 +12,8 @@ use lib_media::clock::MediaClock;
 use lib_media::vibravidio::core::{OwnedFrame, PixelFormat, VideoConfig};
 use lib_media::vibravidio::devices::Camera;
 use lib_media::vibravidio::ringbuffer;
-use lib_media::video::camera::CameraSource;
 use lib_media::video::kind::VideoBus;
+use lib_media::video::source::VideoSource;
 use lib_protocol::{Identity, Slot, Ssrc};
 use lib_thread::Priority;
 
@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // --- 3. CameraSource: ringbuffer → VideoFrame → шина ---
     let _camera_handle =
-        CameraSource::<RING>::new(camera_id, timer.create_waiter(), reader, publisher).spawn();
+        VideoSource::<RING>::new(camera_id, timer.create_waiter(), reader, publisher).spawn();
 
     // --- 4. Warmup ---
     std::thread::sleep(WARMUP);

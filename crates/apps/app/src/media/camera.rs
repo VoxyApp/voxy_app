@@ -7,9 +7,9 @@ use lib_media::vibravidio::core::{OwnedFrame, PixelFormat, VideoConfig};
 use lib_media::vibravidio::devices::Camera as VibraCamera;
 use lib_media::vibravidio::ringbuffer as video_rb;
 use lib_media::vibravidio::thread::Priority;
-use lib_media::video::camera::{CameraSource, CameraSourceHandle};
 use lib_media::video::kind::{VideoBus, VideoBusHandler, VideoStream};
 use lib_media::video::logger::{VideoLogger, VideoLoggerHandle};
+use lib_media::video::source::{VideoSource, VideoSourceHandle};
 
 use lib_protocol::{Identity, Slot, Ssrc};
 use lib_quic::Session;
@@ -20,15 +20,15 @@ use tracing::info;
 const CAMERA_RING: usize = 4;
 const CAMERA_FPS: u32 = 30;
 
-pub struct VideoRig {
+pub struct CameraRig {
     _video_bus: VideoBusHandler,
     _camera: VibraCamera,
-    _camera_source: CameraSourceHandle,
+    _camera_source: VideoSourceHandle,
     _video_logger: VideoLoggerHandle,
     _session: Session,
 }
 
-pub async fn run_video(session: Session) -> Result<(VideoRig, VideoStream)> {
+pub async fn run_camera(session: Session) -> Result<(CameraRig, VideoStream)> {
     let video_timer = MediaClock::new(
         Duration::from_millis(1000 / CAMERA_FPS as u64),
         lib_media::thread::Priority::Critical,
@@ -36,7 +36,7 @@ pub async fn run_video(session: Session) -> Result<(VideoRig, VideoStream)> {
 
     let (camera_writer, camera_reader) = video_rb::create_pair::<CAMERA_RING, OwnedFrame>();
 
-    let camera_config = VideoConfig::new(1920, 1080, CAMERA_FPS, PixelFormat::Yuyv);
+    let camera_config = VideoConfig::new(640, 480, CAMERA_FPS, PixelFormat::Yuyv);
     let mut camera = VibraCamera::new(camera_config)?;
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -56,7 +56,7 @@ pub async fn run_video(session: Session) -> Result<(VideoRig, VideoStream)> {
     let camera_identity = Identity(Ssrc(1002), Slot(0));
     let camera_publisher = video_bus.add_publisher(camera_identity)?;
 
-    let camera_source = CameraSource::<CAMERA_RING>::new(
+    let camera_source = VideoSource::<CAMERA_RING>::new(
         camera_identity,
         video_timer.create_waiter(),
         camera_reader,
@@ -76,7 +76,7 @@ pub async fn run_video(session: Session) -> Result<(VideoRig, VideoStream)> {
     let ui_stream: VideoStream = video_bus.add_subscriber(camera_identity, ui_identity)?;
 
     Ok((
-        VideoRig {
+        CameraRig {
             _video_bus: video_bus,
             _camera: camera,
             _camera_source: camera_source,

@@ -16,26 +16,23 @@ use lib_utils::thread;
 
 use crate::clock::ClockWaiter;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub struct CameraSourceHandle {
+pub struct VideoSourceHandle {
     #[allow(unused)]
+    #[cfg(not(target_arch = "wasm32"))]
     handle: thread::JoinHandle<()>,
-}
-
-#[cfg(target_arch = "wasm32")]
-pub struct CameraSourceHandle {
     #[allow(unused)]
+    #[cfg(target_arch = "wasm32")]
     handle: tokio::task::JoinHandle<()>,
 }
 
-pub struct CameraSource<const SIZE: usize> {
+pub struct VideoSource<const SIZE: usize> {
     identity: Identity,
     waiter: ClockWaiter,
     reader: BufferReader<SIZE, OwnedFrame>,
     sender: VideoPublisher,
 }
 
-impl<const SIZE: usize> CameraSource<SIZE> {
+impl<const SIZE: usize> VideoSource<SIZE> {
     pub fn new(
         identity: Identity,
         waiter: ClockWaiter,
@@ -51,7 +48,7 @@ impl<const SIZE: usize> CameraSource<SIZE> {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn spawn(self) -> CameraSourceHandle {
+    pub fn spawn(self) -> VideoSourceHandle {
         let handle = thread::spawn(move || {
             let _handle = vibravidio::thread::configure_thread(
                 vibravidio::thread::Priority::Critical,
@@ -89,11 +86,11 @@ impl<const SIZE: usize> CameraSource<SIZE> {
             }
         });
 
-        CameraSourceHandle { handle }
+        VideoSourceHandle { handle }
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn spawn(self) -> CameraSourceHandle {
+    pub fn spawn(self) -> VideoSourceHandle {
         let handle = tokio::spawn(async move {
             let mut seq = 0u32;
 
@@ -125,6 +122,6 @@ impl<const SIZE: usize> CameraSource<SIZE> {
             }
         });
 
-        CameraSourceHandle { handle }
+        VideoSourceHandle { handle }
     }
 }
