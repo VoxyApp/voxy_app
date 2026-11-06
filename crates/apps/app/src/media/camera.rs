@@ -18,7 +18,7 @@ use lib_utils::time::Duration;
 use tracing::info;
 
 const CAMERA_RING: usize = 4;
-const CAMERA_FPS: u32 = 30;
+const CAMERA_FPS: u32 = 60;
 
 pub struct CameraRig {
     _video_bus: VideoBusHandler,

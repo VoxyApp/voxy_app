@@ -63,7 +63,7 @@ impl<const SIZE: usize> VideoSource<SIZE> {
                     break;
                 }
 
-                let Some(owned) = self.reader.read_frame() else {
+                let Some(owned) = self.reader.drain_latest() else {
                     continue;
                 };
 

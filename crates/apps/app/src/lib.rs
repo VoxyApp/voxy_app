@@ -4,10 +4,11 @@
 mod config;
 mod error;
 
+pub mod camera_ui;
 pub mod components;
 pub mod docked;
 pub mod media;
-pub mod video_ui;
+pub mod screen_ui;
 pub mod voice_ui;
 
 // -- Flatten

@@ -1,7 +1,8 @@
 use egui_dock::{DockArea, DockState, Style, TabViewer};
 
+use crate::camera_ui::CameraUiState;
 use crate::media::MediaController;
-use crate::video_ui::{VideoUiKind, VideoUiState};
+use crate::screen_ui::ScreenUiState;
 use crate::voice_ui::VoiceUiState;
 
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
@@ -29,13 +30,11 @@ struct AppState {
     show_floating_window: bool,
     editor_counter: usize,
     voice: VoiceUiState,
-    camera: VideoUiState,
-    screen: VideoUiState,
+    camera: CameraUiState,
+    screen: ScreenUiState,
 }
 
 impl AppState {
-    /// Без `video_stream` — stream приходит из `MediaController::poll()`
-    /// в `VoxyApp::logic`, тогда и вызывается `video.replace_stream(...)`.
     pub fn new() -> Self {
         let mut state = Self {
             cards: Vec::new(),
@@ -44,8 +43,8 @@ impl AppState {
             show_floating_window: false,
             editor_counter: 0,
             voice: VoiceUiState::default(),
-            camera: VideoUiState::new(VideoUiKind::Camera),
-            screen: VideoUiState::new(VideoUiKind::Screen),
+            camera: CameraUiState::new(),
+            screen: ScreenUiState::new(),
         };
         for i in 0..5 {
             state.spawn_card(Tab::Explorer, format!("Item #{i}"));
@@ -80,8 +79,6 @@ impl AppState {
     }
 }
 
-/// Viewer получает `media` — чтобы голосовой и видео-табы могли
-/// дёргать `request_audio_connect` / `request_video_connect` / `disconnect_*`.
 struct VoxyTabViewer<'a> {
     state: &'a mut AppState,
     media: &'a mut MediaController,
@@ -208,22 +205,24 @@ pub struct VoxyApp {
 }
 
 impl VoxyApp {
-    /// `new(address)` — без `video_stream`.
-    /// `MediaController` создаётся сразу, но **не подключается**:
-    /// подключение только по кнопке «Подключиться» / «Включить камеру».
     pub fn new(address: String) -> Self {
         let mut state = AppState::new();
         state.voice.address = address.clone();
 
-        let mut dock = DockState::new(vec![Tab::Voice, Tab::Camera, Tab::Screen, Tab::Explorer]);
+        // Layout: 2 панели.
+        //   ┌───────────────────────────┬──────────────┐
+        //   │  Voice | Camera | Screen  │  Explorer    │
+        //   │                           │  Inspector   │  ← табы
+        //   └───────────────────────────┴──────────────┘
+        //         0.75                         0.25
+        let mut dock = DockState::new(vec![Tab::Voice, Tab::Camera, Tab::Screen]);
         let surface = dock.main_surface_mut();
 
-        let [_explorer, right] = surface.split_right(
+        let _ = surface.split_right(
             egui_dock::NodeIndex::root(),
-            0.25,
-            vec![Tab::Editor("main.rs".into())],
+            0.75,
+            vec![Tab::Explorer, Tab::Inspector],
         );
-        let [_editor, _inspector] = surface.split_right(right, 0.65, vec![Tab::Inspector]);
 
         Self {
             state,
@@ -235,27 +234,15 @@ impl VoxyApp {
 
 impl eframe::App for VoxyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 1. Дренирует update-канал: обновляет audio/camera/screen статусы,
-        //    копит готовые стримы в `camera_stream` / `screen_stream`.
         self.media.poll();
 
-        // 2. UI читает кадры (если writer уже положил в watch).
-        //    Возвращаемое значение не нужно: texture.update сам решает,
-        //    когда `load_texture`/`set`.
         self.state.camera.tick(ctx);
-        self.state.screen.tick(ctx);
+        self.state.screen.tick(ctx, &mut self.media);
 
-        // 3. Стримы приходят один раз на «Ready» — attach ровно один раз.
-        //    `take_*_stream()` забирает и обнуляет поле в контроллере,
-        //    так что повторный вызов вернёт None.
         if let Some(stream) = self.media.take_camera_stream() {
             self.state.camera.attach(ctx, stream);
         }
-        if let Some(stream) = self.media.take_screen_stream() {
-            self.state.screen.attach(ctx, stream);
-        }
 
-        // 4. Dragging
         if ctx.input(|i| i.pointer.any_released()) {
             if let Some(card_id) = self.state.dragging.take() {
                 if let Some((_rect, tab)) = self.dock.find_active_focused() {

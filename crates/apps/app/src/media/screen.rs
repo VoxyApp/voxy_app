@@ -17,7 +17,7 @@ use lib_utils::time::Duration;
 use tracing::info;
 
 const SCREEN_RING: usize = 4;
-const SCREEN_FPS: u32 = 15;
+const SCREEN_FPS: u32 = 30;
 
 pub struct ScreenRig {
     _video_bus: VideoBusHandler,
