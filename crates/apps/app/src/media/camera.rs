@@ -3,6 +3,9 @@
 
 use crate::Result;
 use lib_media::clock::MediaClock;
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "windows")]
+use lib_media::vibravidio;
 use lib_media::vibravidio::core::{OwnedFrame, PixelFormat, VideoConfig};
 use lib_media::vibravidio::devices::Camera as VibraCamera;
 use lib_media::vibravidio::ringbuffer as video_rb;

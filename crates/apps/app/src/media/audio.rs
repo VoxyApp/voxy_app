@@ -16,6 +16,7 @@ use lib_media::audio::new::net::{
 };
 use lib_media::audio::new::speakers::{SpeakersSink, SpeakersSinkHandle};
 use lib_media::clock::MediaClock;
+use lib_media::vibraudio;
 use lib_media::vibraudio::core::{AudioConfig, Channels};
 use lib_media::vibraudio::devices::{Mic, Speakers};
 use lib_media::vibraudio::ringbuffer as audio_rb;

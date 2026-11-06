@@ -25,6 +25,7 @@ pub enum VideoFormat {
     Rgba8,
     Bgra8,
     Rgb8,
+    Bgr8,
     Nv12,
     I420,
     Yuyv,
@@ -37,6 +38,7 @@ impl VideoFormat {
             P::Rgba8 => VideoFormat::Rgba8,
             P::Bgra8 => VideoFormat::Bgra8,
             P::Rgb8 => VideoFormat::Rgb8,
+            P::Bgr8 => VideoFormat::Bgr8,
             P::Nv12 => VideoFormat::Nv12,
             P::I420 => VideoFormat::I420,
             P::Yuyv => VideoFormat::Yuyv,
@@ -49,6 +51,7 @@ impl VideoFormat {
             VideoFormat::Rgba8 => P::Rgba8,
             VideoFormat::Bgra8 => P::Bgra8,
             VideoFormat::Rgb8 => P::Rgb8,
+            VideoFormat::Bgr8 => P::Bgr8,
             VideoFormat::Nv12 => P::Nv12,
             VideoFormat::I420 => P::I420,
             VideoFormat::Yuyv => P::Yuyv,
@@ -58,7 +61,7 @@ impl VideoFormat {
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
             VideoFormat::Rgba8 | VideoFormat::Bgra8 => 4,
-            VideoFormat::Rgb8 => 3,
+            VideoFormat::Rgb8 | VideoFormat::Bgr8 => 3,
             VideoFormat::Yuyv => 2,
             VideoFormat::Nv12 | VideoFormat::I420 => 0,
         }
@@ -192,6 +195,20 @@ impl VideoFrame {
                         drow[x * 4] = srow[x * 3];
                         drow[x * 4 + 1] = srow[x * 3 + 1];
                         drow[x * 4 + 2] = srow[x * 3 + 2];
+                        drow[x * 4 + 3] = 255;
+                    }
+                }
+                needed
+            }
+            VideoFormat::Bgr8 => {
+                // BGR -> RGBA: swap 0 и 2, альфа = 255.
+                for y in 0..h {
+                    let srow = &src[y * stride..y * stride + w * 3];
+                    let drow = &mut dst[y * w * 4..(y + 1) * w * 4];
+                    for x in 0..w {
+                        drow[x * 4] = srow[x * 3 + 2]; // R
+                        drow[x * 4 + 1] = srow[x * 3 + 1]; // G
+                        drow[x * 4 + 2] = srow[x * 3]; // B
                         drow[x * 4 + 3] = 255;
                     }
                 }

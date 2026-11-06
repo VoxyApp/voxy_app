@@ -2,8 +2,14 @@
 
 use crate::Result;
 use lib_media::clock::MediaClock;
-use lib_media::vibravidio::core::{OwnedFrame, PixelFormat, VideoConfig};
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "windows")]
+use lib_media::vibravidio;
+use lib_media::vibravidio::core::{
+    CaptureSource, OwnedFrame, PixelFormat, ScreenBackend, VideoConfig,
+};
 use lib_media::vibravidio::devices::Screen as VibraScreen;
+use lib_media::vibravidio::platform::DefaultScreenBackend;
 use lib_media::vibravidio::ringbuffer as video_rb;
 use lib_media::vibravidio::thread::Priority;
 use lib_media::video::kind::{VideoBus, VideoBusHandler, VideoStream};

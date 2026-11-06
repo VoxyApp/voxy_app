@@ -10,6 +10,7 @@ use tracing::{error, info};
 use super::audio::{AudioRig, run_audio};
 use super::camera::{CameraRig, run_camera};
 use super::connection::connect;
+#[cfg(not(windows))]
 use super::screen::{ScreenRig, run_screen};
 
 use lib_quic::client::QuicClient;
@@ -33,7 +34,9 @@ enum Cmd {
     DisableAudio,
     EnableCamera,
     DisableCamera,
+    #[cfg(not(windows))]
     EnableScreen,
+    #[cfg(not(windows))]
     DisableScreen,
 }
 
@@ -42,7 +45,9 @@ enum Update {
     AudioFailed(String),
     CameraReady(VideoStream),
     CameraFailed(String),
+    #[cfg(not(windows))]
     ScreenReady(VideoStream),
+    #[cfg(not(windows))]
     ScreenFailed(String),
 }
 
@@ -52,6 +57,7 @@ pub struct MediaController {
 
     audio_status: AudioStatus,
     camera_status: VideoStatus,
+    #[cfg(not(windows))]
     screen_status: VideoStatus,
 
     /// Готовые стримы, накопленные `poll()`. Забираются через `take_*`.
@@ -75,6 +81,7 @@ impl MediaController {
             worker_handle,
             audio_status: AudioStatus::Disconnected,
             camera_status: VideoStatus::Disconnected,
+            #[cfg(not(windows))]
             screen_status: VideoStatus::Disconnected,
             camera_stream: None,
             screen_stream: None,
@@ -131,14 +138,17 @@ impl MediaController {
 
     // ---- Screen --------------------------------------------------------
 
+    #[cfg(not(windows))]
     pub fn screen_status(&self) -> VideoStatus {
         self.screen_status
     }
 
+    #[cfg(not(windows))]
     pub fn screen_is_connected(&self) -> bool {
         matches!(self.screen_status, VideoStatus::Connected)
     }
 
+    #[cfg(not(windows))]
     pub fn request_screen_connect(&mut self) {
         if matches!(self.screen_status, VideoStatus::Disconnected) {
             self.screen_status = VideoStatus::Connecting;
@@ -146,6 +156,7 @@ impl MediaController {
         }
     }
 
+    #[cfg(not(windows))]
     pub fn disconnect_screen(&mut self) {
         if !matches!(self.screen_status, VideoStatus::Disconnected) {
             self.screen_status = VideoStatus::Disconnected;
@@ -176,10 +187,12 @@ impl MediaController {
                     error!("camera failed: {reason}");
                     self.camera_status = VideoStatus::Disconnected;
                 }
+                #[cfg(not(windows))]
                 Update::ScreenReady(stream) => {
                     self.screen_status = VideoStatus::Connected;
                     self.screen_stream = Some(stream);
                 }
+                #[cfg(not(windows))]
                 Update::ScreenFailed(reason) => {
                     error!("screen failed: {reason}");
                     self.screen_status = VideoStatus::Disconnected;
@@ -206,6 +219,7 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
     let mut session: Option<Session> = None;
     let mut audio: Option<AudioRig> = None;
     let mut camera: Option<CameraRig> = None;
+    #[cfg(not(windows))]
     let mut screen: Option<ScreenRig> = None;
 
     while let Some(cmd) = cmd_rx.recv().await {
@@ -292,6 +306,7 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 info!("camera: stopped");
             }
 
+            #[cfg(not(windows))]
             Cmd::EnableScreen => {
                 if screen.is_some() {
                     continue;
@@ -328,6 +343,7 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 }
             }
 
+            #[cfg(not(windows))]
             Cmd::DisableScreen => {
                 screen.take();
                 info!("screen: stopped");

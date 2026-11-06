@@ -2,6 +2,7 @@ use egui_dock::{DockArea, DockState, Style, TabViewer};
 
 use crate::camera_ui::CameraUiState;
 use crate::media::MediaController;
+#[cfg(not(windows))]
 use crate::screen_ui::ScreenUiState;
 use crate::voice_ui::VoiceUiState;
 
@@ -12,6 +13,7 @@ enum Tab {
     Inspector,
     Voice,
     Camera,
+    #[cfg(not(windows))]
     Screen,
 }
 
@@ -31,6 +33,7 @@ struct AppState {
     editor_counter: usize,
     voice: VoiceUiState,
     camera: CameraUiState,
+    #[cfg(not(windows))]
     screen: ScreenUiState,
 }
 
@@ -44,6 +47,7 @@ impl AppState {
             editor_counter: 0,
             voice: VoiceUiState::default(),
             camera: CameraUiState::new(),
+            #[cfg(not(windows))]
             screen: ScreenUiState::new(),
         };
         for i in 0..5 {
@@ -98,6 +102,7 @@ impl<'a> TabViewer for VoxyTabViewer<'a> {
             Tab::Inspector => "🔍 Inspector".into(),
             Tab::Voice => "🎙 Voice".into(),
             Tab::Camera => "🎥 Camera".into(),
+            #[cfg(not(windows))]
             Tab::Screen => "🖥 Screen".into(),
         }
     }
@@ -109,6 +114,7 @@ impl<'a> TabViewer for VoxyTabViewer<'a> {
             Tab::Inspector => self.ui_inspector(ui),
             Tab::Voice => self.state.voice.ui(ui, self.media),
             Tab::Camera => self.state.camera.ui(ui, self.media),
+            #[cfg(not(windows))]
             Tab::Screen => self.state.screen.ui(ui, self.media),
         }
     }
@@ -215,7 +221,12 @@ impl VoxyApp {
         //   │                           │  Inspector   │  ← табы
         //   └───────────────────────────┴──────────────┘
         //         0.75                         0.25
-        let mut dock = DockState::new(vec![Tab::Voice, Tab::Camera, Tab::Screen]);
+        let mut dock = DockState::new(vec![
+            Tab::Voice,
+            Tab::Camera,
+            #[cfg(not(windows))]
+            Tab::Screen,
+        ]);
         let surface = dock.main_surface_mut();
 
         let _ = surface.split_right(
@@ -237,6 +248,7 @@ impl eframe::App for VoxyApp {
         self.media.poll();
 
         self.state.camera.tick(ctx);
+        #[cfg(not(windows))]
         self.state.screen.tick(ctx, &mut self.media);
 
         if let Some(stream) = self.media.take_camera_stream() {

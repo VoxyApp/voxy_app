@@ -87,7 +87,7 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
-    use tokio::{fs, io::AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     // ==================== ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ====================
 
