@@ -1,7 +1,7 @@
 use super::{Error, Result};
 use crate::stream::HEADER_SIZE;
 use bytes::{Buf, Bytes, BytesMut};
-use lib_protocol::{Message, StreamType, identifiers::StreamId};
+use lib_protocol::{Message, StreamType, envelope::EnvelopePayload, identifiers::StreamId};
 use serde::de::DeserializeOwned;
 use tracing::warn;
 use webtrans::RecvStream;
@@ -94,7 +94,7 @@ impl<const N: usize> QuicStreamReader<N> {
 
     pub async fn receive_message<T>(&mut self) -> Result<Option<Message<T>>>
     where
-        T: DeserializeOwned + Send + 'static,
+        T: EnvelopePayload,
     {
         match self.receive_bytes().await? {
             Some(data) => match Message::<T>::from_bytes(data) {

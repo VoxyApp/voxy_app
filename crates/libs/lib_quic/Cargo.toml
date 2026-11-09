@@ -12,10 +12,15 @@ repository.workspace = true
 name = "slots_benchmark"
 harness = false
 
+[[example]]
+name = "datagram_test"
+required-features = ["server"]
+
 [features]
 default = []
 # Серверная часть доступна только на нативных платформах
 server = []
+bus = ["dep:lib_bus"]
 
 [lints]
 workspace = true
@@ -30,6 +35,7 @@ lib_protocol = { workspace = true, features = [
     "handler",
 ] }
 lib_crypto = { workspace = true, features = [] }
+lib_bus = { workspace = true, optional = true, features = [] }
 lib_utils = { workspace = true, features = ["runtime"] }
 
 # -- TLS
@@ -58,6 +64,7 @@ tracing-subscriber = { workspace = true }
 chrono = { workspace = true }
 criterion = { workspace = true }
 rcgen = { workspace = true }
+lib_services = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["sync"] }

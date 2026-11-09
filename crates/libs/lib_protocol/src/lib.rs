@@ -5,13 +5,9 @@
 
 #[cfg(feature = "codec")]
 pub mod codec;
-#[cfg(feature = "commands")]
-pub mod commands;
 #[cfg(feature = "envelope")]
 pub mod envelope;
 pub mod error;
-#[cfg(feature = "commands")]
-pub mod events;
 #[cfg(feature = "identifiers")]
 pub mod identifiers;
 #[cfg(feature = "types")]
@@ -38,7 +34,6 @@ pub mod crypto {
 
 mod utils;
 
-// Реэкспорт основного
 #[cfg(feature = "codec")]
 pub use codec::{Decoder, Encoder, decode, encode, from_bytes, to_bytes};
 #[cfg(feature = "envelope")]
@@ -49,5 +44,5 @@ pub use perm_mask::PermMask;
 #[cfg(feature = "types")]
 pub use types::*;
 
-// Версия протокола
+/// Версия протокола.
 pub const PROTOCOL_VERSION: u16 = 1;

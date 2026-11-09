@@ -4,6 +4,9 @@ pub mod datagram;
 pub mod server;
 pub mod stream;
 
+#[cfg(feature = "bus")]
+pub mod bus;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tls;
 

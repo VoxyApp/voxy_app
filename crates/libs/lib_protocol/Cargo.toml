@@ -29,6 +29,7 @@ workspace = true
 tracing = { workspace = true }
 lib_crypto = { workspace = true }
 lib_sqlx = { workspace = true, features = ["core"] }
+lib_utils = { workspace = true, features = ["serde"] }
 
 # -- Serialization
 bytes = { workspace = true, features = ["serde"] }
@@ -65,4 +66,3 @@ tokio_with_wasm = { workspace = true, optional = true, features = ["sync"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
-lib_utils = { workspace = true }

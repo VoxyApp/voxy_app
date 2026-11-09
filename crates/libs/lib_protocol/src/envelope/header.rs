@@ -1,39 +1,47 @@
-// gateway/src/header.rs
+//! Разбор `EnvelopeHeader` из MessagePack-байт.
 
+use lib_utils::time::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    CommandType, EventType, ServiceType,
-    envelope::EnvelopeKind,
+    envelope::kind::EnvelopeKind,
     identifiers::{RequestId, UserId},
+    types::ServiceType,
 };
 
-// TODO: Выделить Header трейт и поместить его в Envelope как generic
-/// Правильный парсинг заголовка Envelope из MessagePack с префиксом длины
-#[derive(Debug)]
+/// Заголовок `Envelope`, разобранный из байт.
+///
+/// 5 полей до payload'а. `service` и `kind` — то, что нужно для роутинга.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct EnvelopeHeader {
     pub request_id: RequestId,
-    pub timestamp: i64,
+    pub timestamp: Timestamp,
     pub version: u16,
     pub service: ServiceType,
     pub kind: EnvelopeKind,
 }
 
 impl EnvelopeHeader {
-    /// Парсинг заголовка из полного сообщения (с префиксом длины)
-    /// Также возвращается количество прочитанных байт
+    pub const fn is_command(&self) -> bool {
+        self.kind.is_command()
+    }
+    pub const fn is_event(&self) -> bool {
+        self.kind.is_event()
+    }
+
+    /// Парсинг заголовка из полного сообщения (с префиксом длины).
+    /// Возвращает header и количество прочитанных байт.
     pub fn from_bytes(bytes: &[u8]) -> Result<(Self, usize), EnvelopeHeaderError> {
         let mut offset = 0;
 
-        // 2. Читаем array header
+        // 1. Array header
         if offset >= bytes.len() {
             return Err(EnvelopeHeaderError::TooShort(offset + 1, bytes.len()));
         }
 
         match bytes[offset] {
-            0x90..=0x9f => {
-                offset += 1;
-            }
+            0x90..=0x9f => offset += 1,
             0xdc => {
                 if offset + 3 > bytes.len() {
                     return Err(EnvelopeHeaderError::InsufficientBytes("array16"));
@@ -46,46 +54,47 @@ impl EnvelopeHeader {
                 }
                 offset += 5;
             }
-            b => {
-                return Err(EnvelopeHeaderError::InvalidArrayHeader(b));
-            }
+            b => return Err(EnvelopeHeaderError::InvalidArrayHeader(b)),
         }
 
-        // 3. Парсим request_id
+        // 2. request_id
         let (request_id, new_offset) = parse_uuid_field::<RequestId>(bytes, offset)?;
         offset = new_offset;
 
-        // 4. Парсим timestamp
-        let (timestamp, consumed) = parse_integer(&bytes[offset..])?;
+        // 3. timestamp (i64 микросекунды с Unix epoch)
+        let (timestamp_val, consumed) = parse_integer(&bytes[offset..])?;
         offset += consumed;
+        if timestamp_val < 0 {
+            return Err(EnvelopeHeaderError::InvalidTimestamp(timestamp_val));
+        }
+        let timestamp = Timestamp::from_micros(timestamp_val as u64);
 
-        // 5. Парсим version
+        // 4. version
         let (version_val, consumed) = parse_integer(&bytes[offset..])?;
         offset += consumed;
-        let version = version_val as u16;
+        let version = u16::try_from(version_val)
+            .map_err(|_| EnvelopeHeaderError::InvalidVersion(version_val))?;
 
-        // 6. Парсим service
-        let (service_byte, consumed) = parse_integer(&bytes[offset..])?;
+        // 5. service
+        let (service_val, consumed) = parse_integer(&bytes[offset..])?;
         offset += consumed;
+        let service_byte = u8::try_from(service_val)
+            .map_err(|_| EnvelopeHeaderError::InvalidServiceType(service_val as u8))?;
+        let service = ServiceType::try_from(service_byte)
+            .map_err(|_| EnvelopeHeaderError::InvalidServiceType(service_byte))?;
 
-        let service = ServiceType::try_from(service_byte as u8)
-            .map_err(|_| EnvelopeHeaderError::InvalidServiceType(service_byte as u8))?;
-
-        // 7. Парсим envelope_kind
-        let (kind_byte, consumed) = parse_integer(&bytes[offset..])?;
+        // 6. kind (сырой u16; диапазон команд/событий — 0x0000..=0x01FF)
+        let (kind_val, consumed) = parse_integer(&bytes[offset..])?;
         offset += consumed;
-
-        let envelope_kind = if kind_byte < 128 {
-            // Команда
-            let cmd = CommandType::try_from(kind_byte as u8)
-                .map_err(|_| EnvelopeHeaderError::InvalidCommandType(kind_byte as u8))?;
-            EnvelopeKind::Command(cmd)
-        } else {
-            // Событие
-            let evt = EventType::try_from((kind_byte - 128) as u8)
-                .map_err(|_| EnvelopeHeaderError::InvalidEventType((kind_byte - 128) as u8))?;
-            EnvelopeKind::Event(evt)
-        };
+        let kind_u16 = u16::try_from(kind_val).map_err(|_| {
+            EnvelopeHeaderError::InvalidKind(format!("kind out of u16 range: {kind_val}"))
+        })?;
+        if kind_u16 > EnvelopeKind::VALID_MAX {
+            return Err(EnvelopeHeaderError::InvalidKind(format!(
+                "kind outside command/event range: 0x{kind_u16:04x}"
+            )));
+        }
+        let kind = EnvelopeKind(kind_u16);
 
         Ok((
             EnvelopeHeader {
@@ -93,14 +102,14 @@ impl EnvelopeHeader {
                 timestamp,
                 version,
                 service,
-                kind: envelope_kind,
+                kind,
             },
             offset,
         ))
     }
 }
 
-/// Парсинг UUID поля (bin8 или bin16)
+/// Парсинг UUID поля (bin8 или bin16).
 fn parse_uuid_field<T: From<uuid::Uuid>>(
     bytes: &[u8],
     offset: usize,
@@ -111,56 +120,40 @@ fn parse_uuid_field<T: From<uuid::Uuid>>(
 
     match bytes[offset] {
         0xc4 => {
-            // bin8
             let mut pos = offset + 1;
-
             if pos >= bytes.len() {
                 return Err(EnvelopeHeaderError::InsufficientBytes("bin8 length"));
             }
-
             let len = bytes[pos] as usize;
             pos += 1;
-
             if len != 16 {
                 return Err(EnvelopeHeaderError::InvalidUuidLength(len));
             }
-
             if pos + 16 > bytes.len() {
                 return Err(EnvelopeHeaderError::InsufficientBytes("UUID data"));
             }
-
             let mut uuid_bytes = [0u8; 16];
             uuid_bytes.copy_from_slice(&bytes[pos..pos + 16]);
             pos += 16;
-
-            let uuid = uuid::Uuid::from_bytes(uuid_bytes);
-            Ok((T::from(uuid), pos))
+            Ok((T::from(uuid::Uuid::from_bytes(uuid_bytes)), pos))
         }
         0xc6 => {
-            // bin16
             let mut pos = offset + 1;
-
             if pos + 2 > bytes.len() {
                 return Err(EnvelopeHeaderError::InsufficientBytes("bin16 length"));
             }
-
             let len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
             pos += 2;
-
             if len != 16 {
                 return Err(EnvelopeHeaderError::InvalidUuidLength(len));
             }
-
             if pos + 16 > bytes.len() {
                 return Err(EnvelopeHeaderError::InsufficientBytes("UUID data"));
             }
-
             let mut uuid_bytes = [0u8; 16];
             uuid_bytes.copy_from_slice(&bytes[pos..pos + 16]);
             pos += 16;
-
-            let uuid = uuid::Uuid::from_bytes(uuid_bytes);
-            Ok((T::from(uuid), pos))
+            Ok((T::from(uuid::Uuid::from_bytes(uuid_bytes)), pos))
         }
         b => Err(EnvelopeHeaderError::InvalidUuid(format!(
             "expected bin8 or bin16, got 0x{:02x}",
@@ -169,7 +162,7 @@ fn parse_uuid_field<T: From<uuid::Uuid>>(
     }
 }
 
-/// Парсинг optional UUID поля (nil, bin8 или bin16)
+/// Парсинг optional UUID поля (nil, bin8 или bin16).
 #[allow(unused)]
 fn parse_optional_uuid_field(
     bytes: &[u8],
@@ -180,14 +173,9 @@ fn parse_optional_uuid_field(
             "optional UUID field",
         ));
     }
-
     match bytes[offset] {
-        0xc0 => {
-            // nil
-            Ok((None, offset + 1))
-        }
+        0xc0 => Ok((None, offset + 1)),
         0xc4 | 0xc6 => {
-            // bin8 or bin16
             let (uuid, new_offset) = parse_uuid_field::<UserId>(bytes, offset)?;
             Ok((Some(uuid), new_offset))
         }
@@ -195,7 +183,7 @@ fn parse_optional_uuid_field(
     }
 }
 
-/// Парсинг MessagePack integer
+/// Парсинг MessagePack integer.
 fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
     if bytes.is_empty() {
         return Err(EnvelopeHeaderError::EmptyInteger);
@@ -204,10 +192,8 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
     match bytes[0] {
         // positive fixint
         0x00..=0x7f => Ok((bytes[0] as i64, 1)),
-
         // negative fixint
         0xe0..=0xff => Ok((bytes[0] as i8 as i64, 1)),
-
         // uint8
         0xcc => {
             if bytes.len() < 2 {
@@ -215,7 +201,6 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
             }
             Ok((bytes[1] as i64, 2))
         }
-
         // uint16
         0xcd => {
             if bytes.len() < 3 {
@@ -224,7 +209,6 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
             let val = u16::from_be_bytes([bytes[1], bytes[2]]);
             Ok((val as i64, 3))
         }
-
         // uint32
         0xce => {
             if bytes.len() < 5 {
@@ -233,7 +217,6 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
             let val = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
             Ok((val as i64, 5))
         }
-
         // uint64
         0xcf => {
             if bytes.len() < 9 {
@@ -244,7 +227,6 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
             ]);
             Ok((val as i64, 9))
         }
-
         // int8
         0xd0 => {
             if bytes.len() < 2 {
@@ -252,7 +234,6 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
             }
             Ok((bytes[1] as i8 as i64, 2))
         }
-
         // int16
         0xd1 => {
             if bytes.len() < 3 {
@@ -261,7 +242,6 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
             let val = i16::from_be_bytes([bytes[1], bytes[2]]);
             Ok((val as i64, 3))
         }
-
         // int32
         0xd2 => {
             if bytes.len() < 5 {
@@ -270,7 +250,6 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
             let val = i32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
             Ok((val as i64, 5))
         }
-
         // int64
         0xd3 => {
             if bytes.len() < 9 {
@@ -281,12 +260,10 @@ fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
             ]);
             Ok((val, 9))
         }
-
         b => Err(EnvelopeHeaderError::InvalidIntegerFormat(b)),
     }
 }
 
-/// Ошибки парсинга заголовка
 #[derive(Debug, Error)]
 pub enum EnvelopeHeaderError {
     #[error("Message too short: expected {0} bytes, got {1}")]
@@ -316,26 +293,26 @@ pub enum EnvelopeHeaderError {
     #[error("Empty bytes for integer")]
     EmptyInteger,
 
-    #[error("Invalid command type: {0}")]
-    InvalidCommandType(u8),
+    #[error("Invalid timestamp (before unix epoch): {0}")]
+    InvalidTimestamp(i64),
 
-    #[error("Invalid event type: {0}")]
-    InvalidEventType(u8),
+    #[error("Invalid version: {0}")]
+    InvalidVersion(i64),
+
+    #[error("Invalid envelope kind: {0}")]
+    InvalidKind(String),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        Envelope, EventType,
-        commands::chat::ChatCommand,
-        envelope::EnvelopeKind,
-        events::chat::ChatTarget,
-        identifiers::{ChannelId, IdUuid, RequestId, UserId},
+        Envelope,
+        envelope::test::{ChatCommand, ChatCommandType, ChatTarget},
+        identifiers::{ChannelId, IdUuid, RequestId},
     };
     use bytes::Bytes;
 
-    // ==================== ТЕСТЫ ДЛЯ КОМАНД ====================
     #[test]
     fn test_header_parsing_command() {
         let channel_id = ChannelId::now_v7();
@@ -348,143 +325,25 @@ mod tests {
             nonce: 12345,
         };
 
-        // Используем EnvelopeKind::Command
-        let envelope = Envelope::with_id(
-            request_id,
-            ServiceType::Chat,
-            EnvelopeKind::Command(CommandType::Send), // ← правильно!
-            cmd,
-        );
+        let envelope = Envelope::with_id(request_id, cmd);
 
         let encoded = crate::encode(&envelope).unwrap();
         let bytes = Bytes::from(encoded);
 
-        let (header, _header_offset) = EnvelopeHeader::from_bytes(&bytes).unwrap();
+        let (header, _) = EnvelopeHeader::from_bytes(&bytes).unwrap();
 
         assert_eq!(header.request_id, request_id);
         assert_eq!(header.timestamp, envelope.timestamp);
         assert_eq!(header.version, envelope.version);
         assert_eq!(header.service, ServiceType::Chat);
-
-        // Проверяем envelope_kind
-        match header.kind {
-            EnvelopeKind::Command(cmd) => assert_eq!(cmd, CommandType::Send),
-            _ => panic!("Expected command, got event"),
-        }
-    }
-
-    #[test]
-    fn test_header_parsing_command_no_user() {
-        let channel_id = ChannelId::now_v7();
-        let request_id = RequestId::now_v7();
-
-        let cmd = ChatCommand::Send {
-            target: ChatTarget::Channel(channel_id),
-            content: Bytes::from_static(b"Test message"),
-            reply_to: None,
-            nonce: 12345,
-        };
-
-        let envelope = Envelope::with_id(
-            request_id,
-            ServiceType::Chat,
-            EnvelopeKind::Command(CommandType::Send),
-            cmd,
+        assert_eq!(
+            header.kind,
+            EnvelopeKind::from_command(ChatCommandType::Send as u8)
         );
-
-        let encoded = crate::encode(&envelope).unwrap();
-        let bytes = Bytes::from(encoded);
-
-        let (header, _header_offset) = EnvelopeHeader::from_bytes(&bytes).unwrap();
-
-        assert_eq!(header.request_id, request_id);
-        assert_eq!(header.timestamp, envelope.timestamp);
-        assert_eq!(header.version, envelope.version);
-        assert_eq!(header.service, ServiceType::Chat);
-
-        match header.kind {
-            EnvelopeKind::Command(cmd) => assert_eq!(cmd, CommandType::Send),
-            _ => panic!("Expected command"),
-        }
+        assert!(header.is_command());
+        assert!(!header.is_event());
     }
 
-    // ==================== ТЕСТЫ ДЛЯ СОБЫТИЙ ====================
-    #[test]
-    #[cfg(feature = "commands")]
-    fn test_header_parsing_event() {
-        use crate::events::chat::ChatEvent;
-
-        let channel_id = ChannelId::now_v7();
-        let request_id = RequestId::now_v7();
-
-        // Создаем событие (ChatEvent нужно импортировать)
-        let event = ChatEvent::Typing {
-            target: ChatTarget::Channel(channel_id),
-            user_id: UserId::now_v7(),
-        };
-
-        // Используем EnvelopeKind::Event
-        let envelope = Envelope::with_id(
-            request_id,
-            ServiceType::Chat,
-            EnvelopeKind::Event(EventType::Typing),
-            event,
-        );
-
-        let encoded = crate::encode(&envelope).unwrap();
-        let bytes = Bytes::from(encoded);
-
-        let (header, _header_offset) = EnvelopeHeader::from_bytes(&bytes).unwrap();
-
-        assert_eq!(header.request_id, request_id);
-        assert_eq!(header.timestamp, envelope.timestamp);
-        assert_eq!(header.version, envelope.version);
-        assert_eq!(header.service, ServiceType::Chat);
-
-        // Проверяем envelope_kind
-        match header.kind {
-            EnvelopeKind::Event(evt) => assert_eq!(evt, EventType::Typing),
-            _ => panic!("Expected event, got command"),
-        }
-    }
-
-    #[test]
-    #[cfg(feature = "commands")]
-    fn test_header_parsing_event_no_user() {
-        use crate::events::chat::ChatEvent;
-
-        let channel_id = ChannelId::now_v7();
-        let request_id = RequestId::now_v7();
-
-        let event = ChatEvent::Typing {
-            target: ChatTarget::Channel(channel_id),
-            user_id: UserId::now_v7(),
-        };
-
-        let envelope = Envelope::with_id(
-            request_id,
-            ServiceType::Chat,
-            EnvelopeKind::Event(EventType::Typing),
-            event,
-        );
-
-        let encoded = crate::encode(&envelope).unwrap();
-        let bytes = Bytes::from(encoded);
-
-        let (header, _header_offset) = EnvelopeHeader::from_bytes(&bytes).unwrap();
-
-        assert_eq!(header.request_id, request_id);
-        assert_eq!(header.timestamp, envelope.timestamp);
-        assert_eq!(header.version, envelope.version);
-        assert_eq!(header.service, ServiceType::Chat);
-
-        match header.kind {
-            EnvelopeKind::Event(evt) => assert_eq!(evt, EventType::Typing),
-            _ => panic!("Expected event"),
-        }
-    }
-
-    // ==================== ТЕСТ СКОРОСТИ (обновленный) ====================
     #[test]
     fn test_parse_speed_comparison() {
         let channel_id = ChannelId::now_v7();
@@ -496,12 +355,7 @@ mod tests {
             nonce: 12345,
         };
 
-        let envelope = Envelope::new(
-            ServiceType::Chat,
-            EnvelopeKind::Command(CommandType::Send),
-            cmd,
-        );
-
+        let envelope = Envelope::new(cmd);
         let encoded = crate::encode(&envelope).unwrap();
         let bytes = Bytes::from(encoded);
 
@@ -510,7 +364,6 @@ mod tests {
         println!("Размер сообщения: {} байт", bytes.len());
         println!("────────────────────────────────");
 
-        // Полный парсинг
         const ITERATIONS: u32 = 100_000;
 
         let start = lib_utils::time::Instant::now();
@@ -518,24 +371,19 @@ mod tests {
             let msg = crate::decode::<Envelope<ChatCommand>>(&bytes).unwrap();
             assert_eq!(msg.payload.channel_id(), Some(channel_id));
         }
-        let full_duration = start.elapsed();
-
-        let full_per_op = full_duration / ITERATIONS;
+        let full_per_op = start.elapsed() / ITERATIONS;
         println!(
             "📦 ПОЛНЫЙ ПАРСИНГ: {:?} ({} ns)",
             full_per_op,
             full_per_op.as_nanos()
         );
 
-        // Только заголовок
         let start = lib_utils::time::Instant::now();
         for _ in 0..ITERATIONS {
-            let (header, _header_offset) = EnvelopeHeader::from_bytes(&bytes).unwrap();
+            let (header, _) = EnvelopeHeader::from_bytes(&bytes).unwrap();
             assert_eq!(header.request_id, envelope.request_id);
         }
-        let header_duration = start.elapsed();
-
-        let header_per_op = header_duration / ITERATIONS;
+        let header_per_op = start.elapsed() / ITERATIONS;
         println!(
             "🔍 ТОЛЬКО ЗАГОЛОВОК: {:?} ({} ns)",
             header_per_op,

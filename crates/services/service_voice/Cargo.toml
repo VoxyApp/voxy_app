@@ -20,21 +20,23 @@ vibraudio = { workspace = true }
 
 # -- Internal App Libs
 lib_media = { workspace = true }
+lib_services = { workspace = true }
 lib_protocol = { workspace = true, features = [
     "envelope",
     "commands",
     "state",
     "handler",
 ] }
-lib_quic = { workspace = true, features = ["server"] }
+lib_quic = { workspace = true, features = ["server", "bus"] }
 lib_nats = { workspace = true }
+lib_bus = { workspace = true }
 lib_common = { workspace = true }
 lib_thread = { workspace = true }
 lib_auth = { workspace = true }
 lib_utils = { workspace = true }
 
 # -- Async
-
+tokio = { workspace = true }
 futures = { workspace = true }
 
 # -- Tracing
@@ -52,14 +54,11 @@ derive_more = { workspace = true }
 serde_repr = { workspace = true }
 serde_bytes = { workspace = true }
 paste = { workspace = true }
-
-#Other
+thiserror = { workspace = true }
+rustc-hash = { workspace = true }
 scopeguard = { workspace = true }
 enum_dispatch = { workspace = true }
 crossfire = { workspace = true }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-winapi = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }

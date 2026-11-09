@@ -2,15 +2,11 @@ use lib_crypto::random::Random;
 use lib_protocol::Message;
 use lib_protocol::handler::{Handler, Role, ServerRole};
 use lib_protocol::identifiers::{IdUuid, StreamId, UserId};
-use lib_protocol::{
-    Envelope, StreamType,
-    commands::chat::ChatCommand,
-    events::chat::{ChatEvent, ChatMessage},
-    identifiers::MessageId,
-};
+use lib_protocol::{Envelope, StreamType, identifiers::MessageId};
 use lib_quic::stream::{ChatReader, ChatWriter, QuicStream};
 use lib_quic::tls::TlsLoader;
 use lib_quic::{Error, Result};
+use lib_services::chat::{ChatCommand, ChatEvent, ChatMessage};
 use std::path::Path;
 use tracing::{error, info, warn};
 use webtrans::Session;
@@ -167,13 +163,11 @@ impl Handler for ChatStreamHandler<ServerRole> {
                 };
 
                 // 2. Отправляем событие MessageCreated обратно клиенту
-                let created_event = ChatEvent::MessageCreated(new_message.clone());
-                let response_envelope = Envelope::with_id(
-                    message.envelope.request_id,
-                    message.envelope.service,
-                    message.envelope.kind,
-                    created_event,
-                );
+                let created_event = ChatEvent::MessageCreated {
+                    message: new_message,
+                };
+                let response_envelope =
+                    Envelope::with_id(message.envelope.request_id, created_event);
 
                 if let Err(e) = self.writer.send_message(&response_envelope).await {
                     warn!("Failed to send response: {}", e);

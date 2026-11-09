@@ -9,9 +9,10 @@ mod publisher;
 
 pub mod prelude;
 
-pub use channels::BusReceiver;
+pub use channels::{BusReceiver, BusReceiverAsync};
 pub use command::{BusCommand, ControlCommand, PublisherCommand};
 pub use coordinator::{Bus, BusHandler, BusSender};
 pub use error::{Error, Result};
 pub use kind::BusKind;
+pub use lib_thread::Priority;
 pub use publisher::{Publisher, PublisherHandle, PublisherSender};

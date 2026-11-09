@@ -9,6 +9,7 @@
 pub mod file;
 #[cfg(feature = "runtime")]
 pub mod runtime;
+pub mod test;
 pub mod thread;
 pub mod time;
 

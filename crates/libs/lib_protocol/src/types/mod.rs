@@ -13,6 +13,7 @@ pub use identity::{Identity, Slot, Ssrc};
 pub use lang::Lang;
 pub use region::Region;
 pub use service_type::ServiceType;
+pub use source_kind::SourceKind;
 pub use stream_type::{MaskSize, StreamType, StreamTypeMask};
 pub use trust_level::TrustLevel;
 
@@ -27,43 +28,42 @@ mod identity;
 mod lang;
 mod region;
 mod service_type;
+mod source_kind;
 mod stream_type;
 mod trust_level;
 
 #[derive(Debug, Clone)]
 #[cfg(feature = "envelope")]
-pub struct Message<T: DeserializeOwned> {
+pub struct Message<T> {
     pub envelope: crate::envelope::Envelope<T>,
     pub data: Bytes,
 }
 
 #[cfg(feature = "envelope")]
-impl Message<Bytes> {
-    /// Создает сообщение из байтов с payload = Bytes
-    pub fn from_raw_bytes(data: Bytes) -> crate::Result<Self> {
-        let envelope = crate::envelope::Envelope::from_raw_bytes(&data)?;
+impl<T: crate::envelope::EnvelopePayload> Message<T> {
+    #[cfg(feature = "codec")]
+    pub fn from_bytes(data: Bytes) -> crate::Result<Self> {
+        let envelope = crate::decode(&data)?;
         Ok(Self { envelope, data })
     }
 }
 
 #[cfg(feature = "envelope")]
-impl<T: DeserializeOwned> Message<T> {
-    /// Создает сообщение из байтов, сохраняя их
-    #[cfg(feature = "codec")]
-    pub fn from_bytes(data: Bytes) -> crate::Result<Self> {
-        let envelope = crate::decode(&data)?;
-
-        Ok(Self { envelope, data })
-    }
-
-    /// Получить ссылку на raw байты
+impl<T> Message<T> {
     pub fn as_bytes(&self) -> &Bytes {
         &self.data
     }
 
-    /// Извлечь raw байты
     pub fn into_bytes(self) -> Bytes {
         self.data
+    }
+}
+
+#[cfg(feature = "envelope")]
+impl Message<Bytes> {
+    pub fn from_raw_bytes(data: Bytes) -> crate::Result<Self> {
+        let envelope = crate::envelope::Envelope::from_raw_bytes(&data)?;
+        Ok(Self { envelope, data })
     }
 }
 

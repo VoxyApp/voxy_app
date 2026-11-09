@@ -7,6 +7,7 @@ define_enum_with_values! {
     #[derive(Default)]
     pub enum TrustLevel {
         unknown_error: UnknownTrustLevel
+        repr: u8;
 
         /// гость, только чтение публичного
         Guest = 0 => "guest",

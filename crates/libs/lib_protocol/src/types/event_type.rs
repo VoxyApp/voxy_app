@@ -5,6 +5,7 @@ use crate::define_enum_with_values;
 define_enum_with_values! {
     pub enum EventType {
         unknown_error: UnknownEventType
+        repr: u8;
 
         Sent = 1 => "sent",
         Edited = 2 => "edited",

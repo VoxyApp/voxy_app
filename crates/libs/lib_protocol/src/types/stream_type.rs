@@ -231,6 +231,7 @@ define_enum_with_values! {
     /// Типы сервисов для маршрутизации
     pub enum StreamType {
         unknown_error: UnknownStreamType
+        repr: u8;
 
         /// 4KB - Управление соединением (аутентификация, heartbeat)
         Control = 0 => "control",
@@ -363,20 +364,14 @@ mod tests {
     use bytes::Bytes;
 
     #[test]
-    #[cfg(feature = "commands")]
     fn test_stream_mask() {
-        use crate::{
-            commands::control::ControlCommand,
-            events::control::{ControlEvent, ProtocolVersions},
-            identifiers::IdUuid,
-        };
-
         // Создаем маску желаемых стримов
         let mut wanted = StreamTypeMask::new();
         wanted
             .add(StreamType::Chat.as_mask_byte())
             .add(StreamType::File.as_mask_byte());
 
+        // Проверяем что биты встали
         assert!(wanted.contains(StreamType::Chat.as_mask_byte()));
         assert!(!wanted.contains(StreamType::Control.as_mask_byte()));
         assert!(wanted.has_chat());
@@ -387,46 +382,6 @@ mod tests {
         assert_eq!(types.len(), 2);
         assert!(types.contains(&StreamType::Chat));
         assert!(types.contains(&StreamType::File));
-
-        // В команде Connect используем маску
-        _ = ControlCommand::Connect {
-            protocol_version: 1,
-            auth_token: Bytes::from_static(b"token"),
-            wanted_streams: wanted,
-        };
-
-        // В ServerHello используем конкретные типы (по одному на стрим)
-        let opened_streams: Vec<(StreamType, StreamId)> = vec![
-            (StreamType::Chat, StreamId(1)),
-            (StreamType::File, StreamId(2)),
-        ];
-
-        let hello = ControlEvent::ServerHello {
-            user_id: UserId::from_u128(1),
-            session_id: SessionId::new_v4(),
-            server_time: 12345,
-            next_auth_update: 540,
-            heartbeat_interval: 30,
-            opened_streams,
-            protocol_versions: ProtocolVersions {
-                min: 1,
-                max: 1,
-                current: 1,
-            },
-            perm_mask: PermMask::from_bits(0xFFFF),
-        };
-
-        // Проверяем, что все открытые стримы соответствуют запрошенным
-        let opened_types: Vec<StreamType> = match hello {
-            ControlEvent::ServerHello { opened_streams, .. } => {
-                opened_streams.into_iter().map(|(st, _)| st).collect()
-            }
-            _ => vec![],
-        };
-
-        for st in &[StreamType::Chat, StreamType::File] {
-            assert!(opened_types.contains(st));
-        }
     }
 
     #[test]

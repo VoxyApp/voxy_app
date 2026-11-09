@@ -15,6 +15,8 @@ members = [
     "crates/libs/lib_nats",
     "crates/libs/lib_bus",
     "crates/libs/lib_thread",
+    "crates/libs/lib_macros",
+    "crates/libs/lib_services",
 
     # -- Apps
     "crates/apps/app",
@@ -53,7 +55,7 @@ repository = "https://github.com/grapple228/voxy_app.git"
 
 [workspace.lints.rust]
 # unsafe_code = "forbid"
-# unused = { level = "allow", priority = -1 } # For exploratory dev.
+unused = { level = "allow", priority = -1 } # For exploratory dev.
 
 [workspace.dependencies]
 # ─────────────────────────────────────────────────────────────
@@ -71,6 +73,8 @@ lib_nats = { path = "crates/libs/lib_nats", default-features = false }
 lib_sqlx = { path = "crates/libs/lib_sqlx", default-features = false }
 lib_crypto = { path = "crates/libs/lib_crypto", default-features = false }
 lib_common = { path = "crates/libs/lib_common", default-features = false }
+lib_macros = { path = "crates/libs/lib_macros", default-features = false }
+lib_services = { path = "crates/libs/lib_services", default-features = false }
 
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)
@@ -196,3 +200,4 @@ criterion = { version = "0.8", default-features = false, features = [
     "async_tokio",
 ] }
 tempfile = "3"
+wasm-bindgen-test = "0.3.80"

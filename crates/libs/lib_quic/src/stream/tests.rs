@@ -1,12 +1,10 @@
 use crate::runtime::*;
 use bytes::Bytes;
-use lib_protocol::{
-    Message, envelope::EnvelopeKind, events::chat::ChatTarget, identifiers::IdUuid,
-};
+use lib_protocol::{Message, identifiers::IdUuid};
+use lib_services::chat::{ChatCommand, ChatTarget};
 
 #[tokio::test]
 async fn test_message_roundtrip() {
-    use lib_protocol::commands::chat::ChatCommand;
     use lib_protocol::identifiers::ChannelId;
     use lib_protocol::{Envelope, ServiceType};
 
@@ -20,11 +18,7 @@ async fn test_message_roundtrip() {
         nonce: 123,
     };
 
-    let envelope = Envelope::new(
-        ServiceType::Chat,
-        EnvelopeKind::Command(lib_protocol::CommandType::Send),
-        cmd,
-    );
+    let envelope = Envelope::new(cmd);
 
     // Сериализуем через encode (с длиной)
     let encoded = lib_protocol::encode(&envelope).unwrap();

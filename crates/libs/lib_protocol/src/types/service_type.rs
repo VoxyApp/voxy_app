@@ -6,6 +6,7 @@ define_enum_with_values! {
     /// Типы сервисов для маршрутизации
     pub enum ServiceType {
         unknown_error: UnknownService
+        repr: u8;
 
         Gateway = 0 => "gateway",
         Chat = 1 => "chat",
@@ -14,6 +15,12 @@ define_enum_with_values! {
         Notification = 4 => "notification",
         Presence = 5 => "presence",
         VoiceControl = 6 => "voice_control",
+    }
+}
+
+impl std::fmt::Display for ServiceType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

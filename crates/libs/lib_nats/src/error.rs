@@ -1,75 +1,69 @@
 //! Main Crate Error
 
-use derive_more::derive::From;
-use lib_protocol::{ServiceType, envelope::EnvelopeKind};
+use lib_protocol::{ServiceType, envelope::kind::EnvelopeKind};
+use thiserror::Error;
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-#[derive(Debug, From)]
+#[derive(Debug, Error)]
 pub enum Error {
-    #[from]
-    Encoder(lib_protocol::codec::CodecError),
+    #[error("Codec error: {0}")]
+    Encoder(#[from] lib_protocol::codec::CodecError),
 
-    #[from]
-    Protocol(lib_protocol::Error),
+    #[error("Protocol error: {0}")]
+    Protocol(#[from] lib_protocol::Error),
+
+    #[error("NATS header error: {0}")]
+    NatsHeader(#[from] crate::message::NatsHeaderError),
 
     // Ошибки подключения
+    #[error("Failed to connect to NATS: {0}")]
     ConnectFailed(String),
 
     // Ошибки публикации
+    #[error("Failed to publish: {0}")]
     PublishFailed(String),
+
+    #[error("Failed to publish to JetStream: {0}")]
     JetStreamPublishFailed(String),
+
+    #[error("Failed to ack: {0}")]
     JetStreamAckFailed(String),
 
     // Ошибки подписки
+    #[error("Failed to subscribe: {0}")]
     SubscribeFailed(String),
 
     // Ошибки стримов
+    #[error("Failed to get stream: {0}")]
     GetStreamFailed(String),
+
+    #[error("Failed to create stream: {0}")]
     CreateStreamFailed(String),
+
+    #[error("Failed to create consumer: {0}")]
     CreateConsumerFailed(String),
 
     // Ошибки чтения
+    #[error("Failed to fetch messages: {0}")]
     FetchMessagesFailed(String),
+
+    #[error("Failed to receive message: {0}")]
     ReceiveMessageFailed(String),
 
     // Наши ошибки
+    #[error("No route for {0:?}:{1:?}")]
     NoRoute(ServiceType, EnvelopeKind),
+
+    #[error("Invalid header: {0}")]
     InvalidHeader(String),
+
+    #[error("UTF-8 error: {0}")]
     Utf8Error(std::string::FromUtf8Error),
+
+    #[error("IO error: {0}")]
     IoError(std::io::Error),
+
+    #[error("Failed to delete stream")]
     DeleteStream,
 }
-
-// region:    --- Error Boilerplate
-
-impl core::fmt::Display for Error {
-    fn fmt(&self, fmt: &mut core::fmt::Formatter) -> core::result::Result<(), core::fmt::Error> {
-        match self {
-            Error::Protocol(e) => write!(fmt, "Protocol error: {e}"),
-
-            Error::ConnectFailed(msg) => write!(fmt, "Failed to connect to NATS: {}", msg),
-            Error::PublishFailed(msg) => write!(fmt, "Failed to publish: {}", msg),
-            Error::DeleteStream => write!(fmt, "Failed to delete stream"),
-            Error::JetStreamPublishFailed(msg) => {
-                write!(fmt, "Failed to publish to JetStream: {}", msg)
-            }
-            Error::JetStreamAckFailed(msg) => write!(fmt, "Failed to ack: {}", msg),
-            Error::SubscribeFailed(msg) => write!(fmt, "Failed to subscribe: {}", msg),
-            Error::GetStreamFailed(msg) => write!(fmt, "Failed to get stream: {}", msg),
-            Error::CreateStreamFailed(msg) => write!(fmt, "Failed to create stream: {}", msg),
-            Error::CreateConsumerFailed(msg) => write!(fmt, "Failed to create consumer: {}", msg),
-            Error::FetchMessagesFailed(msg) => write!(fmt, "Failed to fetch messages: {}", msg),
-            Error::ReceiveMessageFailed(msg) => write!(fmt, "Failed to receive message: {}", msg),
-            Error::NoRoute(service, cmd) => write!(fmt, "No route for {:?}:{:?}", service, cmd),
-            Error::InvalidHeader(msg) => write!(fmt, "Invalid header: {}", msg),
-            Error::Utf8Error(e) => write!(fmt, "UTF-8 error: {}", e),
-            Error::IoError(e) => write!(fmt, "IO error: {}", e),
-            Error::Encoder(e) => write!(fmt, "Codec error: {}", e),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-// endregion: --- Error Boilerplate

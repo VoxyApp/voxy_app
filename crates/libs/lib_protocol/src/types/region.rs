@@ -7,6 +7,7 @@ define_enum_with_values! {
     #[derive(Default)]
     pub enum Region {
         unknown_error: UnknownRegion
+        repr: u8;
 
         #[default]
         Unknown = 0 => "unknown",

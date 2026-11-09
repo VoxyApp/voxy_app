@@ -1,114 +1,68 @@
-// use axum::{Router, middleware};
-// use service_voice::lib_rtc::sfu::MediaRouterConfig;
-// use service_voice::lib_rtc::sfu::PacketRouterConfig;
-// use service_voice::lib_rtc::sfu::SfuCommand;
-// use service_voice::lib_rtc::sfu::SfuConfig;
-// use service_voice::{
-//     Result, consts::RECREATE, init_clients, lib_rtc::sfu::SfuMediaServer,
-//     lib_rtc::signaling::server::SignalingServer, service_config,
-// };
-// use std::env;
-// use std::net::SocketAddr;
-// use std::sync::Arc;
-// use tokio::net::TcpListener;
-// use tracing::{error, info};
+use lib_quic::bus::VoiceBus;
+use lib_quic::{server::QuicServer, tls::TlsLoader};
+use lib_services::voice_control::EventBus;
 
-// #[tokio::main]
-// async fn main() -> Result<()> {
-//     tracing_subscriber::fmt()
-//         // .without_time()
-//         .with_target(false)
-//         .with_max_level(
-//             #[cfg(debug_assertions)]
-//             tracing::Level::DEBUG,
-//             #[cfg(not(debug_assertions))]
-//             tracing::Level::INFO,
-//         )
-//         .init();
+use service_voice::Result;
+use service_voice::sfu::{RoomConfig, RoomHandle, SfuState, handle_connection};
 
-//     let con_params = ConnectionParams {
-//         use_keyspace: Some("media".into()),
-//         migrate: false,
-//         ..Default::default()
-//     };
-//     let scylla = Arc::new(ScyllaClient::connect(&con_params).await?);
-//     let redis = Arc::new(RedisClient::default().await?);
+use std::{env, path::Path};
+use tracing::{error, info};
 
-//     let mm = ModelManager::new().with_redis(redis).with_scylla(scylla);
-//     let mm = Arc::new(mm);
+#[tokio::main]
+async fn main() -> Result<()> {
+    let address = env::var("ADDRESS").unwrap_or("127.0.0.1:54321".to_string());
+    tracing_subscriber::fmt().with_env_filter("debug").init();
+    TlsLoader::init_provider();
 
-//     // -- Init allowed OAuth2 clients
-//     init_clients(&mm.clone(), Some(&[service_config().CLIENT_ID.as_str()])).await?;
+    // 1. Две шины (каждая на своём потоке)
+    let voice_bus = VoiceBus::spawn();
+    let event_bus = EventBus::spawn();
 
-//     // -- Configure CORS
-//     let cors = CorsLayer::permissive();
+    // 2. Комната
+    let room = RoomHandle::spawn(
+        voice_bus.sender(),
+        event_bus.sender(),
+        RoomConfig::default(),
+    )?;
+    let state = SfuState {
+        room: room.sender(),
+    };
 
-//     // -- Create SFU Media Server
-//     let socket_address = service_voice::lib_rtc::utils::select_host_address();
-//     let sfu_config = SfuConfig {
-//         media_router_config: MediaRouterConfig {
-//             id: "media-router-0".to_string(),
-//         },
-//         packet_router_config: PacketRouterConfig {
-//             id: "pkt-router-0".to_string(),
-//             socket_address: SocketAddr::new(socket_address, 0),
-//         },
-//     };
+    // 3. QUIC server
+    let server_handle = tokio::spawn(async move {
+        let server = QuicServer::new(
+            address.parse().unwrap(),
+            Path::new(".certs/cert.pem"),
+            Path::new(".certs/key.pem"),
+        )
+        .unwrap();
 
-//     let Ok((sfu_command_tx, mut sfu_message_rx)) = SfuMediaServer::spawn(sfu_config).await else {
-//         panic!("Failed to spawn SFU Media Server");
-//     };
+        info!("🔊 SFU listening on {}", server.local_addr().unwrap());
+        if let Err(e) = server.run(handle_connection, state).await {
+            error!("server error: {e}");
+        }
+    });
 
-//     // -- Create Signaling Server with SFU integration
-//     let signaling_server = SignalingServer::with_sfu(sfu_command_tx.clone());
+    // 4. Ждём Ctrl+D / Enter — НЕ блокируя tokio worker
+    tokio::task::spawn_blocking(|| {
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s)
+    })
+    .await
+    .ok();
 
-//     // -- Start SFU message relay TODO: Сделать spawn как в SFU
-//     let signaling_server_clone = signaling_server.clone();
-//     let message_relay_handle = tokio::spawn(async move {
-//         while let Some(message) = sfu_message_rx.recv().await {
-//             if let Err(e) = signaling_server_clone
-//                 .send_message(&message.to.clone(), Arc::new(message))
-//                 .await
-//             {
-//                 error!("Failed to relay SFU message: {}", e);
-//             }
-//         }
-//     });
+    // 5. Graceful shutdown
+    info!("Shutting down...");
+    server_handle.abort();
 
-//     // -- Define Routes
-//     let routes_all = Router::new()
-//         .merge(signaling_server.into_router())
-//         .layer(middleware::map_response(mw_response_map))
-//         .layer(middleware::from_fn_with_state(mm.clone(), mw_ctx_resolver))
-//         .layer(CookieManagerLayer::new())
-//         .layer(middleware::from_fn(mw_req_stamp_resolver))
-//         .layer(cors)
-//         .layer(CompressionLayer::new())
-//         .fallback_service(routes_static::serve_dir(&web_config().WEB_FOLDER));
+    // Drop RoomHandle → Drop impl шлёт Shutdown + abort'ит coordinator,
+    // который чистит VoiceBus и EventBus (см. RoomCoordinator::Shutdown).
+    drop(room);
 
-//     // region:    --- Start Server
+    // Явно дропаем шины — их потоки завершатся корректно,
+    // а не при выходе из main.
+    drop(voice_bus);
+    drop(event_bus);
 
-//     let media_server_address =
-//         env::var("MEDIA_SERVER_ADDRESS").unwrap_or(String::from("127.0.0.1:8002"));
-//     let listener = TcpListener::bind(&media_server_address).await.unwrap();
-
-//     info!("{:<12} - {:?}\n", "LISTENING", listener.local_addr()?);
-//     info!("🎵 SFU Media Server integrated and ready");
-//     info!(
-//         "📡 WebSocket signaling available at ws://{}/ws",
-//         media_server_address
-//     );
-
-//     axum::serve(listener, routes_all.into_make_service())
-//         .await
-//         .unwrap();
-
-//     // endregion: --- Start Server
-
-//     _ = sfu_command_tx.send(SfuCommand::Shutdown);
-//     message_relay_handle.abort();
-
-//     Ok(())
-// }
-
-fn main() {}
+    Ok(())
+}

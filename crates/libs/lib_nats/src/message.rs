@@ -3,12 +3,59 @@ use std::marker::PhantomData;
 use bytes::Bytes;
 use lib_protocol::{
     ServiceType,
-    envelope::EnvelopeHeaderError,
     identifiers::{ConnectionId, IdUuid, SessionId, StreamId, UserId},
     uuid,
 };
 use serde::Serialize;
 use serde_repr::{Deserialize_repr, Serialize_repr};
+use thiserror::Error;
+
+// ============================================================
+// NatsHeaderError
+// ============================================================
+
+/// Ошибки парсинга заголовка `NatsMessage`.
+///
+/// Отдельно от `EnvelopeHeaderError` (который парсит `Envelope`) — у
+/// `NatsMessage` свой wire-формат, свои поля и свои варианты ошибок.
+///
+/// Можно вынести в `nats/error.rs`, если хочется чистой структуры.
+#[derive(Debug, Error)]
+pub enum NatsHeaderError {
+    #[error("Message too short: expected {0} bytes, got {1}")]
+    TooShort(usize, usize),
+
+    #[error("Invalid array header: expected 0x90-0x9f, 0xdc, or 0xdd, got 0x{0:02x}")]
+    InvalidArrayHeader(u8),
+
+    #[error("Not enough bytes for {0}")]
+    InsufficientBytes(&'static str),
+
+    #[error("Invalid UUID format: {0}")]
+    InvalidUuid(String),
+
+    #[error("Invalid integer format at byte 0x{0:02x}")]
+    InvalidIntegerFormat(u8),
+
+    #[error("Empty bytes for integer")]
+    EmptyInteger,
+
+    #[error("Invalid service type: {0}")]
+    InvalidServiceType(u8),
+
+    #[error("Invalid message type: expected 0 (Command) or 1 (Event), got {0}")]
+    InvalidMessageType(u8),
+
+    #[error("Invalid recipient type: {0}")]
+    InvalidRecipientType(u8),
+
+    #[error("Invalid sender tag: {0}")]
+    InvalidSenderTag(u8),
+}
+
+// ============================================================
+// MessageState / типы состояний
+// ============================================================
 
 pub trait MessageState: std::fmt::Debug + Clone + Send + Sync + 'static {}
 
@@ -39,6 +86,10 @@ impl JetStream {
 
 impl MessageState for Core {}
 impl MessageState for JetStream {}
+
+// ============================================================
+// NatsMessageType / RecipientId / SenderId
+// ============================================================
 
 #[derive(Debug, Clone, Copy, Serialize_repr, Deserialize_repr, PartialEq, Eq)]
 #[repr(u8)]
@@ -123,6 +174,10 @@ impl Serialize for SenderId {
     }
 }
 
+// ============================================================
+// NatsMessage
+// ============================================================
+
 #[derive(Debug, Clone)]
 pub struct NatsMessage<S: MessageState> {
     pub target: ServiceType,
@@ -182,7 +237,7 @@ impl NatsMessage<Core> {
 
     /// Создать из Core NATS сообщения
     #[inline(always)]
-    pub fn from_core(msg: async_nats::Message) -> Result<Self, EnvelopeHeaderError> {
+    pub fn from_core(msg: async_nats::Message) -> Result<Self, NatsHeaderError> {
         Self::from_bytes(msg.payload)
     }
 }
@@ -193,7 +248,7 @@ impl NatsMessage<JetStream> {
         _stream_name: String,
         _consumer_name: String,
         msg: async_nats::jetstream::Message,
-    ) -> Result<Self, EnvelopeHeaderError> {
+    ) -> Result<Self, NatsHeaderError> {
         let mut nats_msg = Self::from_bytes(msg.payload.clone())?;
         nats_msg.js_msg = Some(msg);
         Ok(nats_msg)
@@ -229,7 +284,7 @@ impl NatsMessage<JetStream> {
 impl<S: MessageState> NatsMessage<S> {
     /// Парсинг заголовка без создания NatsMessage
     #[inline]
-    pub fn peek_header(bytes: &[u8]) -> Result<(NatsMessageHeader, usize), EnvelopeHeaderError> {
+    pub fn peek_header(bytes: &[u8]) -> Result<(NatsMessageHeader, usize), NatsHeaderError> {
         let mut offset = 0;
 
         // array header (для NatsMessage это всегда 0x95 = fixarray(5))
@@ -237,24 +292,24 @@ impl<S: MessageState> NatsMessage<S> {
             0x90..=0x9f => offset += 1,
             0xdc => {
                 if offset + 3 > bytes.len() {
-                    return Err(EnvelopeHeaderError::InsufficientBytes("array16"));
+                    return Err(NatsHeaderError::InsufficientBytes("array16"));
                 }
                 offset += 3;
             }
             0xdd => {
                 if offset + 5 > bytes.len() {
-                    return Err(EnvelopeHeaderError::InsufficientBytes("array32"));
+                    return Err(NatsHeaderError::InsufficientBytes("array32"));
                 }
                 offset += 5;
             }
-            b => return Err(EnvelopeHeaderError::InvalidArrayHeader(b)),
+            b => return Err(NatsHeaderError::InvalidArrayHeader(b)),
         }
 
         // target
         let (target_byte, consumed) = parse_u8(&bytes[offset..])?;
         offset += consumed;
         let Ok(target) = ServiceType::try_from(target_byte) else {
-            return Err(EnvelopeHeaderError::InvalidServiceType(target_byte));
+            return Err(NatsHeaderError::InvalidServiceType(target_byte));
         };
 
         // sender
@@ -271,7 +326,7 @@ impl<S: MessageState> NatsMessage<S> {
         let msg_type = match msg_type_byte {
             0 => NatsMessageType::Command,
             1 => NatsMessageType::Event,
-            _ => return Err(EnvelopeHeaderError::InvalidCommandType(msg_type_byte)),
+            _ => return Err(NatsHeaderError::InvalidMessageType(msg_type_byte)),
         };
 
         Ok((
@@ -286,7 +341,7 @@ impl<S: MessageState> NatsMessage<S> {
     }
 
     #[inline]
-    pub fn from_bytes(bytes: Bytes) -> Result<Self, EnvelopeHeaderError> {
+    pub fn from_bytes(bytes: Bytes) -> Result<Self, NatsHeaderError> {
         let (header, header_size) = Self::peek_header(&bytes)?;
         let payload = unpack_bin_payload(bytes.slice(header_size..))?;
 
@@ -304,38 +359,38 @@ impl<S: MessageState> NatsMessage<S> {
 
 /// Распаковывает MessagePack bin8/bin16/bin32 если payload обёрнут
 #[inline]
-fn unpack_bin_payload(payload: Bytes) -> Result<Bytes, EnvelopeHeaderError> {
+fn unpack_bin_payload(payload: Bytes) -> Result<Bytes, NatsHeaderError> {
     match payload.first() {
         Some(&0xc4) => {
             // bin8
             if payload.len() < 2 {
-                return Err(EnvelopeHeaderError::InsufficientBytes("bin8"));
+                return Err(NatsHeaderError::InsufficientBytes("bin8"));
             }
             let len = payload[1] as usize;
             if payload.len() < 2 + len {
-                return Err(EnvelopeHeaderError::InsufficientBytes("bin8 data"));
+                return Err(NatsHeaderError::InsufficientBytes("bin8 data"));
             }
             Ok(payload.slice(2..2 + len))
         }
         Some(&0xc5) => {
             // bin16
             if payload.len() < 3 {
-                return Err(EnvelopeHeaderError::InsufficientBytes("bin16"));
+                return Err(NatsHeaderError::InsufficientBytes("bin16"));
             }
             let len = u16::from_be_bytes([payload[1], payload[2]]) as usize;
             if payload.len() < 3 + len {
-                return Err(EnvelopeHeaderError::InsufficientBytes("bin16 data"));
+                return Err(NatsHeaderError::InsufficientBytes("bin16 data"));
             }
             Ok(payload.slice(3..3 + len))
         }
         Some(&0xc6) => {
             // bin32
             if payload.len() < 5 {
-                return Err(EnvelopeHeaderError::InsufficientBytes("bin32"));
+                return Err(NatsHeaderError::InsufficientBytes("bin32"));
             }
             let len = u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]]) as usize;
             if payload.len() < 5 + len {
-                return Err(EnvelopeHeaderError::InsufficientBytes("bin32 data"));
+                return Err(NatsHeaderError::InsufficientBytes("bin32 data"));
             }
             Ok(payload.slice(5..5 + len))
         }
@@ -346,46 +401,46 @@ fn unpack_bin_payload(payload: Bytes) -> Result<Bytes, EnvelopeHeaderError> {
 // ==================== Парсеры ====================
 
 #[inline(always)]
-fn parse_u8(bytes: &[u8]) -> Result<(u8, usize), EnvelopeHeaderError> {
+fn parse_u8(bytes: &[u8]) -> Result<(u8, usize), NatsHeaderError> {
     if bytes.is_empty() {
-        return Err(EnvelopeHeaderError::EmptyInteger);
+        return Err(NatsHeaderError::EmptyInteger);
     }
 
     match bytes[0] {
         0x00..=0x7f => Ok((bytes[0], 1)),
         0xcc => {
             if bytes.len() < 2 {
-                return Err(EnvelopeHeaderError::InsufficientBytes("uint8"));
+                return Err(NatsHeaderError::InsufficientBytes("uint8"));
             }
             Ok((bytes[1], 2))
         }
-        b => Err(EnvelopeHeaderError::InvalidIntegerFormat(b)),
+        b => Err(NatsHeaderError::InvalidIntegerFormat(b)),
     }
 }
 
 #[inline(always)]
-fn parse_u64(bytes: &[u8]) -> Result<(u64, usize), EnvelopeHeaderError> {
+fn parse_u64(bytes: &[u8]) -> Result<(u64, usize), NatsHeaderError> {
     if bytes.is_empty() {
-        return Err(EnvelopeHeaderError::EmptyInteger);
+        return Err(NatsHeaderError::EmptyInteger);
     }
 
     match bytes[0] {
         0x00..=0x7f => Ok((bytes[0] as u64, 1)),
         0xcc => {
             if bytes.len() < 2 {
-                return Err(EnvelopeHeaderError::InsufficientBytes("uint8"));
+                return Err(NatsHeaderError::InsufficientBytes("uint8"));
             }
             Ok((bytes[1] as u64, 2))
         }
         0xcd => {
             if bytes.len() < 3 {
-                return Err(EnvelopeHeaderError::InsufficientBytes("uint16"));
+                return Err(NatsHeaderError::InsufficientBytes("uint16"));
             }
             Ok((u16::from_be_bytes([bytes[1], bytes[2]]) as u64, 3))
         }
         0xce => {
             if bytes.len() < 5 {
-                return Err(EnvelopeHeaderError::InsufficientBytes("uint32"));
+                return Err(NatsHeaderError::InsufficientBytes("uint32"));
             }
             Ok((
                 u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as u64,
@@ -394,7 +449,7 @@ fn parse_u64(bytes: &[u8]) -> Result<(u64, usize), EnvelopeHeaderError> {
         }
         0xcf => {
             if bytes.len() < 9 {
-                return Err(EnvelopeHeaderError::InsufficientBytes("uint64"));
+                return Err(NatsHeaderError::InsufficientBytes("uint64"));
             }
             Ok((
                 u64::from_be_bytes([
@@ -403,15 +458,15 @@ fn parse_u64(bytes: &[u8]) -> Result<(u64, usize), EnvelopeHeaderError> {
                 9,
             ))
         }
-        b => Err(EnvelopeHeaderError::InvalidIntegerFormat(b)),
+        b => Err(NatsHeaderError::InvalidIntegerFormat(b)),
     }
 }
 
 /// Парсит `SenderId`. Формат см. в комментарии к `impl Serialize for SenderId`.
 #[inline]
-fn parse_sender(bytes: &[u8]) -> Result<(SenderId, usize), EnvelopeHeaderError> {
+fn parse_sender(bytes: &[u8]) -> Result<(SenderId, usize), NatsHeaderError> {
     if bytes.is_empty() {
-        return Err(EnvelopeHeaderError::EmptyInteger);
+        return Err(NatsHeaderError::EmptyInteger);
     }
 
     match bytes[0] {
@@ -430,19 +485,17 @@ fn parse_sender(bytes: &[u8]) -> Result<(SenderId, usize), EnvelopeHeaderError> 
                 SENDER_TAG_USER => {
                     // bin8(16) UserId
                     if offset + 2 > bytes.len() {
-                        return Err(EnvelopeHeaderError::InsufficientBytes(
-                            "sender UserId marker",
-                        ));
+                        return Err(NatsHeaderError::InsufficientBytes("sender UserId marker"));
                     }
                     if bytes[offset] != 0xc4 || bytes[offset + 1] != 0x10 {
-                        return Err(EnvelopeHeaderError::InvalidUuid(
+                        return Err(NatsHeaderError::InvalidUuid(
                             "Expected bin8(16) for UserId".into(),
                         ));
                     }
                     offset += 2;
 
                     if offset + 16 > bytes.len() {
-                        return Err(EnvelopeHeaderError::InsufficientBytes("sender UserId"));
+                        return Err(NatsHeaderError::InsufficientBytes("sender UserId"));
                     }
                     let mut uuid_bytes = [0u8; 16];
                     uuid_bytes.copy_from_slice(&bytes[offset..offset + 16]);
@@ -454,21 +507,21 @@ fn parse_sender(bytes: &[u8]) -> Result<(SenderId, usize), EnvelopeHeaderError> 
                     let (svc_byte, consumed) = parse_u8(&bytes[offset..])?;
                     offset += consumed;
                     let svc = ServiceType::try_from(svc_byte)
-                        .map_err(|_| EnvelopeHeaderError::InvalidServiceType(svc_byte))?;
+                        .map_err(|_| NatsHeaderError::InvalidServiceType(svc_byte))?;
                     Ok((SenderId::Service(svc), offset))
                 }
-                t => Err(EnvelopeHeaderError::InvalidIntegerFormat(t)),
+                t => Err(NatsHeaderError::InvalidSenderTag(t)),
             }
         }
 
-        b => Err(EnvelopeHeaderError::InvalidIntegerFormat(b)),
+        b => Err(NatsHeaderError::InvalidIntegerFormat(b)),
     }
 }
 
 #[inline]
-fn parse_recipient(bytes: &[u8]) -> Result<(RecipientId, usize), EnvelopeHeaderError> {
+fn parse_recipient(bytes: &[u8]) -> Result<(RecipientId, usize), NatsHeaderError> {
     if bytes.is_empty() {
-        return Err(EnvelopeHeaderError::EmptyInteger);
+        return Err(NatsHeaderError::EmptyInteger);
     }
 
     match bytes[0] {
@@ -505,11 +558,11 @@ fn parse_recipient(bytes: &[u8]) -> Result<(RecipientId, usize), EnvelopeHeaderE
                     offset += consumed;
                     Ok((RecipientId::StreamId(StreamId(id)), offset))
                 }
-                t => Err(EnvelopeHeaderError::InvalidServiceType(t)),
+                t => Err(NatsHeaderError::InvalidRecipientType(t)),
             }
         }
 
-        b => Err(EnvelopeHeaderError::InvalidIntegerFormat(b)),
+        b => Err(NatsHeaderError::InvalidIntegerFormat(b)),
     }
 }
 
@@ -518,16 +571,16 @@ fn parse_recipient(bytes: &[u8]) -> Result<(RecipientId, usize), EnvelopeHeaderE
 fn parse_uuid<T: From<uuid::Uuid>>(
     bytes: &[u8],
     offset: usize,
-) -> Result<(T, usize), EnvelopeHeaderError> {
+) -> Result<(T, usize), NatsHeaderError> {
     if offset + 2 > bytes.len() {
-        return Err(EnvelopeHeaderError::InsufficientBytes("uuid marker"));
+        return Err(NatsHeaderError::InsufficientBytes("uuid marker"));
     }
     if bytes[offset] != 0xc4 || bytes[offset + 1] != 0x10 {
-        return Err(EnvelopeHeaderError::InvalidUuid("Expected bin8(16)".into()));
+        return Err(NatsHeaderError::InvalidUuid("Expected bin8(16)".into()));
     }
     let start = offset + 2;
     if start + 16 > bytes.len() {
-        return Err(EnvelopeHeaderError::InsufficientBytes("uuid data"));
+        return Err(NatsHeaderError::InsufficientBytes("uuid data"));
     }
     let mut uuid_bytes = [0u8; 16];
     uuid_bytes.copy_from_slice(&bytes[start..start + 16]);
@@ -590,17 +643,18 @@ impl Serialize for RecipientId {
     }
 }
 
+// ============================================================
+// Тесты
+// ============================================================
+
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
     use lib_protocol::{
-        CommandType, Envelope, ServiceType,
-        commands::chat::ChatCommand,
-        encode,
-        envelope::EnvelopeKind,
-        events::chat::ChatTarget,
+        Envelope, ServiceType, encode,
         identifiers::{ChannelId, IdUuid},
     };
+    use lib_services::chat::{ChatCommand, ChatTarget};
     use lib_utils::time::Instant;
 
     use super::*;
@@ -632,16 +686,12 @@ mod tests {
         let user_id = UserId::from_u128(123);
         let channel_id = ChannelId::from_u128(456);
 
-        let envelope = Envelope::new(
-            ServiceType::Chat,
-            EnvelopeKind::Command(CommandType::Send),
-            ChatCommand::Send {
-                target: ChatTarget::Channel(channel_id),
-                content: Bytes::from_static(b"Hello, World!"),
-                nonce: 42,
-                reply_to: None,
-            },
-        );
+        let envelope = Envelope::new(ChatCommand::Send {
+            target: ChatTarget::Channel(channel_id),
+            content: Bytes::from_static(b"Hello, World!"),
+            nonce: 42,
+            reply_to: None,
+        });
 
         let envelope_bytes = encode(&envelope).unwrap();
 
@@ -675,16 +725,12 @@ mod tests {
         let user_id = UserId::from_u128(123);
         let channel_id = ChannelId::from_u128(456);
 
-        let envelope = Envelope::new(
-            ServiceType::Chat,
-            EnvelopeKind::Command(CommandType::Send),
-            ChatCommand::Send {
-                target: ChatTarget::Channel(channel_id),
-                content: Bytes::from_static(b"Hello, World!"),
-                nonce: 42,
-                reply_to: None,
-            },
-        );
+        let envelope = Envelope::new(ChatCommand::Send {
+            target: ChatTarget::Channel(channel_id),
+            content: Bytes::from_static(b"Hello, World!"),
+            nonce: 42,
+            reply_to: None,
+        });
 
         let envelope_bytes = encode(&envelope).unwrap();
         let envelope_bytes_len = envelope_bytes.len();
@@ -710,16 +756,12 @@ mod tests {
         let user_id = UserId::from_u128(123);
         let channel_id = ChannelId::from_u128(456);
 
-        let envelope = Envelope::new(
-            ServiceType::Chat,
-            EnvelopeKind::Command(CommandType::Send),
-            ChatCommand::Send {
-                target: ChatTarget::Channel(channel_id),
-                content: Bytes::from_static(b"Hello, World!"),
-                nonce: 42,
-                reply_to: None,
-            },
-        );
+        let envelope = Envelope::new(ChatCommand::Send {
+            target: ChatTarget::Channel(channel_id),
+            content: Bytes::from_static(b"Hello, World!"),
+            nonce: 42,
+            reply_to: None,
+        });
 
         let envelope_bytes = encode(&envelope).unwrap();
 

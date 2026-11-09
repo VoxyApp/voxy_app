@@ -270,9 +270,11 @@ impl<'a> UriBuilder<'a> {
 
 #[cfg(test)]
 mod tests {
+    use lib_macros::target_test;
+
     use super::*;
 
-    #[test]
+    #[target_test]
     fn test_basic_build() {
         let uri = UriBuilder::new("https://example.com")
             .with_path("/api/oauth2/authorize")
@@ -285,7 +287,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[target_test]
     fn test_path_without_slash() {
         let uri = UriBuilder::new("https://example.com")
             .with_path("api/oauth2/authorize")
@@ -293,7 +295,7 @@ mod tests {
         assert_eq!(uri, "https://example.com/api/oauth2/authorize");
     }
 
-    #[test]
+    #[target_test]
     fn test_base_with_trailing_slash() {
         let uri = UriBuilder::new("https://example.com/")
             .with_path("/api/oauth2/authorize")
@@ -301,7 +303,7 @@ mod tests {
         assert_eq!(uri, "https://example.com/api/oauth2/authorize");
     }
 
-    #[test]
+    #[target_test]
     fn test_base_without_trailing_slash() {
         let uri = UriBuilder::new("https://example.com")
             .with_path("/api/oauth2/authorize")
@@ -309,7 +311,7 @@ mod tests {
         assert_eq!(uri, "https://example.com/api/oauth2/authorize");
     }
 
-    #[test]
+    #[target_test]
     fn test_empty_path() {
         let uri = UriBuilder::new("https://example.com")
             .with_path("")
@@ -318,7 +320,7 @@ mod tests {
         assert_eq!(uri, "https://example.com?client_id=abc");
     }
 
-    #[test]
+    #[target_test]
     fn test_path_with_encoding() {
         let uri = UriBuilder::new("https://example.com")
             .with_path("/api/oauth2/authorize")
@@ -330,7 +332,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[target_test]
     fn test_path_with_special_chars() {
         let uri = UriBuilder::new("https://example.com")
             .with_path("/api/oauth2/authorize")
@@ -342,7 +344,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[target_test]
     fn test_complex_url() {
         let uri = UriBuilder::new("https://example.com")
             .with_path("/api/oauth2/authorize")
@@ -369,7 +371,7 @@ mod tests {
     // Cow / Into acceptance tests
     // =====================================================================
 
-    #[test]
+    #[target_test]
     fn accepts_borrowed_str() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str("abc")
@@ -377,7 +379,7 @@ mod tests {
         assert!(uri.contains("client_id=abc"));
     }
 
-    #[test]
+    #[target_test]
     fn accepts_owned_string() {
         let s = String::from("abc");
         let uri = UriBuilder::new("https://example.com")
@@ -386,7 +388,7 @@ mod tests {
         assert!(uri.contains("client_id=abc"));
     }
 
-    #[test]
+    #[target_test]
     fn accepts_string_reference() {
         let s = String::from("abc");
         let uri = UriBuilder::new("https://example.com")
@@ -395,7 +397,7 @@ mod tests {
         assert!(uri.contains("client_id=abc"));
     }
 
-    #[test]
+    #[target_test]
     fn accepts_cow_borrowed() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str(Cow::<str>::Borrowed("abc"))
@@ -403,7 +405,7 @@ mod tests {
         assert!(uri.contains("client_id=abc"));
     }
 
-    #[test]
+    #[target_test]
     fn accepts_cow_owned() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str(Cow::<str>::Owned(String::from("abc")))
@@ -411,7 +413,7 @@ mod tests {
         assert!(uri.contains("client_id=abc"));
     }
 
-    #[test]
+    #[target_test]
     fn accepts_option_str() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str_opt(Some("abc"))
@@ -419,7 +421,7 @@ mod tests {
         assert!(uri.contains("client_id=abc"));
     }
 
-    #[test]
+    #[target_test]
     fn accepts_option_string() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str_opt(Some(String::from("abc")))
@@ -427,7 +429,7 @@ mod tests {
         assert!(uri.contains("client_id=abc"));
     }
 
-    #[test]
+    #[target_test]
     fn accepts_option_none_str() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str_opt(None::<&str>)
@@ -435,7 +437,7 @@ mod tests {
         assert_eq!(uri, "https://example.com");
     }
 
-    #[test]
+    #[target_test]
     fn accepts_option_none_string() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str_opt(None::<String>)
@@ -443,7 +445,7 @@ mod tests {
         assert_eq!(uri, "https://example.com");
     }
 
-    #[test]
+    #[target_test]
     fn owned_string_survives_build() {
         // Локальная строка умирает до вызова build,
         // но владение уже передано в builder через Cow::Owned.
@@ -456,7 +458,7 @@ mod tests {
         assert!(uri.contains("client_id=abc"));
     }
 
-    #[test]
+    #[target_test]
     fn empty_value_is_ignored() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str("")
@@ -464,7 +466,7 @@ mod tests {
         assert_eq!(uri, "https://example.com");
     }
 
-    #[test]
+    #[target_test]
     fn empty_value_opt_is_ignored() {
         let uri = UriBuilder::new("https://example.com")
             .with_client_id_str_opt(Some(""))
@@ -472,7 +474,7 @@ mod tests {
         assert_eq!(uri, "https://example.com");
     }
 
-    #[test]
+    #[target_test]
     fn last_value_wins_for_same_key() {
         // IndexMap.insert перезаписывает по ключу.
         let uri = UriBuilder::new("https://example.com")

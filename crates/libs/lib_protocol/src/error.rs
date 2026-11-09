@@ -61,4 +61,24 @@ pub enum Error {
     UnknownRegion(u8),
     #[error("Unknown TrustLevel: {0}")]
     UnknownTrustLevel(u8),
+    #[error("Unknown SourceKind: {0}")]
+    UnknownSourceKind(u32),
+
+    #[error("Unknown ChatCommandType: {0}")]
+    UnknownChatCommandType(u8),
+
+    #[error("Unknown ChatEventType: {0}")]
+    UnknownChatEventType(u8),
+
+    #[error("Unknown voice control command type: {0}")]
+    UnknownVoiceControlCommandType(u8),
+
+    #[error("Unknown voice control event type: {0}")]
+    UnknownVoiceControlEventType(u8),
+
+    #[error("Unknown voice gateway command type: {0}")]
+    UnknownGatewayCommandType(u8),
+
+    #[error("Unknown voice gateway event type: {0}")]
+    UnknownGatewayEventType(u8),
 }

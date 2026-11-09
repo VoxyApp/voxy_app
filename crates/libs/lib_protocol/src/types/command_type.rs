@@ -5,6 +5,7 @@ use crate::define_enum_with_values;
 define_enum_with_values! {
     pub enum CommandType {
         unknown_error: UnknownCommandType
+        repr: u8;
 
         Create = 0 => "create",
         Read = 1 => "read",

@@ -2,11 +2,10 @@ use bytes::Bytes;
 use futures::StreamExt;
 use lib_nats::message::{Core, NatsMessage, RecipientId, SenderId};
 use lib_nats::{Error, NatsClient, Result};
-use lib_protocol::envelope::EnvelopeKind;
 use lib_protocol::identifiers::{ChannelId, IdUuid, UserId};
-use lib_protocol::{CommandType, Envelope, EventType, ServiceType, encode};
+use lib_protocol::{Envelope, ServiceType, encode};
+use lib_services::chat::{ChatCommand, ChatEvent, ChatTarget};
 use lib_utils::time::Duration;
-use serde::{Deserialize, Serialize};
 use tokio::task;
 use tracing::{error, info};
 
@@ -88,7 +87,6 @@ async fn main() -> Result<()> {
         info!("👀 Следим за событиями...");
 
         while let Some(msg) = subscriber.next().await {
-            // Парсим NatsMessage
             match NatsMessage::<Core>::from_bytes(msg.payload) {
                 Ok(nats_msg) => {
                     info!(
@@ -99,8 +97,8 @@ async fn main() -> Result<()> {
                         nats_msg.payload.len()
                     );
 
-                    // Декодируем внутренний Envelope
-                    match Envelope::from_raw_bytes(&nats_msg.payload) {
+                    // Декодируем внутренний Envelope (только заголовок)
+                    match Envelope::<Bytes>::from_raw_bytes(&nats_msg.payload) {
                         Ok(envelope) => {
                             info!(
                                 "   └─ Envelope: kind={:?}, request_id={}",
@@ -125,40 +123,21 @@ async fn main() -> Result<()> {
     let user_id = UserId::now_v7();
     let sender = SenderId::User(user_id);
     let channel_id = ChannelId::now_v7();
-
-    #[derive(Serialize, Deserialize)]
-    struct Msg {
-        content: String,
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct TypingEvent {
-        channel_id: ChannelId,
-        user_id: UserId,
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct JoinEvent {
-        channel_id: ChannelId,
-        user_id: UserId,
-    }
+    let target = ChatTarget::Channel(channel_id);
 
     // Отправляем команды (сохранятся в JetStream)
-    for i in 1..=3 {
-        let msg = Msg {
-            content: format!("Привет! Это сообщение #{}", i),
+    for i in 1..=3u64 {
+        let cmd = ChatCommand::Send {
+            target,
+            content: Bytes::from(format!("Привет! Это сообщение #{}", i)),
+            reply_to: None,
+            nonce: 1000 + i,
         };
 
-        // Envelope без user_id
-        let envelope = Envelope::new(
-            ServiceType::Chat,
-            EnvelopeKind::Command(CommandType::Send),
-            msg,
-        );
-
+        // kind берётся из payload через IntoEnvelopeKind
+        let envelope = Envelope::new(cmd);
         let envelope_bytes = encode(&envelope).unwrap();
 
-        // Оборачиваем в NatsMessage и отправляем
         let nats_msg = NatsMessage::new_command(
             ServiceType::Chat,
             sender,
@@ -171,16 +150,9 @@ async fn main() -> Result<()> {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
-    // Отправляем события
-    let typing_event = TypingEvent {
-        channel_id,
-        user_id,
-    };
-    let typing_envelope = Envelope::new(
-        ServiceType::Chat,
-        EnvelopeKind::Event(EventType::Typing),
-        typing_event,
-    );
+    // Отправляем событие "печатает"
+    let typing_evt = ChatEvent::Typing { target, user_id };
+    let typing_envelope = Envelope::new(typing_evt);
     let typing_bytes = encode(&typing_envelope).unwrap();
     let typing_nats = NatsMessage::new_event(
         ServiceType::Chat,
@@ -191,15 +163,9 @@ async fn main() -> Result<()> {
     nats_client.send(&typing_nats).await?;
     info!("✏️ Событие 'печатает' отправлено");
 
-    let join_event = JoinEvent {
-        channel_id,
-        user_id,
-    };
-    let join_envelope = Envelope::new(
-        ServiceType::Chat,
-        EnvelopeKind::Event(EventType::Joined),
-        join_event,
-    );
+    // Отправляем событие "зашёл"
+    let join_evt = ChatEvent::Joined { target, user_id };
+    let join_envelope = Envelope::new(join_evt);
     let join_bytes = encode(&join_envelope).unwrap();
     let join_nats = NatsMessage::new_event(
         ServiceType::Chat,

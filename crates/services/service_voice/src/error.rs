@@ -1,24 +1,76 @@
-//! Main Crate Error
+//! Errors for the service_voice crate (audio + SFU).
 
-use derive_more::derive::From;
+use lib_services::voice_control::ErrorCode;
+use thiserror::Error;
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-#[derive(Debug, From)]
+#[derive(Debug, Error)]
 pub enum Error {
-    // -- Externals
-    #[from]
-    Io(std::io::Error),
+    #[error("Vibraudio error: {0}")]
+    Vibraudio(#[from] vibraudio::core::Error),
+
+    #[error("QUIC error: {0}")]
+    Quic(#[from] lib_quic::Error),
+
+    #[error("Bus error: {0}")]
+    Bus(#[from] lib_bus::Error),
+
+    #[error("Opus error: {0}")]
+    Opus(&'static str),
+
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("Mp3 error: {0}")]
+    Mp3(String),
+
+    // --- SFU ---
+    #[error("Room closed")]
+    RoomClosed,
+
+    #[error("Client not found")]
+    ClientNotFound,
+
+    #[error("Too many sources")]
+    TooManySources,
+
+    #[error("Duplicate local_ref: {local_ref}")]
+    DuplicateLocalRef { local_ref: u64 },
+
+    #[error("Source not found")]
+    SourceNotFound,
+
+    #[error("Cannot subscribe to self")]
+    CannotSubscribeToSelf,
+
+    #[error("SSRC range exhausted: {kind}")]
+    SsrcRangeExhausted { kind: lib_protocol::SourceKind },
+
+    #[error("Incoming voice actor closed")]
+    IncomingClosed,
+
+    #[error("Internal error: {0}")]
+    Internal(String),
 }
 
-// region:    --- Error Boilerplate
+unsafe impl Send for Error {}
 
-impl core::fmt::Display for Error {
-    fn fmt(&self, fmt: &mut core::fmt::Formatter) -> core::result::Result<(), core::fmt::Error> {
-        write!(fmt, "{self:?}")
+impl Error {
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::Vibraudio(_) | Self::Opus(_) | Self::Mp3(_) | Self::Io(_) | Self::Internal(_) => {
+                ErrorCode::Internal
+            }
+            Self::Quic(_) | Self::Bus(_) => ErrorCode::Bus,
+            Self::RoomClosed => ErrorCode::RoomClosed,
+            Self::ClientNotFound => ErrorCode::ClientNotFound,
+            Self::TooManySources => ErrorCode::TooManySources,
+            Self::DuplicateLocalRef { .. } => ErrorCode::DuplicateLocalRef,
+            Self::SourceNotFound => ErrorCode::SourceNotFound,
+            Self::CannotSubscribeToSelf => ErrorCode::CannotSubscribeToSelf,
+            Self::SsrcRangeExhausted { .. } => ErrorCode::SsrcRangeExhausted,
+            Self::IncomingClosed => ErrorCode::IncomingClosed,
+        }
     }
 }
-
-impl std::error::Error for Error {}
-
-// endregion: --- Error Boilerplate

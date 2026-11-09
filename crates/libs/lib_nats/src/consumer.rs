@@ -93,8 +93,7 @@ impl<H: JetStreamMessageHandler> Handler for JsConsumer<H> {
                     self.durable_name.clone(),
                     js_msg,
                 )
-                .await
-                .map_err(|e| Error::Protocol(e.into()))?;
+                .await?;
 
                 Ok(Some(nats_msg))
             }
@@ -148,8 +147,7 @@ impl<H: CoreMessageHandler> Handler for CoreConsumer<H> {
     async fn receive(&mut self) -> Result<Option<Self::Message>> {
         match self.subscriber.next().await {
             Some(msg) => {
-                let nats_msg = NatsMessage::<Core>::from_bytes(msg.payload)
-                    .map_err(|e| Error::Protocol(e.into()))?;
+                let nats_msg = NatsMessage::<Core>::from_bytes(msg.payload)?;
                 Ok(Some(nats_msg))
             }
             None => Ok(None),

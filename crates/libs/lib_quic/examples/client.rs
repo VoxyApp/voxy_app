@@ -1,8 +1,6 @@
 use bytes::Bytes;
 use lib_protocol::{
     Envelope, Message,
-    commands::chat::ChatCommand,
-    events::chat::{ChatEvent, ChatTarget},
     handler::{ClientRole, Role},
     identifiers::{ChannelId, IdUuid, UserId},
 };
@@ -12,6 +10,7 @@ use lib_quic::{
     stream::{ChatReader, ChatWriter, QuicStream},
     tls::TlsLoader,
 };
+use lib_services::chat::{ChatCommand, ChatEvent, ChatTarget};
 use lib_utils::time::Duration;
 use std::path::Path;
 use tokio::sync::mpsc;
@@ -74,7 +73,7 @@ async fn main() -> Result<()> {
     let event_handler = tokio::spawn(async move {
         while let Some(event) = event_rx.recv().await {
             match event {
-                ChatEvent::MessageCreated(message) => {
+                ChatEvent::MessageCreated { message } => {
                     if message.user_id == event_user_id
                         && message.target == ChatTarget::Channel(event_channel_id)
                     {
@@ -124,7 +123,7 @@ async fn main() -> Result<()> {
             nonce: 1000 + i,
             reply_to: None,
         };
-        let envelope = Envelope::new(cmd.service(), cmd.as_kind(), cmd);
+        let envelope = Envelope::new(cmd);
 
         info!("📤 Sending message {}... (nonce: {})", i, 1000 + i);
         cmd_tx.send(envelope).unwrap();
