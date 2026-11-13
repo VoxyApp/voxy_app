@@ -1,0 +1,10 @@
+# Cargo config file.
+# See: https://doc.rust-lang.org/cargo/reference/config.html
+
+[env]
+# ==================== LOGGING CONFIGURATION ====================
+RUST_LOG = "service_voice=debug,service_auth=debug,service_messages=debug,lib_token=warn,lib_protocol=warn,lib_auth=debug,sqlx=warn"
+
+# ==================== FILE SYSTEM PATHS ====================
+KEYS_FOLDER = "./../../../keys"
+CLIENT_UUID = "00000000-0000-0000-0000-000000000333"

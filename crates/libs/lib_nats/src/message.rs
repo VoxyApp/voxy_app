@@ -112,6 +112,7 @@ impl RecipientId {
     pub fn user_id(&self) -> Option<UserId> {
         match self {
             RecipientId::UserId(id) => Some(*id),
+            RecipientId::ConnectionId(cid) => Some(cid.user_id()),
             _ => None,
         }
     }
@@ -528,32 +529,39 @@ fn parse_recipient(bytes: &[u8]) -> Result<(RecipientId, usize), NatsHeaderError
         // RecipientId::Broadcast
         0x00 => Ok((RecipientId::Broadcast, 1)),
 
-        // ConnectionId / UserId / SessionId / StreamId — fixarray(2)
+        // ConnectionId — fixarray(3): [tag=0, user_id, session_id]
+        0x93 => {
+            let (typ, consumed) = parse_u8(&bytes[1..])?;
+            let mut offset = 1 + consumed;
+            if typ != 0 {
+                return Err(NatsHeaderError::InvalidRecipientType(typ));
+            }
+            let (user_id, c1) = parse_uuid::<UserId>(bytes, offset)?;
+            offset += c1;
+            let (session_id, c2) = parse_uuid::<SessionId>(bytes, offset)?;
+            offset += c2;
+            Ok((
+                RecipientId::ConnectionId(ConnectionId::from_parts(user_id, session_id)),
+                offset,
+            ))
+        }
+
+        // UserId / SessionId / StreamId — fixarray(2): [tag, id]
         0x92 => {
             let (typ, consumed) = parse_u8(&bytes[1..])?;
             let mut offset = 1 + consumed;
-
             match typ {
-                0 => {
-                    // ConnectionId(u64)
-                    let (id, consumed) = parse_u64(&bytes[offset..])?;
-                    offset += consumed;
-                    Ok((RecipientId::ConnectionId(ConnectionId(id as usize)), offset))
-                }
                 1 => {
-                    // UserId — bin8(16)
                     let (id, consumed) = parse_uuid::<UserId>(bytes, offset)?;
                     offset += consumed;
                     Ok((RecipientId::UserId(id), offset))
                 }
                 2 => {
-                    // SessionId — bin8(16)
                     let (id, consumed) = parse_uuid::<SessionId>(bytes, offset)?;
                     offset += consumed;
                     Ok((RecipientId::SessionId(id), offset))
                 }
                 3 => {
-                    // StreamId(u64)
                     let (id, consumed) = parse_u64(&bytes[offset..])?;
                     offset += consumed;
                     Ok((RecipientId::StreamId(StreamId(id)), offset))
@@ -616,9 +624,10 @@ impl Serialize for RecipientId {
         match self {
             RecipientId::Broadcast => serializer.serialize_u8(0),
             RecipientId::ConnectionId(id) => {
-                let mut seq = serializer.serialize_tuple(2)?;
+                let mut seq = serializer.serialize_tuple(3)?;
                 seq.serialize_element(&0u8)?;
-                seq.serialize_element(&id.0)?;
+                seq.serialize_element(&id.user_id())?;
+                seq.serialize_element(&id.session_id())?;
                 seq.end()
             }
             RecipientId::UserId(id) => {
@@ -819,5 +828,25 @@ mod tests {
             "📈 from_bytes быстрее заголовка в {:.1}x",
             from_bytes_per_op.as_nanos() as f64 / header_per_op.as_nanos() as f64
         );
+    }
+
+    #[test]
+    fn test_recipient_connection_id_roundtrip() {
+        let user_id = UserId::from_u128(123);
+        let session_id = SessionId::now_v7();
+        let cid = ConnectionId::from_parts(user_id, session_id);
+
+        let msg = NatsMessage::new_command(
+            ServiceType::Chat,
+            SenderId::None,
+            RecipientId::ConnectionId(cid),
+            Bytes::from_static(b"hi"),
+        );
+
+        let bytes = encode(&msg).unwrap();
+        let received = NatsMessage::<Core>::from_bytes(Bytes::from(bytes)).unwrap();
+
+        assert_eq!(received.recipient, RecipientId::ConnectionId(cid));
+        assert_eq!(received.recipient.user_id(), Some(user_id));
     }
 }

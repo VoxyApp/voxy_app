@@ -280,6 +280,7 @@ id_type!(GuildId, "g_");
 id_type!(MessageId, "m_");
 id_type!(SessionId, "s_");
 id_type!(RequestId, "r_");
+id_type!(RoomId, "r_");
 id_type!(RoleId, "rl_");
 id_type!(AttachmentId, "a_");
 id_type!(TokenId, "t_");
@@ -381,9 +382,43 @@ impl fmt::Display for TenantId {
     }
 }
 
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ConnectionId(pub usize);
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConnectionId(UserId, SessionId);
+
+impl ConnectionId {
+    pub fn new(user_id: UserId) -> Self {
+        Self(user_id, SessionId::now_v7())
+    }
+
+    pub const fn user_id(&self) -> UserId {
+        self.0
+    }
+
+    pub const fn session_id(&self) -> SessionId {
+        self.1
+    }
+
+    /// Для resume: session_id пришёл от клиента, user_id — из access_token.
+    pub const fn from_parts(user_id: UserId, session_id: SessionId) -> Self {
+        Self(user_id, session_id)
+    }
+}
+
+impl fmt::Display for ConnectionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CID({}, {})", self.0, self.1)
+    }
+}
+
+impl std::fmt::Debug for ConnectionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionId")
+            .field("user_id", &self.0)
+            .field("session_id", &"<redacted>")
+            .finish()
+    }
+}
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

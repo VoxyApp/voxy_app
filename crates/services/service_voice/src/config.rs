@@ -15,13 +15,15 @@ pub fn service_config() -> &'static ServiceConfig {
 #[allow(non_snake_case)]
 #[derive(Debug)]
 pub struct ServiceConfig {
-    pub CLIENT_ID: String,
+    pub CLIENT_UUID: String,
+    pub KEYS_FOLDER: String,
 }
 
 impl ServiceConfig {
     fn load_from_env() -> Result<ServiceConfig> {
         Ok(ServiceConfig {
-            CLIENT_ID: get("CLIENT_ID")?,
+            CLIENT_UUID: get("CLIENT_UUID")?,
+            KEYS_FOLDER: get("KEYS_FOLDER")?,
         })
     }
 }

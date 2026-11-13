@@ -2,8 +2,8 @@
 
 use bytes::Bytes;
 use lib_protocol::{
-    HeartbeatKind, PermMask, StreamType,
-    identifiers::{RequestId, SessionId, StreamId, UserId},
+    HeartbeatKind, PermMask, ResumeSecret, StreamType,
+    identifiers::{ConnectionId, RequestId, SessionId, StreamId, UserId},
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,8 +47,8 @@ crate::define_service_event! {
         repr: u8;
 
         ServerHello  = 0 => "server_hello" : {
-            user_id: UserId,
-            session_id: SessionId,
+            connection_id: ConnectionId,
+            resume_secret: ResumeSecret,
             server_time: i64,
             next_auth_update: u32,
             heartbeat_interval: u16,

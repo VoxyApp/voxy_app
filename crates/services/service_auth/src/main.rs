@@ -1,5 +1,6 @@
 use lib_common::runtime::tokio;
 use lib_crypto::StateCrypto;
+use lib_crypto::SymKey;
 use lib_utils::time::Duration;
 use service_auth::init;
 use service_auth::service_config;
@@ -8,6 +9,8 @@ use service_auth::{Result, db, web};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::signal;
+
+const SYM_KEY: &[u8; 32] = &[0_u8; 32];
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -40,7 +43,9 @@ async fn main() -> Result<()> {
     let allowed_clients = init::init_clients(&pool).await?;
 
     // ---- Crypto ----
-    let crypto = StateCrypto::random();
+    let key = SymKey::from_slice(SYM_KEY)?;
+    let crypto = StateCrypto::with_key(&key);
+
     tracing::info!(engine = crypto.engine_name(), "🔒 StateCrypto ready");
 
     // ---- AppState ----

@@ -13,8 +13,20 @@ pub enum Error {
     #[error("QUIC error: {0}")]
     Quic(#[from] lib_quic::Error),
 
+    #[error("Crypto error: {0}")]
+    Crypto(#[from] lib_protocol::crypto::Error),
+
+    #[error("Codec error: {0}")]
+    Codec(#[from] lib_protocol::codec::CodecError),
+
     #[error("Bus error: {0}")]
     Bus(#[from] lib_bus::Error),
+
+    #[error("Token error: {0}")]
+    Token(#[from] lib_auth::token::Error),
+
+    #[error("Auth error: {0}")]
+    Auth(#[from] lib_auth::Error),
 
     #[error("Opus error: {0}")]
     Opus(&'static str),
@@ -59,9 +71,15 @@ unsafe impl Send for Error {}
 impl Error {
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Vibraudio(_) | Self::Opus(_) | Self::Mp3(_) | Self::Io(_) | Self::Internal(_) => {
-                ErrorCode::Internal
-            }
+            Self::Vibraudio(_)
+            | Self::Opus(_)
+            | Self::Mp3(_)
+            | Self::Io(_)
+            | Self::Crypto(_)
+            | Self::Token(_)
+            | Self::Auth(_)
+            | Self::Codec(_)
+            | Self::Internal(_) => ErrorCode::Internal,
             Self::Quic(_) | Self::Bus(_) => ErrorCode::Bus,
             Self::RoomClosed => ErrorCode::RoomClosed,
             Self::ClientNotFound => ErrorCode::ClientNotFound,

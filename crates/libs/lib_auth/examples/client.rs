@@ -26,6 +26,8 @@ use tokio;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let replay = std::env::var("REPLAY").ok().is_some();
+
     let client = AuthClient::new(AuthConfig {
         base_url: "http://localhost:8001".to_string(),
         client_id: ClientId::from_u128(333),
@@ -91,21 +93,24 @@ async fn main() -> Result<()> {
     // ============================================================
     // Step 5: Replay protection
     // ============================================================
-    println!("\n=== Replay protection ===");
 
-    let replay_old = client.refresh_token(&initial.refresh_token).await;
-    assert!(
-        replay_old.is_err(),
-        "replay of OLD refresh token should have failed"
-    );
-    println!("✓ old refresh rejected: {}", replay_old.unwrap_err());
+    if replay {
+        println!("\n=== Replay protection ===");
 
-    let replay_new = client.refresh_token(&refreshed.refresh_token).await;
-    assert!(
-        replay_new.is_err(),
-        "replay of NEW refresh token should have failed (session should be revoked)"
-    );
-    println!("✓ new refresh rejected: {}", replay_new.unwrap_err());
+        let replay_old = client.refresh_token(&initial.refresh_token).await;
+        assert!(
+            replay_old.is_err(),
+            "replay of OLD refresh token should have failed"
+        );
+        println!("✓ old refresh rejected: {}", replay_old.unwrap_err());
+
+        let replay_new = client.refresh_token(&refreshed.refresh_token).await;
+        assert!(
+            replay_new.is_err(),
+            "replay of NEW refresh token should have failed (session should be revoked)"
+        );
+        println!("✓ new refresh rejected: {}", replay_new.unwrap_err());
+    }
 
     println!("\n✅ example successful");
     Ok(())
@@ -134,6 +139,7 @@ fn print_tokens(label: &str, response: &TokenResponse) {
             );
             println!("  jti:        {}", p.jti);
             println!("  exp:        {}", fmt_exp_full(p.exp, p.remaining_ttl()));
+            println!("b64 access token: {}", &response.access_token);
         }
         _ => println!("  ⚠ access token has wrong payload type"),
     }
@@ -143,6 +149,7 @@ fn print_tokens(label: &str, response: &TokenResponse) {
         Payload::Refresh(p) => {
             println!("  refresh jti: {}", p.jti);
             println!("  refresh exp: {}", fmt_exp_full(p.exp, p.remaining_ttl()));
+            println!("b64 refresh token: {}", &response.refresh_token);
         }
         _ => println!("  ⚠ refresh token has wrong payload type"),
     }

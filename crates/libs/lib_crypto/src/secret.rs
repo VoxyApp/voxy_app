@@ -34,8 +34,10 @@ impl<const N: usize> PartialEq for Secret<N> {
 }
 
 impl<const N: usize> Secret<N> {
+    pub const LEN: usize = N;
+
     pub const fn len(&self) -> usize {
-        N
+        Self::LEN
     }
 
     pub const fn zeroed() -> Self {

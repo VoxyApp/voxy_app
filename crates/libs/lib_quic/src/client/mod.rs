@@ -33,8 +33,10 @@ impl QuicClient {
     }
 
     pub async fn connect(&self, url: Url) -> Result<Session> {
-        info!("✅ Connecting to {}", url.as_str());
-        let session = self.client.connect(url).await?;
+        info!("Connecting to {}", url.as_str());
+        let session = self.client.connect(url.clone()).await?;
+        info!("✅ Connected to QUIC server");
+
         Ok(session)
     }
 }

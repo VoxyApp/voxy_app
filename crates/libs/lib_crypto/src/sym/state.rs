@@ -6,6 +6,7 @@ use std::sync::Arc;
 use grapple_utils::b64u;
 use serde::{Serialize, de::DeserializeOwned};
 
+use crate::SymKey;
 use crate::detect::has_aes_ni;
 use crate::error::{Error, Result};
 use crate::sym::{AesGcmEngine, ChaChaEngine, SymEngine};
@@ -22,12 +23,18 @@ pub struct StateCrypto {
 impl StateCrypto {
     /// Auto-select the engine based on CPU support.
     pub fn random() -> Arc<Self> {
+        let key = SymKey::random();
+        Self::with_key(&key)
+    }
+
+    /// Auto-select the engine based on CPU support with key.
+    pub fn with_key(key: &SymKey) -> Arc<Self> {
         let engine: Box<dyn SymEngine> = if has_aes_ni() {
             tracing::info!("StateCrypto engine: AES-256-GCM (hardware accelerated)");
-            Box::new(AesGcmEngine::random())
+            Box::new(AesGcmEngine::with_key(key))
         } else {
             tracing::info!("StateCrypto engine: ChaCha20-Poly1305 (software)");
-            Box::new(ChaChaEngine::random())
+            Box::new(ChaChaEngine::with_key(key))
         };
         Arc::new(Self { engine })
     }

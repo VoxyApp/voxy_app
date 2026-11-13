@@ -412,28 +412,32 @@ impl<'de> Deserialize<'de> for RedirectUri {
 
 impl CodeVerifier {
     pub fn to_challenge(&self) -> CodeChallenge {
-        let hash = Sha256Hash::from_secret(&self.0);
-        CodeChallenge::from_sha256(hash)
+        CodeChallenge::from_verifier(self)
     }
 }
 
 impl CodeChallenge {
     pub fn to_sha256(&self) -> Sha256Hash {
-        Sha256Hash::from_bytes(&self.0.as_ref())
+        Sha256Hash::from_bytes(self.0.as_ref())
     }
 
     pub fn from_sha256(hash: Sha256Hash) -> Self {
         CodeChallenge(Secret::from_bytes(hash.as_bytes_array()))
     }
 
+    /// RFC 7636 §4.2:
+    /// `code_challenge = BASE64URL-ENCODE(SHA256(ASCII(code_verifier)))`
+    ///
+    /// Хэшируется **base64url-строка** верификатора (то, что клиент реально
+    /// отправляет на auth-сервер), а не сырые 32 байта энтропии.
     pub fn from_verifier(verifier: &CodeVerifier) -> Self {
-        let hash = Sha256Hash::from_secret(&verifier.0);
+        let verifier_string = b64u::encode(verifier.0.as_ref());
+        let hash = Sha256Hash::from_data(verifier_string.as_bytes());
         Self::from_sha256(hash)
     }
 
     pub fn verify(&self, verifier: &CodeVerifier) -> bool {
-        let expected = Sha256Hash::from_secret(&verifier.0);
-        expected.verify(&self.0)
+        Self::from_verifier(verifier) == *self
     }
 }
 
@@ -564,5 +568,160 @@ mod tests {
         assert_eq!(verifier, from_slice(&verifier_mp).unwrap());
         assert_eq!(challenge, from_slice(&challenge_mp).unwrap());
         assert_eq!(secret, from_slice(&secret_mp).unwrap());
+    }
+
+    // ============ PKCE: RFC 7636 Appendix B (known-answer) ============
+
+    #[test]
+    fn rfc7636_appendix_b_verifier_decodes() {
+        let verifier =
+            CodeVerifier::from_base64("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").unwrap();
+        assert_eq!(verifier.0.as_ref().len(), 32);
+    }
+
+    #[test]
+    fn rfc7636_appendix_b_challenge_decodes() {
+        let challenge =
+            CodeChallenge::from_base64("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM").unwrap();
+        assert_eq!(challenge.0.as_ref().len(), 32);
+    }
+
+    #[test]
+    fn rfc7636_appendix_b_from_verifier_matches_challenge() {
+        let verifier =
+            CodeVerifier::from_base64("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").unwrap();
+        let expected =
+            CodeChallenge::from_base64("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM").unwrap();
+
+        let computed = CodeChallenge::from_verifier(&verifier);
+        assert_eq!(
+            computed, expected,
+            "from_verifier должен давать RFC 7636 challenge"
+        );
+    }
+
+    #[test]
+    fn rfc7636_appendix_b_verify_succeeds() {
+        let verifier =
+            CodeVerifier::from_base64("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").unwrap();
+        let challenge =
+            CodeChallenge::from_base64("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM").unwrap();
+
+        assert!(
+            challenge.verify(&verifier),
+            "CodeChallenge::verify должен пройти на RFC 7636 test vector"
+        );
+        assert!(
+            CodeChallengeMethod::S256.verify(&verifier, &challenge),
+            "CodeChallengeMethod::verify должен пройти на RFC 7636 test vector"
+        );
+    }
+
+    // ============ PKCE: verify consistency ============
+
+    #[test]
+    fn challenge_verify_accepts_matching_verifier() {
+        let (verifier, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+        assert!(
+            challenge.verify(&verifier),
+            "CodeChallenge::verify должен принимать правильную пару"
+        );
+    }
+
+    #[test]
+    fn challenge_verify_rejects_wrong_verifier() {
+        let (_, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+        let (other_verifier, _) = CodeChallengeMethod::S256.generate().unwrap();
+        assert!(!challenge.verify(&other_verifier));
+    }
+
+    #[test]
+    fn challenge_verify_matches_method_verify() {
+        let (verifier, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+
+        assert_eq!(
+            challenge.verify(&verifier),
+            CodeChallengeMethod::S256.verify(&verifier, &challenge),
+            "CodeChallenge::verify и CodeChallengeMethod::verify должны согласовываться"
+        );
+
+        let (other_verifier, _) = CodeChallengeMethod::S256.generate().unwrap();
+        assert_eq!(
+            challenge.verify(&other_verifier),
+            CodeChallengeMethod::S256.verify(&other_verifier, &challenge),
+        );
+    }
+
+    // ============ PKCE: to_sha256 / from_sha256 / from_verifier ============
+    #[test]
+    fn to_sha256_is_identity_on_challenge_bytes() {
+        let (_, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+        let hash = challenge.to_sha256();
+        assert_eq!(hash.as_bytes_array(), *challenge.0.as_ref());
+    }
+
+    #[test]
+    fn from_sha256_to_sha256_roundtrip() {
+        let (_, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+        let hash = challenge.to_sha256();
+        let back = CodeChallenge::from_sha256(hash);
+        assert_eq!(back.to_sha256(), hash);
+    }
+
+    #[test]
+    fn from_verifier_equals_to_challenge() {
+        let (verifier, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+        assert_eq!(verifier.to_challenge(), challenge);
+        assert_eq!(CodeChallenge::from_verifier(&verifier), challenge);
+    }
+
+    #[test]
+    fn from_sha256_matches_from_impl() {
+        let (_, challenge) = CodeChallengeMethod::S256.generate().unwrap();
+        let hash = challenge.to_sha256();
+
+        let via_method = CodeChallenge::from_sha256(hash);
+        let via_impl = CodeChallenge::from(hash);
+        assert_eq!(via_method, via_impl);
+    }
+
+    // ============ PKCE: properties ============
+
+    #[test]
+    fn generate_produces_different_pairs() {
+        let (v1, c1) = CodeChallengeMethod::S256.generate().unwrap();
+        let (v2, c2) = CodeChallengeMethod::S256.generate().unwrap();
+        assert_ne!(v1, v2);
+        assert_ne!(c1, c2);
+    }
+
+    #[test]
+    fn different_verifiers_produce_different_challenges() {
+        let v1 = CodeVerifier::try_rand().unwrap();
+        let v2 = CodeVerifier::try_rand().unwrap();
+        assert_ne!(v1.to_challenge(), v2.to_challenge());
+    }
+
+    #[test]
+    fn code_challenge_method_as_str() {
+        assert_eq!(CodeChallengeMethod::S256.as_str(), "S256");
+    }
+
+    #[test]
+    fn b64u_roundtrip_matches_rfc_verifier() {
+        let rfc = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let bytes = b64u::decode(rfc).unwrap();
+        let reencoded = b64u::encode(&bytes);
+
+        eprintln!("decoded len = {}", bytes.len());
+        eprintln!("reencoded  = {reencoded}");
+        eprintln!("rfc        = {rfc}");
+        eprintln!("len reencoded = {}", reencoded.len());
+
+        assert_eq!(
+            reencoded, rfc,
+            "b64u::encode должен давать тот же base64url-no-pad"
+        );
+        assert_eq!(reencoded.len(), 43);
     }
 }

@@ -1,8 +1,10 @@
 //! Команды Gateway
 
 use bytes::Bytes;
-use lib_protocol::{StreamType, StreamTypeMask, identifiers::StreamId};
+use lib_protocol::{ResumeSecret, StreamType, StreamTypeMask, identifiers::StreamId};
 use serde::Deserialize;
+
+use crate::gateway::ProtocolVersions;
 
 crate::define_service_command! {
     service: Gateway,
@@ -13,9 +15,10 @@ crate::define_service_command! {
         repr: u8;
 
         Connect     = 0 => "connect" : {
-            protocol_version: u16,
+            protocol_version: ProtocolVersions,
             auth_token: Bytes,
-            wanted_streams: StreamTypeMask
+            wanted_streams: StreamTypeMask,
+            resume_secret: Option<ResumeSecret>
         },
         UpdateAuth  = 1 => "update_auth" : {
             auth_token: Bytes

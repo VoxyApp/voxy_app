@@ -4,6 +4,10 @@ use sqlx::PgPool;
 
 #[cfg(feature = "dev")]
 pub async fn seed_dev_db(pool: &PgPool) -> Result<()> {
+    if std::env::var("RESET_DB").is_err() {
+        return Ok(());
+    }
+
     use axum::body::Bytes;
     use grapple_pwd::ContentToHash;
     use lib_protocol::{

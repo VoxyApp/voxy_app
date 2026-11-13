@@ -308,6 +308,8 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
 
+            use tokio::fs;
+
             let temp_file = create_temp_file(b"secret").await;
             let path = temp_file.path();
 
@@ -331,6 +333,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
+            use tokio::fs;
 
             let data = b"symlink test";
             let temp_file = create_temp_file(data).await;

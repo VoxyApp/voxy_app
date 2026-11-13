@@ -10,6 +10,7 @@ repository.workspace = true
 
 [features]
 default = []
+file = ["lib_token/file"]
 redis = ["dep:grapple_db"]
 validate = ["dep:validator"]
 axum = ["dep:axum-core"]
