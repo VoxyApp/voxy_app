@@ -1,19 +1,17 @@
 use lib_protocol::ResumeHash;
-use lib_protocol::StreamType;
-use lib_protocol::identifiers::{ConnectionId, UserId};
+use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
-use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::sync::oneshot;
+
+use lib_services::stream_type::StreamType;
 
 use crate::Error;
 use crate::app::channel::{ConnCmdTxAsync, ServiceCmdTxAsync};
 use crate::app::command::{RegisterOutcome, ServiceCommand};
 use crate::app::event::InboundMessage;
-use crate::app::ids::{StreamBudget, StreamKey};
+use crate::app::ids::StreamBudget;
 use crate::app::state::ConnectionState;
-
-// ... existing ClientHello / VoiceClient below ...
 
 /// Typed wrapper over the Service command channel.
 #[derive(Clone)]
@@ -26,7 +24,6 @@ impl ServiceClient {
         Self { tx }
     }
 
-    /// Clone of the raw sender — needed for `ConnGuard`.
     pub fn raw(&self) -> ServiceCmdTxAsync {
         self.tx.clone()
     }
@@ -57,14 +54,18 @@ impl ServiceClient {
         }
     }
 
-    pub fn stream_opened(&self, conn: ConnectionId, key: StreamKey, ty: StreamType) {
-        let _ = self
-            .tx
-            .try_send(ServiceCommand::StreamOpened { conn, key, ty });
+    pub fn stream_opened(&self, conn: ConnectionId, stream_id: StreamId, ty: StreamType) {
+        let _ = self.tx.try_send(ServiceCommand::StreamOpened {
+            conn,
+            stream_id,
+            ty,
+        });
     }
 
-    pub fn stream_closed(&self, conn: ConnectionId, key: StreamKey) {
-        let _ = self.tx.try_send(ServiceCommand::StreamClosed { conn, key });
+    pub fn stream_closed(&self, conn: ConnectionId, stream_id: StreamId) {
+        let _ = self
+            .tx
+            .try_send(ServiceCommand::StreamClosed { conn, stream_id });
     }
 
     pub async fn inbound(&self, conn: ConnectionId, msg: InboundMessage) -> Result<(), Error> {

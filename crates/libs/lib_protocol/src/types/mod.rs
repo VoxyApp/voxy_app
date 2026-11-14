@@ -15,7 +15,6 @@ pub use region::Region;
 pub use resume::{ResumeHash, ResumeSecret};
 pub use service_type::ServiceType;
 pub use source_kind::SourceKind;
-pub use stream_type::{MaskSize, StreamType, StreamTypeMask};
 pub use trust_level::TrustLevel;
 
 pub mod uuid {
@@ -31,7 +30,6 @@ mod region;
 mod resume;
 mod service_type;
 mod source_kind;
-mod stream_type;
 mod trust_level;
 
 #[derive(Debug, Clone)]
@@ -68,14 +66,6 @@ impl Message<Bytes> {
         Ok(Self { envelope, data })
     }
 }
-
-// Константы размеров сообщений
-pub const CONTROL_MESSAGE_SIZE: usize = 4096;
-pub const CHAT_MESSAGE_SIZE: usize = 8192;
-pub const FILE_MESSAGE_SIZE: usize = 65536;
-pub const NOTIFICATION_MESSAGE_SIZE: usize = 4096;
-pub const PRESENCE_MESSAGE_SIZE: usize = 4096;
-pub const VOICE_CONTROL_MESSAGE_SIZE: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]

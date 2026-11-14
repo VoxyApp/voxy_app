@@ -3,67 +3,85 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// Идентификатор стрима в QUIC соединении
-///
-/// Обертка над `quinn_proto::StreamId` для типобезопасности и сериализации.
-/// StreamId в QUIC - 62-битное число, упакованное в VarInt.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct StreamId(pub u64);
+#[serde(try_from = "u64", into = "u64")]
+pub struct StreamId(u64);
+
+#[derive(Debug, thiserror::Error)]
+pub enum StreamIdError {
+    #[error("stream id {0} exceeds 2^62-1")]
+    OutOfRange(u64),
+    #[error("parse: {0}")]
+    Parse(#[from] std::num::ParseIntError),
+}
 
 impl StreamId {
+    pub const SIZE: usize = std::mem::size_of::<Self>();
     pub const MAX: u64 = (1 << 62) - 1;
 
-    /// Создает новый StreamId из сырого значения
-    pub fn new(raw: u64) -> Self {
+    pub const fn new(raw: u64) -> Self {
         if raw > Self::MAX {
             panic!("Invalid value, should be an integer less than 2^62")
         }
-
         Self(raw)
     }
 
-    /// Возвращает сырое значение StreamId
+    /// Non-panicking constructor for untrusted input (wire, CLI, config).
+    pub const fn try_new(raw: u64) -> Result<Self, StreamIdError> {
+        if raw > Self::MAX {
+            Err(StreamIdError::OutOfRange(raw))
+        } else {
+            Ok(Self(raw))
+        }
+    }
+
+    #[inline(always)]
+    pub fn from_le_bytes(bytes: &[u8; Self::SIZE]) -> Result<Self, StreamIdError> {
+        Self::try_new(u64::from_le_bytes(*bytes))
+    }
+
+    #[inline(always)]
+    pub const fn to_le_bytes(&self) -> [u8; Self::SIZE] {
+        self.0.to_le_bytes()
+    }
+
+    #[inline(always)]
     pub const fn raw(&self) -> u64 {
         self.0
     }
-
-    /// Возвращает индекс стрима (порядковый номер среди стримов одного типа)
-    pub const fn index(&self) -> u64 {
-        self.0 >> 2
-    }
 }
 
-impl From<u64> for StreamId {
-    fn from(value: u64) -> Self {
-        StreamId::new(value)
+impl TryFrom<u64> for StreamId {
+    type Error = StreamIdError;
+    fn try_from(raw: u64) -> Result<Self, Self::Error> {
+        Self::try_new(raw)
     }
 }
 
 impl From<StreamId> for u64 {
-    fn from(value: StreamId) -> Self {
-        value.0
+    fn from(v: StreamId) -> u64 {
+        v.0
     }
 }
 
 impl Random for StreamId {
-    #[inline(always)]
     fn rand() -> Self {
-        Self(random::random())
+        Self::new(random::random_range(0..=Self::MAX))
     }
 }
 
 impl fmt::Display for StreamId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "stream {} (raw: {})", self.index(), self.0)
+        write!(f, "StreamId({})", self.0)
     }
 }
 
 impl FromStr for StreamId {
-    type Err = std::num::ParseIntError;
-
+    type Err = StreamIdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        s.parse::<u64>().map(StreamId::new)
+        let raw = s.parse::<u64>()?;
+        Self::try_new(raw)
     }
 }
 

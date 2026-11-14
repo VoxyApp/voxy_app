@@ -1,17 +1,12 @@
-use std::net::SocketAddr;
-
-use lib_protocol::{
-    ResumeHash, ResumeSecret, StreamType,
-    identifiers::{ConnectionId, UserId},
-    state::StateReader,
-};
+use lib_protocol::{ResumeHash, ResumeSecret, identifiers::ConnectionId, state::StateReader};
+use lib_services::stream_type::StreamType;
 use tokio::sync::oneshot;
 
 use crate::Error;
 use crate::app::{
     channel::ConnCmdTxAsync,
     event::{InboundMessage, StreamEvent},
-    ids::{StreamBudget, StreamKey},
+    ids::StreamBudget,
     state::ConnectionState,
 };
 
@@ -30,12 +25,12 @@ pub enum ServiceCommand {
     },
     StreamOpened {
         conn: ConnectionId,
-        key: StreamKey,
+        stream_id: lib_protocol::identifiers::StreamId,
         ty: StreamType,
     },
     StreamClosed {
         conn: ConnectionId,
-        key: StreamKey,
+        stream_id: lib_protocol::identifiers::StreamId,
     },
     Inbound {
         conn: ConnectionId,
@@ -54,22 +49,17 @@ pub struct RegisterOutcome {
 
 pub enum ConnectionCommand {
     Dispatch {
-        key: StreamKey,
+        stream_id: lib_protocol::identifiers::StreamId,
         event: StreamEvent,
     },
     Shutdown,
 
     // internal, produced by `Connection::receive`
-    AcceptStream {
-        ty: StreamType,
-        send: lib_quic::SendStream,
-        recv: lib_quic::RecvStream,
-    },
     StreamFinished(StreamFinished),
     WorkerPanic(tokio::task::JoinError),
 }
 
 pub struct StreamFinished {
-    pub key: StreamKey,
+    pub stream_id: lib_protocol::identifiers::StreamId,
     pub ty: StreamType,
 }

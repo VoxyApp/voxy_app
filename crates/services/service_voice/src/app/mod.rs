@@ -2,8 +2,9 @@ use crate::Error;
 use crate::Result;
 use lib_protocol::ResumeHash;
 use lib_protocol::handler::Handler;
-use lib_protocol::identifiers::ConnectionId;
+use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
+use lib_services::stream_type::StreamType;
 use rustc_hash::FxHashMap;
 use std::time::Instant;
 use tracing::{debug, warn};
@@ -29,7 +30,7 @@ pub use connection::{Connection, InnerState};
 pub use event::{InboundMessage, OutboundMessage, StreamEvent};
 pub use guards::ConnGuard;
 pub use handshake::handle_connection;
-pub use ids::{StreamBudget, StreamKey};
+pub use ids::StreamBudget;
 pub use state::{ConnectionPhase, ConnectionState};
 
 // ---- registry ----
@@ -38,7 +39,7 @@ pub struct ConnectionHandle {
     pub state: StateReader<ConnectionState>,
     pub budget: StreamBudget,
     pub tx: ConnCmdTxAsync,
-    pub streams: FxHashMap<StreamKey, lib_protocol::StreamType>,
+    pub streams: FxHashMap<StreamId, StreamType>,
 }
 
 pub struct ServiceState {
@@ -97,15 +98,15 @@ impl ServiceState {
         // resume entries kept for TTL; cleanup handled by a future Tick.
     }
 
-    fn stream_opened(&mut self, id: ConnectionId, key: StreamKey, ty: lib_protocol::StreamType) {
+    fn stream_opened(&mut self, id: ConnectionId, stream_id: StreamId, ty: StreamType) {
         if let Some(h) = self.connections.get_mut(&id) {
-            h.streams.insert(key, ty);
+            h.streams.insert(stream_id, ty);
         }
     }
 
-    fn stream_closed(&mut self, id: ConnectionId, key: StreamKey) {
+    fn stream_closed(&mut self, id: ConnectionId, stream_id: StreamId) {
         if let Some(h) = self.connections.get_mut(&id) {
-            h.streams.remove(&key);
+            h.streams.remove(&stream_id);
         }
     }
 }
@@ -167,12 +168,16 @@ impl Handler for Service {
                 self.state.unregister(conn);
                 Ok(false)
             }
-            ServiceCommand::StreamOpened { conn, key, ty } => {
-                self.state.stream_opened(conn, key, ty);
+            ServiceCommand::StreamOpened {
+                conn,
+                stream_id,
+                ty,
+            } => {
+                self.state.stream_opened(conn, stream_id, ty);
                 Ok(false)
             }
-            ServiceCommand::StreamClosed { conn, key } => {
-                self.state.stream_closed(conn, key);
+            ServiceCommand::StreamClosed { conn, stream_id } => {
+                self.state.stream_closed(conn, stream_id);
                 Ok(false)
             }
             ServiceCommand::Inbound { conn, msg } => {

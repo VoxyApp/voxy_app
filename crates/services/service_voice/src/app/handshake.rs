@@ -1,10 +1,15 @@
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
+use lib_protocol::crypto::random::Random;
 use lib_protocol::handler::Handler;
+use lib_protocol::identifiers::StreamId;
 use lib_protocol::state::StateHandle;
-use lib_protocol::{Envelope, Message, StreamType};
+use lib_protocol::{Envelope, Message};
 use lib_quic::{Session, stream::QuicStream};
-use lib_services::gateway::{GatewayCommand, GatewayEvent, GatewayEventType::ServerHello};
+use lib_services::gateway::{
+    GatewayCommand, GatewayEvent, GatewayEventType::ServerHello, OpenedStream,
+};
+use lib_services::stream_kinds::{ControlStreamExt, KIND_CONTROL};
+use lib_services::stream_type::StreamType;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, info};
 
 use crate::Error;
@@ -24,18 +29,30 @@ pub async fn handle_connection(session: Session, state: InnerState) -> lib_quic:
     Ok(())
 }
 
+fn opened_from_budget(budget: &StreamBudget) -> Vec<OpenedStream> {
+    let mut out = Vec::with_capacity(budget.voice_control as usize);
+    for _ in 0..budget.voice_control {
+        out.push(OpenedStream::new(
+            StreamType::VoiceControl,
+            StreamId::rand(),
+        ));
+    }
+    out
+}
+
 async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
     let addr = session.remote_address();
 
-    // 1. Accept control stream
-    let (stream_type, send, recv) = QuicStream::accept_bi_with_type(&session).await?;
-    if stream_type != StreamType::Control {
+    // 1. Accept Control (client-initiated, the only allowed client stream).
+    let (prefix, send, recv) = QuicStream::accept_bi_raw(&session).await?;
+    if prefix.kind != KIND_CONTROL {
         return Err(Error::Internal(format!(
-            "expected Control, got {stream_type:?}"
+            "expected Control kind={KIND_CONTROL}, got {}",
+            prefix.kind
         )));
     }
     let (mut control_reader, mut control_writer) =
-        QuicStream::control_from_parts(send, recv, true)?;
+        QuicStream::control_from_parts(send, recv, prefix.id, true);
 
     // 2. ClientHello
     let Some(Message { envelope, .. }) = control_reader.receive_message::<GatewayCommand>().await?
@@ -45,7 +62,7 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
     let GatewayCommand::Connect {
         protocol_version,
         auth_token,
-        wanted_streams: _wanted_streams,
+        wanted_streams,
         resume_secret,
     } = envelope.payload
     else {
@@ -61,7 +78,16 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
         return Err(Error::Internal("missing user_id".into()));
     };
 
-    // 4. Build shared connection state
+    // 4. Budget + opened_streams (server decides what to open).
+    let budget = StreamBudget::from_wanted(&wanted_streams);
+    let opened_streams = opened_from_budget(&budget);
+    info!(
+        conn.user_id = %user_id,
+        voice_control = budget.voice_control,
+        "budget from wanted_streams",
+    );
+
+    // 5. Shared connection state
     let id = lib_protocol::identifiers::ConnectionId::new(user_id);
     let state_handle = StateHandle::new(ConnectionState {
         id,
@@ -70,24 +96,22 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
         perm_mask: access.perm_mask,
         connected_at: Instant::now(),
         phase: ConnectionPhase::Handshaking,
+        opened_streams: opened_streams.clone(),
     });
     let (mut state_writer, state_reader) = state_handle.split();
 
-    // 5. Register
-    // TODO: derive budget from `wanted_streams`.
-    let budget = StreamBudget::DEFAULT;
+    // 6. Register
     let resume_hash = resume_secret.as_ref().map(|s| s.hash());
-
     let (conn_tx, conn_rx) = conn_channel(1024);
     let outcome = state
         .service
         .register(state_reader, budget, resume_hash, conn_tx.clone())
         .await?;
 
-    // 6. Guard
+    // 7. Guard
     let _guard = ConnGuard::new(id, state.service.raw());
 
-    // 7. ServerHello
+    // 8. ServerHello
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -99,17 +123,17 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
         server_time: now,
         next_auth_update: now + 3600,
         heartbeat_interval: 15,
-        opened_streams: vec![],
+        opened_streams,
         protocol_versions: protocol_version,
         perm_mask: access.perm_mask,
     });
     control_writer.send_message(&server_hello).await?;
     info!(conn = %id, "server hello sent");
 
-    // 8. Handshake complete
+    // 9. Handshake complete
     state_writer.modify(|s| s.phase = ConnectionPhase::Active);
 
-    // 9. Spawn Connection supervisor
+    // 10. Spawn Connection supervisor — its `on_open` opens all streams.
     let connection = Connection::new(
         id,
         session,
@@ -120,7 +144,7 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
     );
     let mut conn_handle = tokio::spawn(connection.run_loop());
 
-    // 10. Control loop (concurrent with Connection)
+    // 11. Control loop
     loop {
         tokio::select! {
             msg = control_reader.receive_message::<GatewayCommand>() => {
@@ -155,7 +179,7 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
         }
     }
 
-    // 11. Shutdown
+    // 12. Shutdown
     let _ = conn_tx.try_send(ConnectionCommand::Shutdown);
     let _ = conn_handle.await;
     Ok(())

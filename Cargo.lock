@@ -4238,6 +4238,7 @@ dependencies = [
  "bytes",
  "lib_bus",
  "lib_protocol",
+ "lib_quic",
  "lib_thread",
  "serde",
  "serde_repr",

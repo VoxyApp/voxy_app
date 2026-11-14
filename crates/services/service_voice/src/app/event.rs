@@ -1,4 +1,4 @@
-use crate::app::ids::StreamKey;
+use lib_protocol::identifiers::StreamId;
 use lib_services::gateway::GatewayCommand;
 
 /// Sent from Connection to a specific stream handler.
@@ -13,5 +13,5 @@ pub enum OutboundMessage {}
 /// Inbound payloads from client, dispatched to Service.
 pub enum InboundMessage {
     Control(GatewayCommand),
-    VoiceControl { key: StreamKey, msg: GatewayCommand },
+    VoiceControl { key: StreamId, msg: GatewayCommand },
 }

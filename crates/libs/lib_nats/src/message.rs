@@ -564,7 +564,7 @@ fn parse_recipient(bytes: &[u8]) -> Result<(RecipientId, usize), NatsHeaderError
                 3 => {
                     let (id, consumed) = parse_u64(&bytes[offset..])?;
                     offset += consumed;
-                    Ok((RecipientId::StreamId(StreamId(id)), offset))
+                    Ok((RecipientId::StreamId(StreamId::new(id)), offset))
                 }
                 t => Err(NatsHeaderError::InvalidRecipientType(t)),
             }
@@ -645,7 +645,7 @@ impl Serialize for RecipientId {
             RecipientId::StreamId(id) => {
                 let mut seq = serializer.serialize_tuple(2)?;
                 seq.serialize_element(&3u8)?;
-                seq.serialize_element(&id.0)?;
+                seq.serialize_element(&id.raw())?;
                 seq.end()
             }
         }

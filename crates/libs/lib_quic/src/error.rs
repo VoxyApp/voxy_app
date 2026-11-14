@@ -2,7 +2,7 @@ use thiserror::Error;
 #[cfg(not(target_arch = "wasm32"))]
 use webtrans::quinn::{ClientError, ServerError, rustls};
 
-use lib_protocol::{Slot, StreamType};
+use lib_protocol::{Slot, identifiers::StreamIdError};
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -18,6 +18,12 @@ pub enum Error {
 
     #[error("Protocol error: {0}")]
     Protocol(String),
+
+    #[error("Stream id error: {0}")]
+    StreamId(#[from] StreamIdError),
+
+    #[error("Unexpected stream kind on wire: expected {expected}, got {got}")]
+    UnexpectedStreamKind { expected: u16, got: u16 },
 
     // ─── Ввод / сеть ────────────────────────────────────────────
     #[error("Addr parse error: {0}")]
@@ -66,9 +72,6 @@ pub enum Error {
 
     #[error("No stream type received in opening of stream")]
     NoStreamTypeReceived,
-
-    #[error("Unexpected StreamType, expected: {0}, got {1}")]
-    UnexpectedStreamType(StreamType, StreamType),
 
     // ─── Датаграммы (обёртки над Quinn) ─────────────────────────
     #[error("Datagram send failed: {0}")]

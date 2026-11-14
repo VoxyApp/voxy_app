@@ -1,7 +1,7 @@
-//! Stream-level identifiers, local to a connection.
+//! Stream budget per connection.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct StreamKey(pub u64);
+use lib_services::gateway::WantedStream;
+use lib_services::stream_type::StreamType;
 
 /// Stream budget per connection. Derived from `ClientHello::wanted_streams`.
 #[derive(Debug, Clone, Copy)]
@@ -18,10 +18,26 @@ impl StreamBudget {
         media: 0,
     };
 
-    pub fn limit_for(&self, ty: lib_protocol::StreamType) -> u8 {
+    /// Per-type caps are server policy; client's `wanted_streams` only
+    /// determines *whether* a type is allowed at all and how many are opened.
+    pub fn from_wanted(wanted: &[WantedStream]) -> Self {
+        let voice_control = wanted
+            .iter()
+            .filter(|w| w.ty == StreamType::VoiceControl)
+            .count()
+            .min(Self::DEFAULT.voice_control as usize) as u8;
+
+        Self {
+            control: 1,
+            voice_control,
+            media: 0,
+        }
+    }
+
+    pub fn limit_for(&self, ty: StreamType) -> u8 {
         match ty {
-            lib_protocol::StreamType::Control => self.control,
-            lib_protocol::StreamType::VoiceControl => self.voice_control,
+            StreamType::Control => self.control,
+            StreamType::VoiceControl => self.voice_control,
             _ => 0,
         }
     }

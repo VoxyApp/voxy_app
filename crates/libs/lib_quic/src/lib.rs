@@ -1,3 +1,5 @@
+#![feature(split_array)]
+
 pub mod client;
 pub mod datagram;
 #[cfg(feature = "server")]

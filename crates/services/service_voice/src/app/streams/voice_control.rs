@@ -1,15 +1,15 @@
 use lib_protocol::handler::Handler;
-use lib_protocol::identifiers::{ConnectionId, UserId};
+use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
 use lib_protocol::state::StateReader;
 use lib_services::gateway::GatewayCommand;
-use tracing::{error, warn};
+use lib_services::stream_kinds::{VoiceControlReader, VoiceControlWriter};
+use tracing::{debug, error, warn};
 
 use crate::Error;
 use crate::Result;
 use crate::app::channel::StreamEventRx;
 use crate::app::client::ServiceClient;
 use crate::app::event::{InboundMessage, StreamEvent};
-use crate::app::ids::StreamKey;
 use crate::app::state::{ConnectionPhase, ConnectionState};
 
 pub enum VoiceControlMsg {
@@ -19,22 +19,22 @@ pub enum VoiceControlMsg {
 
 pub struct VoiceControlHandler {
     conn: ConnectionId,
-    key: StreamKey,
+    key: StreamId,
     service: ServiceClient,
     event_rx: StreamEventRx,
-    reader: lib_quic::stream::VoiceControlReader,
-    _writer: lib_quic::stream::VoiceControlWriter,
+    reader: VoiceControlReader,
+    _writer: VoiceControlWriter,
     state: StateReader<ConnectionState>,
 }
 
 impl VoiceControlHandler {
     pub fn new(
         conn: ConnectionId,
-        key: StreamKey,
+        key: StreamId,
         service: ServiceClient,
         event_rx: StreamEventRx,
-        reader: lib_quic::stream::VoiceControlReader,
-        writer: lib_quic::stream::VoiceControlWriter,
+        reader: VoiceControlReader,
+        writer: VoiceControlWriter,
         state: StateReader<ConnectionState>,
     ) -> Self {
         Self {
@@ -70,8 +70,13 @@ impl Handler for VoiceControlHandler {
             msg = reader.receive_message::<GatewayCommand>() => match msg {
                 Ok(Some(m)) => Ok(Some(VoiceControlMsg::Inbound(m.envelope.payload))),
                 Ok(None) => Ok(None),
+                Err(lib_quic::Error::Eof) => {
+                    // Clean stream close — peer sent FIN. Not an error.
+                    debug!(conn = %self.conn, key = %self.key, "stream closed by peer");
+                    Ok(None)
+                }
                 Err(e) => {
-                    error!(conn = %self.conn, key = self.key.0, "read error: {e}");
+                    error!(conn = %self.conn, key = %self.key, "read error: {e}");
                     Ok(None)
                 }
             },
@@ -87,7 +92,7 @@ impl Handler for VoiceControlHandler {
             VoiceControlMsg::Inbound(payload) => {
                 let phase = self.state.get().phase;
                 if phase != ConnectionPhase::Active {
-                    warn!(conn = %self.conn, key = self.key.0, ?phase, "ignored: not active");
+                    warn!(conn = %self.conn, key = %self.key, ?phase, "ignored: not active");
                     return Ok(false);
                 }
 
@@ -108,7 +113,7 @@ impl Handler for VoiceControlHandler {
     }
 
     async fn on_error(&mut self, error: Self::Error) -> bool {
-        warn!(conn = %self.conn, key = self.key.0, "voice_control: {error}");
+        warn!(conn = %self.conn, key = %self.key, "voice_control: {error}");
         true
     }
 

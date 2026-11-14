@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 mod stream_id;
 
-pub use stream_id::StreamId;
+pub use stream_id::{StreamId, StreamIdError};
 pub use uuid::{Timestamp, Uuid};
 
 // Базовый trait для всех ID

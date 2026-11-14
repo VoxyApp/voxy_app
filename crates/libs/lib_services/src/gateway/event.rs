@@ -2,10 +2,12 @@
 
 use bytes::Bytes;
 use lib_protocol::{
-    HeartbeatKind, PermMask, ResumeSecret, StreamType,
+    HeartbeatKind, PermMask, ResumeSecret,
     identifiers::{ConnectionId, RequestId, SessionId, StreamId, UserId},
 };
 use serde::{Deserialize, Serialize};
+
+use crate::{gateway::OpenedStream, stream_type::StreamType};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -52,7 +54,7 @@ crate::define_service_event! {
             server_time: i64,
             next_auth_update: i64,
             heartbeat_interval: u16,
-            opened_streams: Vec<(StreamType, StreamId)>,
+            opened_streams: Vec<OpenedStream>,
             protocol_versions: ProtocolVersions,
             perm_mask: PermMask
         },

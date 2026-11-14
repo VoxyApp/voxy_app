@@ -1,61 +1,66 @@
-use lib_protocol::StreamType;
-use lib_protocol::handler::Handler;
-use lib_quic::RecvStream;
-use lib_quic::SendStream;
-use lib_quic::stream::QuicStream;
+//! Server-initiated stream opening.
+//!
+//! `Connection::on_open` calls `open_streams`, which iterates the
+//! `opened_streams` list from `ConnectionState` and opens each one on the wire.
 
-use crate::Error;
-use crate::Result;
+use lib_protocol::handler::Handler;
+use lib_quic::stream::QuicStream;
+use lib_services::stream_kinds::VoiceControlStreamExt;
+use lib_services::stream_type::StreamType;
+use tracing::warn;
+
 use crate::app::channel::stream_channel;
 use crate::app::connection::{Connection, Slot};
 use crate::app::streams::VoiceControlHandler;
 
 impl Connection {
-    pub(crate) fn open_stream(
-        &mut self,
-        ty: StreamType,
-        mut send: SendStream,
-        recv: RecvStream,
-    ) -> Result<()> {
-        if matches!(ty, StreamType::Control) {
-            let _ = send.reset(1u32.into());
-            return Err(Error::Internal("control stream already registered".into()));
-        }
+    pub(crate) async fn open_streams(&mut self) {
+        // Snapshot opened_streams — `state.get()` returns a `Ref`, drop it
+        // before touching `self` mutably.
+        let opened: Vec<lib_services::gateway::OpenedStream> =
+            self.state.get().opened_streams.clone();
 
-        let limit = self.budget.limit_for(ty);
-        if limit == 0 || self.count(ty) >= limit {
-            let _ = send.reset(1u32.into());
-            return Err(Error::Internal(format!("stream limit exceeded for {ty:?}")));
-        }
-
-        let key = self.alloc_key();
-        let (event_tx, event_rx) = stream_channel(64);
-
-        match ty {
-            StreamType::VoiceControl => {
-                let (reader, writer) = QuicStream::voice_control_from_parts(send, recv, true)?;
-                let handler = VoiceControlHandler::new(
-                    self.id,
-                    key,
-                    self.service.clone(),
-                    event_rx,
-                    reader,
-                    writer,
-                    self.state_reader(),
-                );
-                self.tasks.spawn(async move {
-                    handler.run_loop().await;
-                    (key, ty)
-                });
+        for o in opened {
+            match o.ty {
+                StreamType::VoiceControl => {
+                    match QuicStream::open_voice_control(&self.session, o.stream_id, true).await {
+                        Ok((reader, writer)) => {
+                            let (event_tx, event_rx) = stream_channel(64);
+                            let handler = VoiceControlHandler::new(
+                                self.id,
+                                o.stream_id,
+                                self.service.clone(),
+                                event_rx,
+                                reader,
+                                writer,
+                                self.state_reader(),
+                            );
+                            self.tasks.spawn(async move {
+                                handler.run_loop().await;
+                                (o.stream_id, o.ty)
+                            });
+                            self.slots.insert(
+                                o.stream_id,
+                                Slot {
+                                    ty: o.ty,
+                                    tx: event_tx,
+                                },
+                            );
+                            self.service.stream_opened(self.id, o.stream_id, o.ty);
+                        }
+                        Err(e) => {
+                            warn!(
+                                conn = %self.id,
+                                stream_id = %o.stream_id,
+                                "open voice_control failed: {e}",
+                            );
+                        }
+                    }
+                }
+                other => {
+                    warn!(conn = %self.id, ?other, "unsupported stream in opened_streams");
+                }
             }
-            other => {
-                let _ = send.reset(2u32.into());
-                return Err(Error::Internal(format!("unsupported stream: {other:?}")));
-            }
         }
-
-        self.slots.insert(key, Slot { ty, tx: event_tx });
-        self.service.stream_opened(self.id, key, ty);
-        Ok(())
     }
 }

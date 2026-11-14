@@ -1,13 +1,19 @@
+//! Example chat client: open a Chat bi-stream, send commands, receive events.
+//!
+//! Only the Chat kind for brevity. In production kinds live in
+//! `lib_services::gateway::stream_kinds`, shared between server and client.
+
 use bytes::Bytes;
+use lib_crypto::random::Random;
 use lib_protocol::{
     Envelope, Message,
     handler::{ClientRole, Role},
-    identifiers::{ChannelId, IdUuid, UserId},
+    identifiers::{ChannelId, IdUuid, StreamId, UserId},
 };
 use lib_quic::{
     Result,
     client::QuicClient,
-    stream::{ChatReader, ChatWriter, QuicStream},
+    stream::{QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
     tls::TlsLoader,
 };
 use lib_services::chat::{ChatCommand, ChatEvent, ChatTarget};
@@ -30,6 +36,25 @@ use tokio_with_wasm as tokio;
 )))]
 use tokio;
 
+// ============================================================================
+// Local stream kind (example only — real project: lib_services::gateway)
+// ============================================================================
+
+pub const KIND_CHAT: u16 = 1;
+
+pub struct ChatKind;
+impl QuicStreamKind for ChatKind {
+    const KIND: u16 = KIND_CHAT;
+    const SIZE: usize = 8192;
+}
+
+pub type ChatReader = QuicStreamReader<ChatKind>;
+pub type ChatWriter = QuicStreamWriter<ChatKind>;
+
+// ============================================================================
+// Main
+// ============================================================================
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
@@ -37,11 +62,11 @@ async fn main() -> Result<()> {
     TlsLoader::init_provider();
     TlsLoader::debug_cipher_info();
 
-    // 1. Создаем каналы
+    // 1. Каналы
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<ChatEvent>();
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Envelope<ChatCommand>>();
 
-    // 2. Подключаемся к серверу
+    // 2. Подключение
     #[cfg(not(target_arch = "wasm32"))]
     let client = QuicClient::new(Path::new(".certs/cert.pem"))?;
     #[cfg(target_arch = "wasm32")]
@@ -52,24 +77,24 @@ async fn main() -> Result<()> {
         .await?;
     info!("✅ Connected to server");
 
-    // 3. Открываем стрим для чата
-    let (reader, writer) = QuicStream::open_chat(&session, true).await?;
+    // 3. Открываем Chat bi-stream
+    let stream_id = StreamId::rand();
+    let (reader, writer) = QuicStream::open_bi::<ChatKind>(&session, stream_id, true).await?;
     info!("✅ Chat stream opened");
 
     let user_id = UserId::new_v4();
     let channel_id = ChannelId::new_v4();
 
-    // Копируем для event_handler
     let event_user_id = user_id;
     let event_channel_id = channel_id;
 
-    // 4. Запускаем обработчик стрима
+    // 4. Обработчик стрима
     let handler_handle = tokio::spawn(async move {
         let handler = ChatStreamHandler::<ClientRole>::new(reader, writer, event_tx, cmd_rx);
         handler.run().await;
     });
 
-    // 5. Поток для получения событий от сервера
+    // 5. Обработчик событий
     let event_handler = tokio::spawn(async move {
         while let Some(event) = event_rx.recv().await {
             match event {
@@ -115,7 +140,7 @@ async fn main() -> Result<()> {
         }
     });
 
-    // 6. Отправляем команды через канал
+    // 6. Отправка команд
     for i in 0..5 {
         let cmd = ChatCommand::Send {
             target: ChatTarget::Channel(channel_id),
@@ -131,16 +156,18 @@ async fn main() -> Result<()> {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
-    // Даем время на обработку последних сообщений
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    // Ждем завершения обработчика (опционально)
     handler_handle.abort();
     event_handler.abort();
 
     info!("✅ Test completed");
     Ok(())
 }
+
+// ============================================================================
+// Chat handler
+// ============================================================================
 
 pub struct ChatStreamHandler<R: Role> {
     reader: ChatReader,
@@ -169,10 +196,8 @@ impl ChatStreamHandler<ClientRole> {
     pub async fn run(mut self) {
         info!("✅ Chat stream handler started");
 
-        // Создаем внутренний канал для событий от reader
         let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<Message<ChatEvent>>();
 
-        // Забираем компоненты из self
         let mut reader = self.reader;
         let mut writer = self.writer;
         let event_tx = self.event_tx.take().unwrap();
@@ -216,7 +241,6 @@ impl ChatStreamHandler<ClientRole> {
             }
         });
 
-        // Ждем завершения всех задач
         let _ = tokio::join!(reader_task, writer_task, processor_task);
         info!("Chat stream handler stopped");
     }

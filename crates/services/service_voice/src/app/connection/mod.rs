@@ -4,17 +4,17 @@ mod supervisor;
 use std::sync::Arc;
 
 use lib_auth::token::keystore::KeyStore;
-use lib_protocol::StreamType;
-use lib_protocol::identifiers::ConnectionId;
+use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::{StateReader, StateWriter};
 use lib_quic::Session;
+use lib_services::stream_type::StreamType;
 use rustc_hash::FxHashMap;
 use tokio::task::JoinSet;
 
 use crate::Result;
 use crate::app::channel::{ConnCmdRxAsync, ServiceCmdTxAsync, StreamEventTx};
 use crate::app::client::ServiceClient;
-use crate::app::ids::{StreamBudget, StreamKey};
+use crate::app::ids::StreamBudget;
 use crate::app::state::ConnectionState;
 
 pub struct Slot {
@@ -27,9 +27,8 @@ pub struct Connection {
     pub(crate) session: Session,
     pub(crate) service: ServiceClient,
     pub(crate) cmd_rx: ConnCmdRxAsync,
-    pub(crate) tasks: JoinSet<(StreamKey, StreamType)>,
-    pub(crate) slots: FxHashMap<StreamKey, Slot>,
-    pub(crate) next_key: u64,
+    pub(crate) tasks: JoinSet<(StreamId, StreamType)>,
+    pub(crate) slots: FxHashMap<StreamId, Slot>,
     pub(crate) budget: StreamBudget,
     pub(crate) state: StateWriter<ConnectionState>,
 }
@@ -50,16 +49,9 @@ impl Connection {
             cmd_rx,
             tasks: JoinSet::new(),
             slots: FxHashMap::default(),
-            next_key: 0,
             budget,
             state,
         }
-    }
-
-    pub(crate) fn alloc_key(&mut self) -> StreamKey {
-        let k = StreamKey(self.next_key);
-        self.next_key += 1;
-        k
     }
 
     pub(crate) fn count(&self, ty: StreamType) -> u8 {

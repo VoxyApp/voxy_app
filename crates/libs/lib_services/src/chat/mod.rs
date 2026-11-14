@@ -3,6 +3,7 @@
 mod command;
 mod event;
 mod message;
+mod stream;
 
 pub use command::{ChatCommand, ChatCommandType, ChatType};
 pub use event::{ChatEvent, ChatEventType, ChatTarget};

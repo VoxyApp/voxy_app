@@ -1,14 +1,18 @@
-use lib_crypto::random::Random;
+//! Example chat server: accept any bi-directional stream, dispatch by kind.
+//!
+//! Only two stream kinds (Control, Chat) for brevity. In production kinds live
+//! in `lib_services::gateway::stream_kinds`, shared between server and client.
+
 use lib_protocol::Message;
 use lib_protocol::handler::{Handler, Role, ServerRole};
 use lib_protocol::identifiers::{IdUuid, StreamId, UserId};
-use lib_protocol::{Envelope, StreamType, identifiers::MessageId};
-use lib_quic::stream::{ChatReader, ChatWriter, QuicStream};
+use lib_protocol::{Envelope, identifiers::MessageId};
+use lib_quic::stream::{QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter};
 use lib_quic::tls::TlsLoader;
 use lib_quic::{Error, Result};
 use lib_services::chat::{ChatCommand, ChatEvent, ChatMessage};
 use std::path::Path;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use webtrans::Session;
 
 #[cfg(all(
@@ -25,65 +29,63 @@ use tokio_with_wasm as tokio;
 )))]
 use tokio;
 
+// ============================================================================
+// Local stream kinds (example only — real project: lib_services::gateway)
+// ============================================================================
+
+pub const KIND_CONTROL: u16 = 0;
+pub const KIND_CHAT: u16 = 1;
+
+pub struct ControlKind;
+pub struct ChatKind;
+
+impl QuicStreamKind for ControlKind {
+    const KIND: u16 = KIND_CONTROL;
+    const SIZE: usize = 4096;
+}
+impl QuicStreamKind for ChatKind {
+    const KIND: u16 = KIND_CHAT;
+    const SIZE: usize = 8192;
+}
+
+pub type ControlReader = QuicStreamReader<ControlKind>;
+pub type ControlWriter = QuicStreamWriter<ControlKind>;
+pub type ChatReader = QuicStreamReader<ChatKind>;
+pub type ChatWriter = QuicStreamWriter<ChatKind>;
+
+// ============================================================================
+// Connection handler
+// ============================================================================
+
 async fn handle_connection(session: Session, _state: DummyState) -> Result<()> {
     info!("New client connected: {}", session.remote_address());
 
-    // Принимаем стримы от клиента с определением типа
-    while let Ok((stream_type, send, recv)) = QuicStream::accept_bi_with_type(&session).await {
-        let stream_id = StreamId::rand();
-        tracing::debug!(
-            "Processing stream {:?} of type {:?}",
-            stream_id,
-            stream_type
-        );
+    while let Ok((prefix, mut send, recv)) = QuicStream::accept_bi_raw(&session).await {
+        tracing::debug!("Processing stream {:?} kind={}", prefix.id, prefix.kind);
 
-        // В зависимости от типа создаем нужный обработчик
-        match stream_type {
-            StreamType::Control => {
-                info!("Starting control stream handler for {:?}", stream_id);
-                let (_reader, _writer) = QuicStream::control_from_parts(send, recv, true)?;
-                // Здесь запускаем ваш ControlStreamHandler
-                // let handler = ControlStreamHandler::new(reader, writer);
-                // tokio::spawn(handler.run());
+        match prefix.kind {
+            KIND_CONTROL => {
+                info!("Control stream {:?}", prefix.id);
+                let (_reader, _writer) =
+                    QuicStream::from_bi_parts::<ControlKind>(send, recv, prefix.id, true);
+                // TODO: spawn ControlHandler
             }
-
-            StreamType::Chat => {
-                info!("Starting chat stream handler for {:?}", stream_id);
-                match QuicStream::chat_from_parts(send, recv, true) {
-                    Ok((reader, writer)) => {
-                        tokio::spawn(async move {
-                            let handler = ChatStreamHandler::<ServerRole>::new(reader, writer);
-                            handler.run_loop().await;
-                        });
-                    }
-                    Err(e) => {
-                        error!("Failed to create chat stream: {}", e);
-                    }
-                }
+            KIND_CHAT => {
+                info!("Chat stream {:?}", prefix.id);
+                let (reader, writer) =
+                    QuicStream::from_bi_parts::<ChatKind>(send, recv, prefix.id, true);
+                tokio::spawn(async move {
+                    ChatStreamHandler::<ServerRole>::new(reader, writer)
+                        .run_loop()
+                        .await;
+                });
             }
-
-            StreamType::File => {
-                info!("Starting file stream handler for {:?}", stream_id);
-                let (_reader, _writer) = QuicStream::file_from_parts(send, recv, true)?;
-                // Здесь запускаем FileStreamHandler
-            }
-
-            StreamType::Notification => {
-                info!("Starting notification stream handler for {:?}", stream_id);
-                let (_reader, _writer) = QuicStream::notification_from_parts(send, recv, true)?;
-                // Здесь запускаем NotificationStreamHandler
-            }
-
-            StreamType::Presence => {
-                info!("Starting presence stream handler for {:?}", stream_id);
-                let (_reader, _writer) = QuicStream::presence_from_parts(send, recv, true)?;
-                // Здесь запускаем PresenceStreamHandler
-            }
-
-            StreamType::VoiceControl => {
-                info!("Starting voice control stream handler for {:?}", stream_id);
-                let (_reader, _writer) = QuicStream::voice_control_from_parts(send, recv, true)?;
-                // Здесь запускаем VoiceControlStreamHandler
+            other => {
+                warn!(
+                    "Unknown stream kind {} for {:?}, rejecting",
+                    other, prefix.id
+                );
+                let _ = send.reset(8); // REQUEST_CANCELLED
             }
         }
     }
@@ -122,6 +124,10 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+// ============================================================================
+// Chat handler
+// ============================================================================
+
 pub struct ChatStreamHandler<R: Role> {
     reader: ChatReader,
     writer: ChatWriter,
@@ -150,11 +156,9 @@ impl Handler for ChatStreamHandler<ServerRole> {
                 let message_id = MessageId::now_v7();
                 info!("💾 Created message {} in target {:?}", message_id, target);
 
-                // 1. Создаем сообщение
                 let new_message = ChatMessage {
                     id: message_id,
                     target,
-                    // В реальности берем из токена авторизации
                     user_id: UserId::from_u128(3),
                     content: content.clone(),
                     created_at: chrono::Utc::now().timestamp_micros(),
@@ -162,7 +166,6 @@ impl Handler for ChatStreamHandler<ServerRole> {
                     reply_to: None,
                 };
 
-                // 2. Отправляем событие MessageCreated обратно клиенту
                 let created_event = ChatEvent::MessageCreated {
                     message: new_message,
                 };

@@ -14,29 +14,27 @@ impl Handler for Connection {
 
     async fn handle(&mut self, message: Self::Message) -> Result<bool> {
         match message {
-            ConnectionCommand::AcceptStream { ty, send, recv } => {
-                if let Err(e) = self.open_stream(ty, send, recv) {
-                    warn!(conn = %self.id, "reject stream {ty:?}: {e}");
-                }
-                Ok(false)
-            }
-            ConnectionCommand::StreamFinished(StreamFinished { key, ty }) => {
-                self.slots.remove(&key);
-                self.service.stream_closed(self.id, key);
-                debug!(conn = %self.id, key = key.0, ty = ?ty, "stream closed");
+            ConnectionCommand::StreamFinished(StreamFinished { stream_id, ty }) => {
+                self.slots.remove(&stream_id);
+                self.service.stream_closed(self.id, stream_id);
+                debug!(conn = %self.id, stream_id = %stream_id, ty = ?ty, "stream closed");
                 Ok(false)
             }
             ConnectionCommand::WorkerPanic(join_err) => {
                 error!(conn = %self.id, "worker panicked: {join_err}");
                 Ok(true)
             }
-            ConnectionCommand::Dispatch { key, event } => {
-                if let Some(slot) = self.slots.get(&key) {
+            ConnectionCommand::Dispatch { stream_id, event } => {
+                if let Some(slot) = self.slots.get(&stream_id) {
                     if let Err(e) = slot.tx.try_send(event) {
-                        warn!(conn = %self.id, key = key.0, "dispatch failed: {e}");
+                        warn!(conn = %self.id, stream_id = %stream_id, "dispatch failed: {e}");
                     }
                 } else {
-                    debug!(conn = %self.id, key = key.0, "dispatch to unknown stream, dropped");
+                    debug!(
+                        conn = %self.id,
+                        stream_id = %stream_id,
+                        "dispatch to unknown stream, dropped",
+                    );
                 }
                 Ok(false)
             }
@@ -53,9 +51,20 @@ impl Handler for Connection {
         } = self;
 
         tokio::select! {
-            accept = QuicStream::accept_bi_with_type(session) => {
+            // Server-opens model: any client-initiated stream after handshake
+            // is a protocol violation. Reset it and shut the connection down.
+            accept = QuicStream::accept_bi_raw(session) => {
                 match accept {
-                    Ok((ty, send, recv)) => Ok(Some(ConnectionCommand::AcceptStream { ty, send, recv })),
+                    Ok((prefix, mut send, _recv)) => {
+                        warn!(
+                            conn = %self.id,
+                            stream_id = %prefix.id,
+                            kind = prefix.kind,
+                            "client-initiated stream after handshake, closing",
+                        );
+                        let _ = send.reset(8); // REQUEST_CANCELLED
+                        Ok(Some(ConnectionCommand::Shutdown))
+                    }
                     Err(e) => {
                         debug!("accept_bi ended: {e}");
                         Ok(None)
@@ -64,8 +73,8 @@ impl Handler for Connection {
             }
             Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
                 match joined {
-                    Ok((key, ty)) => Ok(Some(ConnectionCommand::StreamFinished(
-                        StreamFinished { key, ty },
+                    Ok((stream_id, ty)) => Ok(Some(ConnectionCommand::StreamFinished(
+                        StreamFinished { stream_id, ty },
                     ))),
                     Err(join_err) => Ok(Some(ConnectionCommand::WorkerPanic(join_err))),
                 }
@@ -81,6 +90,7 @@ impl Handler for Connection {
 
     async fn on_open(&mut self) {
         debug!(conn = %self.id, "connection opened");
+        self.open_streams().await;
     }
 
     async fn on_close(&mut self) {
