@@ -7,7 +7,7 @@ use lib_quic::{Session, stream::QuicStream};
 use lib_services::gateway::{
     GatewayCommand, GatewayEvent, GatewayEventType::ServerHello, OpenedStream,
 };
-use lib_services::stream_kinds::{ControlStreamExt, KIND_CONTROL};
+use lib_services::stream_kinds::ControlStreamExt;
 use lib_services::stream_type::StreamType;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, info};
@@ -45,9 +45,10 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
 
     // 1. Accept Control (client-initiated, the only allowed client stream).
     let (prefix, send, recv) = QuicStream::accept_bi_raw(&session).await?;
-    if prefix.kind != KIND_CONTROL {
+    if StreamType::Control != prefix.kind {
         return Err(Error::Internal(format!(
-            "expected Control kind={KIND_CONTROL}, got {}",
+            "expected Control kind={}, got {}",
+            StreamType::Control,
             prefix.kind
         )));
     }

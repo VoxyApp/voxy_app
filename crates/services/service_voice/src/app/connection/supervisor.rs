@@ -59,7 +59,7 @@ impl Handler for Connection {
                         warn!(
                             conn = %self.id,
                             stream_id = %prefix.id,
-                            kind = prefix.kind,
+                            kind = %prefix.kind,
                             "client-initiated stream after handshake, closing",
                         );
                         let _ = send.reset(8); // REQUEST_CANCELLED

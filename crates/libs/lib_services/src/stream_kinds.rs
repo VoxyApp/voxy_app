@@ -1,27 +1,22 @@
 //! Concrete QUIC stream kinds.
 //!
-//! Every `Kind` binds a wire discriminant (`KIND: u16`) and a maximum payload
+//! Every `Kind` binds a wire discriminant (`KIND: Kind`) and a maximum payload
 //! size (`SIZE: usize`). Services reference these kinds when opening or
 //! accepting streams; `lib_quic` itself has no concrete kinds.
+//!
+//! `KIND` for each concrete type is derived from [`StreamType`] via
+//! `StreamType::X.kind()`, so the wire discriminant lives in one place —
+//! `StreamType` — and cannot drift from the `Prefix` byte.
 //!
 //! `*StreamExt` traits add kind-specific convenience methods on top of
 //! `lib_quic::stream::QuicStream` (the base API is `open_bi::<K>` /
 //! `from_bi_parts::<K>` — traits only shorten call sites).
 
 use lib_protocol::identifiers::StreamId;
-use lib_quic::stream::{QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter};
+use lib_quic::stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter};
 use lib_quic::{RecvStream, Result, SendStream, Session};
 
-// ============================================================================
-// Wire discriminants (`KIND` field in the prefix)
-// ============================================================================
-
-pub const KIND_CONTROL: u16 = 0;
-pub const KIND_CHAT: u16 = 1;
-pub const KIND_FILE: u16 = 2;
-pub const KIND_NOTIFICATION: u16 = 3;
-pub const KIND_PRESENCE: u16 = 4;
-pub const KIND_VOICE_CONTROL: u16 = 5;
+use crate::stream_type::StreamType;
 
 // ============================================================================
 // Max message sizes (bytes of payload per message)
@@ -46,27 +41,27 @@ pub struct PresenceKind;
 pub struct VoiceControlKind;
 
 impl QuicStreamKind for ControlKind {
-    const KIND: u16 = KIND_CONTROL;
+    const KIND: Kind = StreamType::Control.kind();
     const SIZE: usize = CONTROL_MESSAGE_SIZE;
 }
 impl QuicStreamKind for ChatKind {
-    const KIND: u16 = KIND_CHAT;
+    const KIND: Kind = StreamType::Chat.kind();
     const SIZE: usize = CHAT_MESSAGE_SIZE;
 }
 impl QuicStreamKind for FileKind {
-    const KIND: u16 = KIND_FILE;
+    const KIND: Kind = StreamType::File.kind();
     const SIZE: usize = FILE_MESSAGE_SIZE;
 }
 impl QuicStreamKind for NotificationKind {
-    const KIND: u16 = KIND_NOTIFICATION;
+    const KIND: Kind = StreamType::Notification.kind();
     const SIZE: usize = NOTIFICATION_MESSAGE_SIZE;
 }
 impl QuicStreamKind for PresenceKind {
-    const KIND: u16 = KIND_PRESENCE;
+    const KIND: Kind = StreamType::Presence.kind();
     const SIZE: usize = PRESENCE_MESSAGE_SIZE;
 }
 impl QuicStreamKind for VoiceControlKind {
-    const KIND: u16 = KIND_VOICE_CONTROL;
+    const KIND: Kind = StreamType::VoiceControl.kind();
     const SIZE: usize = VOICE_CONTROL_MESSAGE_SIZE;
 }
 

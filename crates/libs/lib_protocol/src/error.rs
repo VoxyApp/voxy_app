@@ -56,7 +56,7 @@ pub enum Error {
     #[error("Unknown service: {0}")]
     UnknownService(u8),
     #[error("Unknown StreamType: {0}")]
-    UnknownStreamType(u8),
+    UnknownStreamType(u16),
     #[error("Unknown Region: {0}")]
     UnknownRegion(u8),
     #[error("Unknown TrustLevel: {0}")]

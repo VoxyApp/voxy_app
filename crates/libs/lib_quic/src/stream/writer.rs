@@ -5,8 +5,8 @@
 //! the wire, so a peer never sees a truncated or oversized frame.
 
 use super::{Error, QuicStreamKind, Result};
-use crate::runtime::*;
 use crate::stream::HEADER_SIZE;
+use crate::{runtime::*, stream::Kind};
 use lib_protocol::{Encoder, Envelope, identifiers::StreamId};
 use serde::Serialize;
 use std::marker::PhantomData;
@@ -55,7 +55,7 @@ impl<K: QuicStreamKind> QuicStreamWriter<K> {
     }
 
     /// Wire kind discriminant of this stream (`K::KIND`).
-    pub const fn kind(&self) -> u16 {
+    pub const fn kind(&self) -> Kind {
         K::KIND
     }
 

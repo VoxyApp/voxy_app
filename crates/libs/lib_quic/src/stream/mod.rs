@@ -32,7 +32,7 @@ mod writer;
 mod tests;
 
 pub use kind::{KIND_SIZE, QuicStreamKind};
-pub use prefix::{PREFIX_SIZE, Prefix};
+pub use prefix::{Kind, PREFIX_SIZE, Prefix};
 pub use reader::{QuicStreamReader, ReadState};
 pub use writer::QuicStreamWriter;
 

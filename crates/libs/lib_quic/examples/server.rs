@@ -7,7 +7,7 @@ use lib_protocol::Message;
 use lib_protocol::handler::{Handler, Role, ServerRole};
 use lib_protocol::identifiers::{IdUuid, StreamId, UserId};
 use lib_protocol::{Envelope, identifiers::MessageId};
-use lib_quic::stream::{QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter};
+use lib_quic::stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter};
 use lib_quic::tls::TlsLoader;
 use lib_quic::{Error, Result};
 use lib_services::chat::{ChatCommand, ChatEvent, ChatMessage};
@@ -33,18 +33,18 @@ use tokio;
 // Local stream kinds (example only — real project: lib_services::gateway)
 // ============================================================================
 
-pub const KIND_CONTROL: u16 = 0;
-pub const KIND_CHAT: u16 = 1;
+pub const KIND_CONTROL: Kind = Kind(0);
+pub const KIND_CHAT: Kind = Kind(1);
 
 pub struct ControlKind;
 pub struct ChatKind;
 
 impl QuicStreamKind for ControlKind {
-    const KIND: u16 = KIND_CONTROL;
+    const KIND: Kind = KIND_CONTROL;
     const SIZE: usize = 4096;
 }
 impl QuicStreamKind for ChatKind {
-    const KIND: u16 = KIND_CHAT;
+    const KIND: Kind = KIND_CHAT;
     const SIZE: usize = 8192;
 }
 

@@ -13,7 +13,7 @@ use lib_protocol::{
 use lib_quic::{
     Result,
     client::QuicClient,
-    stream::{QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
+    stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
     tls::TlsLoader,
 };
 use lib_services::chat::{ChatCommand, ChatEvent, ChatTarget};
@@ -40,11 +40,11 @@ use tokio;
 // Local stream kind (example only — real project: lib_services::gateway)
 // ============================================================================
 
-pub const KIND_CHAT: u16 = 1;
+pub const KIND_CHAT: Kind = Kind(1);
 
 pub struct ChatKind;
 impl QuicStreamKind for ChatKind {
-    const KIND: u16 = KIND_CHAT;
+    const KIND: Kind = KIND_CHAT;
     const SIZE: usize = 8192;
 }
 

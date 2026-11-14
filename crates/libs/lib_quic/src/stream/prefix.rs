@@ -26,20 +26,73 @@ const STREAM_ID_SIZE: usize = StreamId::SIZE;
 
 /// Total wire size of the prefix: `KIND_SIZE + STREAM_ID_SIZE`.
 ///
-/// `open`/`accept_bi_prefix` write and read exactly this many bytes.
+/// `open_bi` / `open_uni` write exactly this many bytes; `accept_bi_raw` /
+/// `accept_uni_raw` read exactly this many bytes.
 pub const PREFIX_SIZE: usize = KIND_SIZE + STREAM_ID_SIZE;
+
+/// Wire-level discriminant of a stream kind.
+///
+/// Newtype over the raw `u16` so the field is not interchangeable with any
+/// other `u16` in scope. The actual meaning of the value (Control, Chat,
+/// VoiceControl, …) is defined by service crates, not by `lib_quic` — this
+/// type only carries the number.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Kind(pub u16);
+
+impl Kind {
+    pub const fn new(raw: u16) -> Self {
+        Self(raw)
+    }
+
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+}
+
+impl From<u16> for Kind {
+    fn from(raw: u16) -> Self {
+        Self(raw)
+    }
+}
+
+impl From<Kind> for u16 {
+    fn from(kind: Kind) -> u16 {
+        kind.0
+    }
+}
+
+/// Lets callers compare `Kind` against raw `u16` constants without `.raw()`.
+impl PartialEq<u16> for Kind {
+    fn eq(&self, other: &u16) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<Kind> for u16 {
+    fn eq(&self, other: &Kind) -> bool {
+        *self == other.0
+    }
+}
+
+/// For logs: `kind = %prefix.kind` prints just the number (`5`), not `Kind(5)`.
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
 
 /// Decoded stream preamble.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefix {
     /// Wire discriminant of the stream kind. `lib_quic` treats it as opaque.
-    pub kind: u16,
+    pub kind: Kind,
     /// Unique stream id, agreed between opener and acceptor.
     pub id: StreamId,
 }
 
 impl Prefix {
-    pub const fn new(kind: u16, id: StreamId) -> Self {
+    pub const fn new(kind: Kind, id: StreamId) -> Self {
         Self { kind, id }
     }
 
@@ -48,7 +101,7 @@ impl Prefix {
         let mut buf = [0u8; PREFIX_SIZE];
 
         // First KIND_SIZE bytes: stream kind discriminant (u16 LE).
-        buf[..KIND_SIZE].copy_from_slice(&self.kind.to_le_bytes());
+        buf[..KIND_SIZE].copy_from_slice(&self.kind.raw().to_le_bytes());
 
         // Remaining STREAM_ID_SIZE bytes: stream id (u64 LE).
         buf[KIND_SIZE..].copy_from_slice(&self.id.to_le_bytes());
@@ -66,7 +119,7 @@ impl Prefix {
             .try_into()
             .expect("invariant: kind_bytes.len() == KIND_SIZE");
 
-        let kind = u16::from_le_bytes(kind_arr);
+        let kind = Kind::new(u16::from_le_bytes(kind_arr));
         let id = StreamId::from_le_bytes(id_bytes).map_err(Error::from)?;
 
         Ok(Self { kind, id })
@@ -95,7 +148,7 @@ mod tests {
 
         for &kind in ALL_KINDS {
             for &raw in ids {
-                let orig = Prefix::new(kind, StreamId::new(raw));
+                let orig = Prefix::new(Kind::new(kind), StreamId::new(raw));
                 let dec = Prefix::decode(&orig.encode()).expect("decode");
                 assert_eq!(dec, orig, "roundtrip failed for (kind={kind}, id={raw:#x})");
             }
@@ -107,7 +160,7 @@ mod tests {
         const MAX_VALID_ID: u64 = (1u64 << 62) - 1;
         for &kind in ALL_KINDS {
             for raw in [0u64, 1, 0x0102_0304_0506_0708, MAX_VALID_ID] {
-                let bytes = Prefix::new(kind, StreamId::new(raw)).encode();
+                let bytes = Prefix::new(Kind::new(kind), StreamId::new(raw)).encode();
 
                 // First KIND_SIZE bytes: kind as u16 LE.
                 assert_eq!(
@@ -152,10 +205,28 @@ mod tests {
         for &kind in ALL_KINDS {
             for raw in 0u64..64 {
                 assert!(
-                    seen.insert(Prefix::new(kind, StreamId::new(raw)).encode()),
+                    seen.insert(Prefix::new(Kind::new(kind), StreamId::new(raw)).encode()),
                     "collision for (kind={kind}, id={raw:#x})",
                 );
             }
         }
+    }
+
+    #[test]
+    fn kind_field_is_newtype() {
+        let p = Prefix::new(Kind::new(5), StreamId::new(1));
+
+        // Kind wrapping
+        assert_eq!(p.kind, Kind::new(5));
+        assert_eq!(p.kind.raw(), 5);
+
+        // PartialEq against raw u16
+        assert_eq!(p.kind, 5u16);
+        assert_eq!(5u16, p.kind);
+        assert!(p.kind != 6u16);
+
+        // Conversion
+        assert_eq!(u16::from(p.kind), 5);
+        assert_eq!(Kind::from(5u16), p.kind);
     }
 }

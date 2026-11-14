@@ -4,6 +4,8 @@
 //! - `KIND` — wire discriminant (u16 LE in the stream prefix).
 //! - `SIZE` — maximum message payload size for this stream, in bytes.
 
+use crate::stream::prefix::Kind;
+
 /// Wire size of the `KIND` discriminant, in bytes.
 ///
 /// Mirrored in the prefix layout as `[kind: KIND_SIZE][stream_id: 8]`.
@@ -13,7 +15,7 @@ pub const KIND_SIZE: usize = std::mem::size_of::<u16>();
 
 pub trait QuicStreamKind {
     /// Wire discriminant, sent as `u16` LE in the stream prefix.
-    const KIND: u16;
+    const KIND: Kind;
 
     /// Maximum message payload size, in bytes. Used to size read/write buffers.
     const SIZE: usize;

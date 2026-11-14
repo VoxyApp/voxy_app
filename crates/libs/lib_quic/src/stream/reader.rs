@@ -9,7 +9,7 @@
 //! the state machine until a full message is available or the stream ends.
 
 use super::{Error, QuicStreamKind, Result};
-use crate::stream::HEADER_SIZE;
+use crate::stream::{HEADER_SIZE, Kind};
 use bytes::{Buf, Bytes, BytesMut};
 use lib_protocol::{Message, envelope::EnvelopePayload, identifiers::StreamId};
 use serde::de::DeserializeOwned;
@@ -71,7 +71,7 @@ impl<K: QuicStreamKind> QuicStreamReader<K> {
     /// Wire kind discriminant of this stream (`K::KIND`).
     ///
     /// Useful for logging / routing without re-reading `K`.
-    pub const fn kind(&self) -> u16 {
+    pub const fn kind(&self) -> Kind {
         K::KIND
     }
 

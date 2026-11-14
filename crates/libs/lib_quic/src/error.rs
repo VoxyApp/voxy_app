@@ -4,6 +4,8 @@ use webtrans::quinn::{ClientError, ServerError, rustls};
 
 use lib_protocol::{Slot, identifiers::StreamIdError};
 
+use crate::stream::Kind;
+
 #[derive(Error, Debug)]
 pub enum Error {
     // ─── Протокол ───────────────────────────────────────────────
@@ -23,7 +25,7 @@ pub enum Error {
     StreamId(#[from] StreamIdError),
 
     #[error("Unexpected stream kind on wire: expected {expected}, got {got}")]
-    UnexpectedStreamKind { expected: u16, got: u16 },
+    UnexpectedStreamKind { expected: Kind, got: Kind },
 
     // ─── Ввод / сеть ────────────────────────────────────────────
     #[error("Addr parse error: {0}")]
