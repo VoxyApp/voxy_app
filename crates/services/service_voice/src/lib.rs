@@ -7,7 +7,6 @@ mod error;
 pub mod app;
 pub mod consts;
 pub mod init;
-pub mod sfu;
 
 // -- Flatten
 pub use config::service_config;

@@ -54,6 +54,8 @@ pub enum Error {
     #[from]
     #[serde(serialize_with = "serialize_io_error")]
     Id(std::io::Error),
+
+    UnexpectedTokenType,
 }
 
 #[cfg(feature = "axum")]

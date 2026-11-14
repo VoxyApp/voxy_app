@@ -50,7 +50,7 @@ crate::define_service_event! {
             connection_id: ConnectionId,
             resume_secret: ResumeSecret,
             server_time: i64,
-            next_auth_update: u32,
+            next_auth_update: i64,
             heartbeat_interval: u16,
             opened_streams: Vec<(StreamType, StreamId)>,
             protocol_versions: ProtocolVersions,
@@ -58,7 +58,7 @@ crate::define_service_event! {
         },
         AuthUpdated  = 1 => "auth_updated" : {
             perm_mask: PermMask,
-            next_update: u32,
+            next_update: i64,
             reason: AuthUpdateReason
         },
         Heartbeat    = 2 => "heartbeat" : {

@@ -15,3 +15,4 @@ mod runtime;
 
 pub use error::{Error, Result};
 pub use webtrans::Session;
+pub use webtrans::{RecvStream, SendStream};
