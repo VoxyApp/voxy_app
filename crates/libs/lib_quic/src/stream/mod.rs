@@ -19,6 +19,7 @@
 //! **not** validate: caller is expected to match on `prefix.kind` and reject
 //! explicitly.
 
+pub mod opened;
 pub mod reset_code;
 
 mod kind;

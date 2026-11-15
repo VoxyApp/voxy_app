@@ -6802,6 +6802,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "service_framework"
+version = "0.1.0"
+dependencies = [
+ "crossfire",
+ "lib_auth",
+ "lib_protocol",
+ "lib_quic",
+ "rustc-hash 2.1.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "service_messages"
 version = "0.1.0"
 dependencies = [
@@ -6857,6 +6871,7 @@ dependencies = [
  "serde_qs",
  "serde_repr",
  "serde_with",
+ "service_framework",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

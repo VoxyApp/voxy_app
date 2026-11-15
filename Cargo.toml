@@ -18,6 +18,10 @@ members = [
     "crates/libs/lib_macros",
     "crates/libs/lib_models",
 
+    # -- Framework
+    "crates/libs/service_framework",
+
+
     # -- Apps
     "crates/apps/app",
 
@@ -75,6 +79,7 @@ lib_crypto = { path = "crates/libs/lib_crypto", default-features = false }
 lib_common = { path = "crates/libs/lib_common", default-features = false }
 lib_macros = { path = "crates/libs/lib_macros", default-features = false }
 lib_models = { path = "crates/libs/lib_models", default-features = false }
+service_framework = { path = "crates/libs/service_framework", default-features = false }
 
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)

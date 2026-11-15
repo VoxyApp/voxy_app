@@ -34,6 +34,9 @@ pub enum Error {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("Framework error: {0}")]
+    Framework(#[from] service_framework::Error),
+
     #[error("Mp3 error: {0}")]
     Mp3(String),
 
@@ -79,6 +82,7 @@ impl Error {
             | Self::Token(_)
             | Self::Auth(_)
             | Self::Codec(_)
+            | Self::Framework(_)
             | Self::Internal(_) => ErrorCode::Internal,
             Self::Quic(_) | Self::Bus(_) => ErrorCode::Bus,
             Self::RoomClosed => ErrorCode::RoomClosed,

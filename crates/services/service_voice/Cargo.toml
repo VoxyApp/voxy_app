@@ -34,6 +34,7 @@ lib_common = { workspace = true }
 lib_thread = { workspace = true }
 lib_auth = { workspace = true, features = ["file"] }
 lib_utils = { workspace = true }
+service_framework = { workspace = true }
 
 # -- Async
 tokio = { workspace = true }

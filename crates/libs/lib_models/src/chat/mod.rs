@@ -2,11 +2,12 @@
 
 mod command;
 mod event;
+mod kind;
 mod message;
-mod stream;
 
 pub use command::{ChatCommand, ChatCommandType, ChatType};
 pub use event::{ChatEvent, ChatEventType, ChatTarget};
+pub use kind::*;
 pub use message::ChatMessage;
 
 use lib_protocol::envelope::Service;

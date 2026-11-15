@@ -83,6 +83,15 @@ impl PartialEq<StreamType> for Kind {
 
 #[cfg(test)]
 mod tests {
+    use crate::{
+        chat::{self, CHAT_MESSAGE_SIZE, ChatKind},
+        file::{self, FILE_MESSAGE_SIZE, FileKind},
+        notification::{self, NOTIFICATION_MESSAGE_SIZE, NotificationKind},
+        presence::{self, PRESENCE_MESSAGE_SIZE, PresenceKind},
+        voice_control::{self, VOICE_CONTROL_MESSAGE_SIZE, VoiceControlKind},
+    };
+    use lib_quic::stream::QuicStreamKind;
+
     use super::*;
 
     #[test]
@@ -184,5 +193,51 @@ mod tests {
         // invalid (out of known range)
         assert!(StreamType::from_kind(lib_quic::stream::Kind::new(6)).is_err());
         assert!(StreamType::from_kind(lib_quic::stream::Kind::new(u16::MAX)).is_err());
+    }
+
+    #[test]
+    fn kind_matches_stream_type() {
+        assert_eq!(ChatKind::KIND, StreamType::Chat.kind());
+        assert_eq!(FileKind::KIND, StreamType::File.kind());
+        assert_eq!(NotificationKind::KIND, StreamType::Notification.kind());
+        assert_eq!(PresenceKind::KIND, StreamType::Presence.kind());
+        assert_eq!(VoiceControlKind::KIND, StreamType::VoiceControl.kind());
+    }
+
+    #[test]
+    fn size_matches_constants() {
+        assert_eq!(ChatKind::SIZE, CHAT_MESSAGE_SIZE);
+        assert_eq!(FileKind::SIZE, FILE_MESSAGE_SIZE);
+        assert_eq!(NotificationKind::SIZE, NOTIFICATION_MESSAGE_SIZE);
+        assert_eq!(PresenceKind::SIZE, PRESENCE_MESSAGE_SIZE);
+        assert_eq!(VoiceControlKind::SIZE, VOICE_CONTROL_MESSAGE_SIZE);
+    }
+
+    #[test]
+    fn kinds_are_distinct() {
+        let kinds: [Kind; 5] = [
+            ChatKind::KIND,
+            FileKind::KIND,
+            NotificationKind::KIND,
+            PresenceKind::KIND,
+            VoiceControlKind::KIND,
+        ];
+        let unique: std::collections::HashSet<_> = kinds.iter().collect();
+        assert_eq!(unique.len(), kinds.len(), "duplicate KIND discriminant");
+    }
+
+    #[test]
+    fn roundtrip_via_stream_type() {
+        // kind → StreamType → kind must be identity
+        for (kind, ty) in [
+            (ChatKind::KIND, StreamType::Chat),
+            (FileKind::KIND, StreamType::File),
+            (NotificationKind::KIND, StreamType::Notification),
+            (PresenceKind::KIND, StreamType::Presence),
+            (VoiceControlKind::KIND, StreamType::VoiceControl),
+        ] {
+            assert_eq!(StreamType::from_kind(kind).unwrap(), ty);
+            assert_eq!(ty.kind(), kind);
+        }
     }
 }

@@ -7,12 +7,9 @@ use lib_auth::{
     token::{Token, payload::AccessPayload},
 };
 use lib_models::{
-    gateway::{GatewayCommand, GatewayEvent, OpenedStream, ProtocolVersions, WantedStream},
+    gateway::{GatewayCommand, GatewayEvent, ProtocolVersions},
     stream::StreamType,
-    stream::kinds::{
-        ControlReader, ControlStreamExt, ControlWriter, VoiceControlReader, VoiceControlStreamExt,
-        VoiceControlWriter,
-    },
+    voice_control::{VoiceControlReader, VoiceControlStreamExt, VoiceControlWriter},
 };
 use lib_protocol::{
     Encoder, Envelope, Lang, Message, ResumeSecret,
@@ -23,20 +20,37 @@ use lib_protocol::{
 use lib_quic::{
     Session,
     client::QuicClient,
-    stream::{QuicStream, StreamGroup, TopologyEffect, reset_code},
+    stream::{
+        QuicStream, StreamGroup, TopologyEffect,
+        opened::{OpenedStream, WantedStream},
+        reset_code,
+    },
     tls::TlsLoader,
 };
 use rustc_hash::FxHashMap;
-use service_voice::{
-    Error, Result,
-    app::{StreamEvent, StreamEventRx, StreamEventTx, channel::stream_channel},
+use service_framework::{
+    StreamEvent as FwStreamEvent, StreamEventRx as FwStreamEventRx,
+    StreamEventTx as FwStreamEventTx,
+    stream::control::{ControlReader, ControlStreamExt, ControlWriter},
+    stream_channel as fw_stream_channel,
 };
+use service_voice::{Error, Result, VoiceService};
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncReadExt, AsyncWriteExt},
     task::JoinSet,
 };
 use tracing::{debug, error, info, warn};
+
+// Framework types are generic over ServiceRole; pin to VoiceService so the
+// rest of this file keeps its original shape.
+type StreamEvent = FwStreamEvent<VoiceService>;
+type StreamEventRx = FwStreamEventRx<VoiceService>;
+type StreamEventTx = FwStreamEventTx<VoiceService>;
+
+fn stream_channel(size: usize) -> (StreamEventTx, StreamEventRx) {
+    fw_stream_channel::<VoiceService>(size)
+}
 
 // ============================================================================
 // Token + resume helpers
@@ -151,7 +165,8 @@ impl ClientConnection {
             slots: FxHashMap::default(),
             group: StreamGroup::new(),
             control: Some(control),
-            expected_children: opened.iter().map(|o| o.stream_id).collect(),
+            // OpenedStream: { kind: Kind, id: StreamId }
+            expected_children: opened.iter().map(|o| o.id).collect(),
         }
     }
 
@@ -274,7 +289,7 @@ impl ClientConnection {
                                 if let Some(slot) = self.slots.get(&master_id) {
                                     let _ = slot.tx.try_send(StreamEvent::ChildClosed {
                                         stream_id: info.id,
-                                        ty: child_ty,
+                                        kind: info.kind,
                                     });
                                 }
                             }
@@ -329,8 +344,8 @@ async fn run_control_handler(
                 }
             },
             ev = event_rx.recv() => match ev {
-                Ok(StreamEvent::ChildClosed { stream_id: child, ty }) => {
-                    info!(conn = %conn, %stream_id, %child, ?ty, "control: child closed");
+                Ok(StreamEvent::ChildClosed { stream_id: child, kind }) => {
+                    info!(conn = %conn, %stream_id, %child, %kind, "control: child closed");
                 }
                 Ok(StreamEvent::Close) => {
                     info!(conn = %conn, %stream_id, "control: got Close");
@@ -395,7 +410,7 @@ async fn main() -> Result<()> {
 
     let address = std::env::var("ADDRESS").unwrap_or("https://127.0.0.1:54321".to_string());
 
-    tracing_subscriber::fmt().with_env_filter("info").init();
+    tracing_subscriber::fmt().with_env_filter("debug").init();
     TlsLoader::init_provider();
 
     let auth_token = exchange_token(Path::new("./.data/refresh")).await?;
@@ -421,7 +436,8 @@ async fn main() -> Result<()> {
     let client_hello = Envelope::new(GatewayCommand::Connect {
         protocol_version: ProtocolVersions::current(),
         auth_token: auth_token.raw,
-        wanted_streams: vec![WantedStream::new(StreamType::VoiceControl)],
+        // WantedStream::new now takes Kind, not StreamType.
+        wanted_streams: vec![WantedStream::new(StreamType::VoiceControl.kind())],
         resume_secret: old_resume_secret,
     });
     control_writer.send_message(&client_hello).await?;

@@ -2,12 +2,10 @@
 
 use bytes::Bytes;
 use lib_protocol::{ResumeSecret, identifiers::StreamId};
+use lib_quic::stream::opened::WantedStream;
 use serde::Deserialize;
 
-use crate::{
-    gateway::{ProtocolVersions, stream::WantedStream},
-    stream::StreamType,
-};
+use crate::{gateway::ProtocolVersions, stream::StreamType};
 
 crate::define_service_command! {
     service: Gateway,

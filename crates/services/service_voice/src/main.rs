@@ -1,11 +1,8 @@
 use std::{path::Path, sync::Arc};
 
 use lib_quic::{server::QuicServer, tls::TlsLoader};
-use service_voice::{
-    Result,
-    app::{InnerState, Service, ServiceCommand, handle_connection},
-    init, service_config,
-};
+use service_framework::{OrchestratorCommand, Runtime, handle_connection};
+use service_voice::{Result, VoiceService, init, orchestrator::VoiceOrchestrator, service_config};
 use tracing::{error, info};
 
 #[tokio::main]
@@ -16,11 +13,8 @@ async fn main() -> Result<()> {
 
     let ks = Arc::new(init::init_keystore(&service_config().KEYS_FOLDER).await?);
 
-    let (service, service_tx) = Service::new(1024);
-    let service_handle = service.spawn();
-
-    let anchor_tx = service_tx.clone();
-    let state = InnerState::new(service_tx, ks);
+    let (service_handle, state, anchor_tx) =
+        Runtime::<VoiceService, VoiceOrchestrator>::spawn(ks, 1024);
 
     let server_handle = tokio::spawn(async move {
         let server = QuicServer::new(
@@ -30,7 +24,7 @@ async fn main() -> Result<()> {
         )
         .unwrap();
         info!("SFU listening on {}", server.local_addr().unwrap());
-        if let Err(e) = server.run(handle_connection, state).await {
+        if let Err(e) = server.run(handle_connection::<VoiceService>, state).await {
             error!("server error: {e}");
         }
     });
@@ -44,7 +38,7 @@ async fn main() -> Result<()> {
 
     info!("shutting down...");
     server_handle.abort();
-    anchor_tx.send(ServiceCommand::Shutdown).await.ok();
+    anchor_tx.send(OrchestratorCommand::Shutdown).await.ok();
     service_handle.wait().await.ok();
     Ok(())
 }

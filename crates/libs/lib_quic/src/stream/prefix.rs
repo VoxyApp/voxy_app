@@ -14,6 +14,7 @@
 //! no other module should touch byte order or field sizes.
 
 use lib_protocol::identifiers::StreamId;
+use serde::{Deserialize, Serialize};
 
 use super::{Error, Result};
 use crate::stream::kind::KIND_SIZE;
@@ -37,7 +38,7 @@ pub const PREFIX_SIZE: usize = KIND_SIZE + STREAM_ID_SIZE;
 /// VoiceControl, …) is defined by service crates, not by `lib_quic` — this
 /// type only carries the number.
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Kind(pub u16);
 
 impl Kind {
