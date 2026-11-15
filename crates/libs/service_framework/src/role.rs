@@ -1,4 +1,4 @@
-//! What differs between services: wire codec, handshake, stream open.
+//! What differs between services: wire types, handshake, stream build.
 //!
 //! The framework provides lifecycle, channels, control stream, and
 //! supervision — everything here is what a new service must provide to
@@ -12,6 +12,7 @@ use std::time::Duration;
 use lib_auth::token::keystore::KeyStore;
 use lib_protocol::PermMask;
 use lib_protocol::ResumeHash;
+use lib_protocol::envelope::EnvelopePayload;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
 use lib_protocol::state::StateReader;
 use lib_quic::stream::Kind;
@@ -22,6 +23,7 @@ use rustc_hash::FxHashMap;
 use crate::channel::StreamEventRx;
 use crate::client::OrchestratorClient;
 use crate::error::Result;
+use crate::state::ConnectionState;
 
 pub type Bytes = lib_protocol::bytes::Bytes;
 
@@ -58,7 +60,7 @@ impl StreamBudget {
 ///
 /// The framework takes it from here: registers `conn_id` + `state` in
 /// `ServiceState`, sends `response` on the control stream, opens every
-/// `opened_streams` entry through `open_bi_stream`, and spawns a
+/// `opened_streams` entry through `QuicStream::open_bi_raw`, and spawns a
 /// `Connection` that enforces `budget`.
 pub struct HandshakeOutcome<S: ServiceRole> {
     pub conn_id: ConnectionId,
@@ -86,21 +88,18 @@ pub struct StreamContext<S: ServiceRole> {
 
 /// What differs between services.
 ///
-/// The methods split into three groups:
-///
-/// - **Codec** — `parse_control_in`, `encode_control_out`,
-///   `parse_stream_command`, `encode_stream_event`. Wire format for the
-///   control plane and per-kind stream plane.
+/// Methods split into two groups:
 ///
 /// - **Lifecycle** — `handshake` (decide who the peer is and what to
-///   open), `open_bi_stream` (open a server-initiated stream of a given
-///   kind), `build_handler` (drive a stream to completion). Each is
-///   called exactly once per connection / stream.
+///   open), `build_handler` (drive a stream to completion), plus
+///   `new_orchestrator_state` to wire the service's own state into the
+///   framework. Each is called exactly once per connection / stream.
 ///
-/// - **State** — `new_orchestrator_state`, `update_perm_mask`. Wire the
-///   service's own state into the framework's lifecycle.
+/// - **State** — `update_perm_mask` has a default implementation via
+///   [`ConnectionState::base_mut`] — services do not override it unless
+///   they need side effects on `perm_mask` change.
 pub trait ServiceRole: Send + Sync + Sized + 'static {
-    // ===== Tuning (override only with a measured reason) =====
+    // ===== Tuning =====
 
     /// Capacity of the per-connection command channel (`ConnCmdTx` → `ConnCmdRx`).
     ///
@@ -127,20 +126,20 @@ pub trait ServiceRole: Send + Sync + Sized + 'static {
     /// the orchestrator has a measured cold-start cost on first connection.
     const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 
-    type State: Clone + Send + Sync + 'static;
+    // ===== Associated types =====
+
+    /// Per-connection state. Must implement [`ConnectionState`] — either
+    /// use [`BaseConnectionState`] directly, or wrap it.
+    type State: ConnectionState;
     type OrchestratorState: Send + 'static;
 
-    type ControlIn: Send + Unpin + 'static;
-    type ControlOut: Clone + Send + Unpin + 'static;
-    type StreamCommand: Send + Unpin + 'static;
-    type StreamEvent: Clone + Send + Unpin + 'static;
+    type ControlIn: EnvelopePayload + Send + Unpin + 'static;
+    type ControlOut: EnvelopePayload + Clone + Send + Unpin + 'static;
+    type StreamCommand: EnvelopePayload + Send + Unpin + 'static;
+    type StreamEvent: EnvelopePayload + Clone + Send + Unpin + 'static;
     type InternalEvent: Send + Unpin + 'static;
 
-    fn parse_control_in(bytes: Bytes) -> Result<Self::ControlIn>;
-    fn encode_control_out(msg: &Self::ControlOut) -> Result<Bytes>;
-
-    fn parse_stream_command(kind: Kind, bytes: Bytes) -> Result<Self::StreamCommand>;
-    fn encode_stream_event(kind: Kind, event: &Self::StreamEvent) -> Result<Bytes>;
+    // ===== Lifecycle =====
 
     fn handshake<'a>(
         client_hello: Bytes,
@@ -151,17 +150,15 @@ pub trait ServiceRole: Send + Sync + Sized + 'static {
 
     fn new_orchestrator_state() -> Self::OrchestratorState;
 
-    fn open_bi_stream(
-        session: &Session,
-        kind: Kind,
-        stream_id: StreamId,
-    ) -> impl Future<Output = Result<(SendStream, RecvStream)>> + Send + '_;
-
     fn build_handler(ctx: StreamContext<Self>) -> impl Future<Output = ()> + Send + 'static;
 
-    /// Apply a new perm_mask on the connection state. Framework calls this
-    /// when the orchestrator issues `Action::UpdateAuth`.
-    fn update_perm_mask(state: &mut Self::State, perm_mask: PermMask);
+    /// Apply a new perm_mask on the connection state.
+    ///
+    /// Default writes to `state.base_mut().perm_mask`. Services that need
+    /// side effects on auth change override this.
+    fn update_perm_mask(state: &mut Self::State, perm_mask: PermMask) {
+        state.base_mut().perm_mask = perm_mask;
+    }
 }
 
 #[cfg(test)]

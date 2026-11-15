@@ -1,9 +1,10 @@
 //! `VoiceService` — the service role: what differs from other services.
 //!
-//! Wire types (`GatewayCommand`, `GatewayEvent`, `VoiceControlCommand`) come
-//! from `lib_models`. Framework handles lifecycle, channels, control handler,
-//! and stream supervision; this file provides only the voice-specific bits:
-//! handshake, kind → open/ build, codec, perm-mask apply.
+//! Wire types (`GatewayCommand`, `GatewayEvent`, `VoiceControlCommand`,
+//! `VoiceControlEvent`) come from `lib_models` and implement
+//! `EnvelopePayload` via `define_service_*`. Framework handles lifecycle,
+//! channels, control handler, stream supervision, and wire codec; this
+//! file provides only the voice-specific bits: handshake and kind → build.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -13,21 +14,20 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use lib_auth::token::keystore::KeyStore;
 use lib_models::gateway::{GatewayCommand, GatewayEvent, ProtocolVersions};
 use lib_models::voice_control::{
-    VoiceControlKind, VoiceControlReader, VoiceControlStreamExt, VoiceControlWriter,
+    VoiceControlCommand, VoiceControlEvent, VoiceControlKind, VoiceControlReader,
+    VoiceControlStreamExt, VoiceControlWriter,
 };
 use lib_protocol::crypto::random::{Random, TryRandom};
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
-use lib_protocol::{Envelope, Message, ResumeHash, ResumeSecret};
+use lib_protocol::{Message, ResumeHash, ResumeSecret};
+use lib_quic::Session;
 use lib_quic::stream::opened::{OpenedStream, OpenedStreams, WantedStream};
-use lib_quic::stream::{Kind, Prefix, QuicStream, QuicStreamKind};
-use lib_quic::{RecvStream, SendStream, Session};
+use lib_quic::stream::{Kind, QuicStream, QuicStreamKind};
 use service_framework::stream::CONTROL_KIND;
-use service_framework::stream::control::{ControlReader, ControlStreamExt, ControlWriter};
 use service_framework::{
     AuthContext, Error, HandshakeOutcome, Result, ServiceRole, StreamBudget, StreamContext,
 };
-use tokio::io::AsyncWriteExt;
 use tracing::warn;
 
 use crate::state::{ConnectionPhase, ConnectionState};
@@ -42,38 +42,9 @@ impl ServiceRole for VoiceService {
 
     type ControlIn = GatewayCommand;
     type ControlOut = GatewayEvent;
-    type StreamCommand = GatewayCommand;
-    type StreamEvent = std::convert::Infallible;
+    type StreamCommand = VoiceControlCommand;
+    type StreamEvent = VoiceControlEvent;
     type InternalEvent = std::convert::Infallible;
-
-    fn parse_control_in(bytes: lib_protocol::bytes::Bytes) -> Result<Self::ControlIn> {
-        let msg = Message::<GatewayCommand>::from_bytes(bytes)
-            .map_err(|e| Error::Internal(format!("decode control: {e:?}")))?;
-        Ok(msg.envelope.payload)
-    }
-
-    fn encode_control_out(msg: &Self::ControlOut) -> Result<lib_protocol::bytes::Bytes> {
-        let envelope = Envelope::new(msg.clone());
-        let bytes = lib_protocol::encode(&envelope)
-            .map_err(|e| Error::Internal(format!("encode control: {e:?}")))?;
-        Ok(lib_protocol::bytes::Bytes::from(bytes))
-    }
-
-    fn parse_stream_command(
-        _kind: Kind,
-        bytes: lib_protocol::bytes::Bytes,
-    ) -> Result<Self::StreamCommand> {
-        let msg = Message::<GatewayCommand>::from_bytes(bytes)
-            .map_err(|e| Error::Internal(format!("decode stream: {e:?}")))?;
-        Ok(msg.envelope.payload)
-    }
-
-    fn encode_stream_event(
-        _kind: Kind,
-        event: &Self::StreamEvent,
-    ) -> Result<lib_protocol::bytes::Bytes> {
-        match *event {}
-    }
 
     fn handshake<'a>(
         client_hello: lib_protocol::bytes::Bytes,
@@ -170,30 +141,6 @@ impl ServiceRole for VoiceService {
         crate::orchestrator::VoiceOrchestratorState::default()
     }
 
-    fn open_bi_stream(
-        session: &Session,
-        kind: Kind,
-        stream_id: StreamId,
-    ) -> impl Future<Output = Result<(SendStream, RecvStream)>> + Send + '_ {
-        async move {
-            if kind != VoiceControlKind::KIND {
-                return Err(Error::Protocol(format!("unsupported kind {}", kind)));
-            }
-            let (mut send, recv) = session
-                .open_bi()
-                .await
-                .map_err(|e| Error::Quic(lib_quic::Error::ConnectionLost(e.to_string())))?;
-            let prefix = Prefix::new(kind, stream_id);
-            send.write_all(&prefix.encode())
-                .await
-                .map_err(|e| Error::Quic(lib_quic::Error::StreamWriteFailed(e.to_string())))?;
-            send.flush()
-                .await
-                .map_err(|e| Error::Quic(lib_quic::Error::StreamWriteFailed(e.to_string())))?;
-            Ok((send, recv))
-        }
-    }
-
     fn build_handler(ctx: StreamContext<Self>) -> impl Future<Output = ()> + Send + 'static {
         async move {
             if ctx.kind == VoiceControlKind::KIND {
@@ -213,10 +160,6 @@ impl ServiceRole for VoiceService {
                 warn!(kind = %ctx.kind, "build_handler: unknown kind");
             }
         }
-    }
-
-    fn update_perm_mask(state: &mut Self::State, perm_mask: lib_protocol::PermMask) {
-        state.perm_mask = perm_mask;
     }
 }
 

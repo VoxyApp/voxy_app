@@ -1,5 +1,6 @@
 use std::marker::PhantomData;
 
+use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
@@ -62,10 +63,11 @@ pub enum ControlMsg<S: ServiceRole> {
 }
 
 /// Framework-owned handler for the master (control) stream. Parses wire
-/// bytes through `S::parse_control_in`, forwards decoded commands to the
-/// orchestrator, and writes `S::ControlOut` back through `S::encode_control_out`.
-/// `ChildClosed` events are routed here by `Connection` so the master can
-/// observe its children.
+/// bytes through `reader.receive_message::<S::ControlIn>()`, forwards
+/// decoded commands to the orchestrator, and writes `S::ControlOut` back
+/// through `writer.send_message(&Envelope::new(event))`. `ChildClosed`
+/// events are routed here by `Connection` so the master can observe its
+/// children.
 pub struct ControlHandler<S: ServiceRole> {
     conn: ConnectionId,
     stream_id: StreamId,
@@ -107,16 +109,16 @@ impl<S: ServiceRole> Handler for ControlHandler<S> {
     async fn receive(&mut self) -> Result<Option<ControlMsg<S>>> {
         let Self { events, reader, .. } = self;
         tokio::select! {
-            bytes = reader.receive_bytes() => match bytes {
-                Ok(Some(b)) => match S::parse_control_in(b) {
-                    Ok(cmd) => Ok(Some(ControlMsg::Inbound(cmd))),
-                    Err(e) => { warn!(conn = %self.conn, "parse control: {e:?}"); Ok(None) }
-                },
+            msg = reader.receive_message::<S::ControlIn>() => match msg {
+                Ok(Some(m)) => Ok(Some(ControlMsg::Inbound(m.envelope.payload))),
                 Ok(None) | Err(lib_quic::Error::Eof) => {
                     debug!(conn = %self.conn, "control closed by peer");
                     Ok(None)
                 }
-                Err(e) => { error!(conn = %self.conn, "control read: {e}"); Ok(None) }
+                Err(e) => {
+                    error!(conn = %self.conn, "control read: {e}");
+                    Ok(None)
+                }
             },
             ev = events.recv() => match ev {
                 Ok(e) => Ok(Some(ControlMsg::Event(e))),
@@ -142,8 +144,8 @@ impl<S: ServiceRole> Handler for ControlHandler<S> {
                 Ok(false)
             }
             ControlMsg::Event(StreamEvent::Outbound(OutboundMessage::Control(event))) => {
-                let bytes = S::encode_control_out(&event)?;
-                if let Err(e) = self.writer.send_raw(&bytes).await {
+                let envelope = Envelope::new(event);
+                if let Err(e) = self.writer.send_message(&envelope).await {
                     warn!(conn = %self.conn, "control write: {e}");
                 }
                 Ok(false)

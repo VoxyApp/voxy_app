@@ -4,6 +4,7 @@
 //! per-call, so callers can:
 //!
 //! - **open** a stream of known kind: `QuicStream::open_bi::<K>(...)`
+//! - **open** a stream with a runtime kind: `QuicStream::open_bi_raw(...)`
 //! - **accept** a stream of known kind: `QuicStream::accept_bi::<K>(...)`
 //! - **accept any** and dispatch by kind: `accept_bi_raw` → match on
 //!   `prefix.kind` → `from_bi_parts::<K>`
@@ -137,7 +138,47 @@ impl QuicStream {
     }
 
     // ========================================================================
-    // Typed open
+    // Raw open — for runtime kind
+    // ========================================================================
+
+    /// Open a bi-directional stream with a runtime `kind`.
+    ///
+    /// The wire prefix is written here, once. `open_bi::<K>` delegates to
+    /// this function — the transport-level prefix encoding lives in a single
+    /// place.
+    pub async fn open_bi_raw(
+        session: &Session,
+        kind: Kind,
+        stream_id: StreamId,
+    ) -> Result<(SendStream, RecvStream)> {
+        let (mut send, recv) = session
+            .open_bi()
+            .await
+            .map_err(|e| Error::ConnectionLost(e.to_string()))?;
+
+        utils::write_prefix(&mut send, Prefix::new(kind, stream_id)).await?;
+
+        Ok((send, recv))
+    }
+
+    /// Open a uni-directional stream with a runtime `kind`.
+    pub async fn open_uni_raw(
+        session: &Session,
+        kind: Kind,
+        stream_id: StreamId,
+    ) -> Result<SendStream> {
+        let mut send = session
+            .open_uni()
+            .await
+            .map_err(|e| Error::ConnectionLost(e.to_string()))?;
+
+        utils::write_prefix(&mut send, Prefix::new(kind, stream_id)).await?;
+
+        Ok(send)
+    }
+
+    // ========================================================================
+    // Typed open — thin wrappers over `*_raw`
     // ========================================================================
 
     pub async fn open_bi<K: QuicStreamKind>(
@@ -145,12 +186,7 @@ impl QuicStream {
         stream_id: StreamId,
         auto_flush: bool,
     ) -> Result<(QuicStreamReader<K>, QuicStreamWriter<K>)> {
-        let (mut send, recv) = session
-            .open_bi()
-            .await
-            .map_err(|e| Error::ConnectionLost(e.to_string()))?;
-
-        utils::write_prefix(&mut send, Prefix::new(K::KIND, stream_id)).await?;
+        let (send, recv) = Self::open_bi_raw(session, K::KIND, stream_id).await?;
 
         Ok(Self::from_bi_parts::<K>(send, recv, stream_id, auto_flush))
     }
@@ -160,12 +196,7 @@ impl QuicStream {
         stream_id: StreamId,
         auto_flush: bool,
     ) -> Result<QuicStreamWriter<K>> {
-        let mut send = session
-            .open_uni()
-            .await
-            .map_err(|e| Error::ConnectionLost(e.to_string()))?;
-
-        utils::write_prefix(&mut send, Prefix::new(K::KIND, stream_id)).await?;
+        let send = Self::open_uni_raw(session, K::KIND, stream_id).await?;
 
         Ok(QuicStreamWriter::new(stream_id, send, auto_flush))
     }

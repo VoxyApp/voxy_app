@@ -9,7 +9,9 @@ use lib_auth::{
 use lib_models::{
     gateway::{GatewayCommand, GatewayEvent, ProtocolVersions},
     stream::StreamType,
-    voice_control::{VoiceControlReader, VoiceControlStreamExt, VoiceControlWriter},
+    voice_control::{
+        VoiceControlEvent, VoiceControlReader, VoiceControlStreamExt, VoiceControlWriter,
+    },
 };
 use lib_protocol::{
     Encoder, Envelope, Lang, Message, ResumeSecret,
@@ -362,20 +364,14 @@ async fn run_voice_control_handler(
     conn: ConnectionId,
     stream_id: StreamId,
     mut reader: VoiceControlReader,
-    mut writer: VoiceControlWriter,
+    _writer: VoiceControlWriter,
     mut event_rx: StreamEventRx,
 ) {
-    let heartbeat = Envelope::new(GatewayCommand::Heartbeat {
-        kind: lib_protocol::HeartbeatKind::Ping,
-    });
-    match writer.send_message(&heartbeat).await {
-        Ok(()) => info!(conn = %conn, %stream_id, "sent heartbeat"),
-        Err(e) => warn!(conn = %conn, %stream_id, "heartbeat send failed: {e}"),
-    }
+    info!(conn = %conn, %stream_id, "voice_control accepted");
 
     loop {
         tokio::select! {
-            msg = reader.receive_message::<GatewayEvent>() => match msg {
+            msg = reader.receive_message::<VoiceControlEvent>() => match msg {
                 Ok(Some(m)) => {
                     info!(conn = %conn, %stream_id, ?m.envelope.payload, "voice event");
                 }

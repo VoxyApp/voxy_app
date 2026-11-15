@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
 use lib_protocol::state::StateHandle;
 use lib_quic::Session;
@@ -16,10 +17,23 @@ use crate::stream::{CONTROL_KIND, ControlStreamExt};
 
 /// Per-`QuicServer` handshake context: an orchestrator client and the key
 /// store used to verify client tokens. Cloned into every `handle_connection`.
-#[derive(Clone)]
 pub struct InnerState<S: ServiceRole> {
     pub orchestrator: OrchestratorClient<S>,
     pub ks: Arc<lib_auth::token::keystore::KeyStore>,
+}
+
+// Hand-written `Clone` instead of `#[derive(Clone)]`: derive would generate
+// `impl<S: Clone> Clone for InnerState<S>` even though neither field needs
+// `S: Clone`. `OrchestratorClient<S>` clones without touching `S`, and
+// `Arc<KeyStore>` is `Clone` for any `T`. The extra `S: Clone` bound would
+// leak into `QuicServer::run`, forcing every service type to be `Clone`.
+impl<S: ServiceRole> Clone for InnerState<S> {
+    fn clone(&self) -> Self {
+        Self {
+            orchestrator: self.orchestrator.clone(),
+            ks: self.ks.clone(),
+        }
+    }
 }
 
 impl<S: ServiceRole> InnerState<S> {
@@ -75,11 +89,8 @@ async fn run_handshake<S: ServiceRole>(session: Session, state: InnerState<S>) -
     tracing::Span::current().record("conn", tracing::field::display(outcome.conn_id));
 
     // 4. Send response (ServerHello already includes resume_secret)
-    let response_bytes = S::encode_control_out(&outcome.response)?;
-    writer
-        .send_raw(&response_bytes)
-        .await
-        .map_err(Error::Quic)?;
+    let envelope = Envelope::new(outcome.response);
+    writer.send_message(&envelope).await.map_err(Error::Quic)?;
 
     // 5. Register in orchestrator
     let state_handle = StateHandle::new(outcome.state);

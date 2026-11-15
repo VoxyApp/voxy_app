@@ -129,7 +129,7 @@ mod tests {
     use crate::channel::stream_channel;
     use crate::error::Result;
     use crate::role::{HandshakeOutcome, StreamContext};
-    use crate::test_support::MockRole;
+    use crate::testing::MockRole;
     use lib_auth::token::keystore::KeyStore;
     use lib_protocol::PermMask;
     use lib_protocol::bytes::Bytes;

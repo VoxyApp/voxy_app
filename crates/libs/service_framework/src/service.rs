@@ -72,6 +72,20 @@ impl<S: ServiceRole> ServiceState<S> {
     fn unregister(&mut self, conn_id: ConnectionId) {
         self.connections.remove(&conn_id);
     }
+
+    /// Snapshot of what this service currently holds. Cheap (`O(1)`).
+    pub fn stats(&self) -> ServiceStats {
+        ServiceStats {
+            connections: self.connections.len(),
+            resume_entries: self.resume.len(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ServiceStats {
+    pub connections: usize,
+    pub resume_entries: usize,
 }
 
 pub struct ServiceHandle {
@@ -120,21 +134,29 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
         }
     }
 
+    fn send_control(&self, conn: ConnectionId, event: &S::ControlOut) {
+        if let Some(h) = self.state.connections.get(&conn) {
+            let _ = h.tx.try_send(ConnectionCommand::Dispatch {
+                stream_id: h.control_stream_id,
+                event: StreamEvent::Outbound(OutboundMessage::Control(event.clone())),
+            });
+        } else {
+            debug!(conn = %conn, "send control: unknown connection");
+        }
+    }
+
     fn execute(&mut self, action: Action<S>) {
         match action {
             Action::SendControl { target, event } => match target {
-                DispatchTarget::One(conn) => {
-                    if let Some(h) = self.state.connections.get(&conn) {
-                        let _ = h.tx.try_send(ConnectionCommand::Dispatch {
-                            stream_id: h.control_stream_id,
-                            event: StreamEvent::Outbound(OutboundMessage::Control(event)),
-                        });
-                    } else {
-                        debug!(conn = %conn, "send control: unknown connection");
+                DispatchTarget::One(conn) => self.send_control(conn, &event),
+                DispatchTarget::Many(conns) => {
+                    for conn in conns {
+                        self.send_control(conn, &event);
                     }
                 }
                 DispatchTarget::All => {
-                    for h in self.state.connections.values() {
+                    let targets: Vec<_> = self.state.connections.values().collect();
+                    for h in targets {
                         let _ = h.tx.try_send(ConnectionCommand::Dispatch {
                             stream_id: h.control_stream_id,
                             event: StreamEvent::Outbound(OutboundMessage::Control(event.clone())),
@@ -205,6 +227,24 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
     }
 }
 
+/// `Display` wrapper for the `conn` field in the handle span. Renders
+/// `Some(cid)` as `cid` (matching `Connection::handle`) and `None` as
+/// `-`. The raw `Option<ConnectionId>` would `Debug`-print as
+/// `Some(ConnectionId { user_id: ..., session_id: "<redacted>" })`,
+/// which is noisy and inconsistent with other spans.
+fn fmt_conn(conn: Option<ConnectionId>) -> impl std::fmt::Display {
+    struct W(Option<ConnectionId>);
+    impl std::fmt::Display for W {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match &self.0 {
+                Some(c) => write!(f, "{c}"),
+                None => f.write_str("-"),
+            }
+        }
+    }
+    W(conn)
+}
+
 impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
     type Error = Error;
     type Message = OrchestratorCommand<S>;
@@ -215,7 +255,7 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
 
     #[instrument(
         skip_all,
-        fields(conn = ?Self::msg_conn(&msg), msg = ?std::mem::discriminant(&msg)),
+        fields(conn = %fmt_conn(Self::msg_conn(&msg)), msg = ?std::mem::discriminant(&msg)),
     )]
     async fn handle(&mut self, msg: OrchestratorCommand<S>) -> Result<bool> {
         match msg {
@@ -306,7 +346,9 @@ mod tests {
     use super::*;
     use crate::DisconnectReason;
     use crate::channel::{conn_channel, orchestrator_channel};
-    use crate::test_support::{MockLogic, MockRole, auth, conn_id};
+    use crate::testing::{
+        MockControlOut, MockLogic, MockRole, MockStreamEvent, auth, base_state, conn_id,
+    };
     use lib_protocol::PermMask;
     use lib_protocol::state::StateHandle;
     use lib_quic::stream::Kind;
@@ -325,7 +367,9 @@ mod tests {
         control_stream_id: StreamId,
     ) -> crate::channel::ConnCmdRx<S> {
         let (tx, rx) = conn_channel::<S>();
-        let state_handle = StateHandle::new(());
+        let mut st = base_state();
+        st.id = cid; // keep state.id aligned with the map key
+        let state_handle = StateHandle::new(st);
         let (_writer, reader) = state_handle.split();
         service.state.connections.insert(
             cid,
@@ -348,15 +392,15 @@ mod tests {
 
         service.execute(Action::SendControl {
             target: DispatchTarget::One(cid),
-            event: 99,
+            event: MockControlOut(99),
         });
 
         match rx.recv().await.unwrap() {
             ConnectionCommand::Dispatch { stream_id, event } => {
                 assert_eq!(stream_id, control_id);
                 match event {
-                    StreamEvent::Outbound(OutboundMessage::Control(99)) => {}
-                    _ => panic!("expected Control(99)"),
+                    StreamEvent::Outbound(OutboundMessage::Control(MockControlOut(99))) => {}
+                    _ => panic!("expected Control(MockControlOut(99))"),
                 }
             }
             _ => panic!("expected Dispatch"),
@@ -368,8 +412,38 @@ mod tests {
         let mut service = make_service();
         service.execute(Action::SendControl {
             target: DispatchTarget::One(conn_id()),
-            event: 1,
+            event: MockControlOut(1),
         });
+    }
+
+    #[tokio::test]
+    async fn execute_send_control_many() {
+        let mut service = make_service();
+        let a = conn_id();
+        let b = conn_id();
+        let c = conn_id();
+        let mut rx_a = insert_conn(&mut service, a, StreamId::new(1));
+        let mut rx_b = insert_conn(&mut service, b, StreamId::new(2));
+        let mut rx_c = insert_conn(&mut service, c, StreamId::new(3));
+
+        // Send to a and c only — b must not receive.
+        service.execute(Action::SendControl {
+            target: DispatchTarget::Many(vec![a, c]),
+            event: MockControlOut(11),
+        });
+
+        for rx in [&mut rx_a, &mut rx_c] {
+            match rx.recv().await.unwrap() {
+                ConnectionCommand::Dispatch { event, .. } => match event {
+                    StreamEvent::Outbound(OutboundMessage::Control(MockControlOut(11))) => {}
+                    _ => panic!("expected Control(MockControlOut(11))"),
+                },
+                _ => panic!("expected Dispatch"),
+            }
+        }
+
+        // b should not have received anything.
+        assert!(rx_b.try_recv().is_err(), "b was not a target");
     }
 
     #[tokio::test]
@@ -382,14 +456,14 @@ mod tests {
 
         service.execute(Action::SendControl {
             target: DispatchTarget::All,
-            event: 7,
+            event: MockControlOut(7),
         });
 
         for rx in [&mut rx_a, &mut rx_b] {
             match rx.recv().await.unwrap() {
                 ConnectionCommand::Dispatch { event, .. } => match event {
-                    StreamEvent::Outbound(OutboundMessage::Control(7)) => {}
-                    _ => panic!("expected Control(7)"),
+                    StreamEvent::Outbound(OutboundMessage::Control(MockControlOut(7))) => {}
+                    _ => panic!("expected Control(MockControlOut(7))"),
                 },
                 _ => panic!("expected Dispatch"),
             }
@@ -406,15 +480,15 @@ mod tests {
         service.execute(Action::SendStream {
             conn: cid,
             stream_id: target_stream,
-            event: (),
+            event: MockStreamEvent(0),
         });
 
         match rx.recv().await.unwrap() {
             ConnectionCommand::Dispatch { stream_id, event } => {
                 assert_eq!(stream_id, target_stream);
                 match event {
-                    StreamEvent::Outbound(OutboundMessage::Stream(())) => {}
-                    _ => panic!("expected Stream(())"),
+                    StreamEvent::Outbound(OutboundMessage::Stream(MockStreamEvent(0))) => {}
+                    _ => panic!("expected Stream(MockStreamEvent(0))"),
                 }
             }
             _ => panic!("expected Dispatch"),
@@ -539,7 +613,7 @@ mod tests {
         let mut service = make_service();
         let cid = conn_id();
         let (conn_tx, _conn_rx) = conn_channel::<S>();
-        let state_handle = StateHandle::new(());
+        let state_handle = StateHandle::new(base_state());
         let (_writer, reader) = state_handle.split();
 
         let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
@@ -596,8 +670,8 @@ mod tests {
 
         match rx.recv().await.unwrap() {
             ConnectionCommand::Dispatch { event, .. } => match event {
-                StreamEvent::Outbound(OutboundMessage::Control(42)) => {}
-                _ => panic!("expected Control(42)"),
+                StreamEvent::Outbound(OutboundMessage::Control(MockControlOut(42))) => {}
+                _ => panic!("expected Control(MockControlOut(42))"),
             },
             _ => panic!("expected Dispatch"),
         }

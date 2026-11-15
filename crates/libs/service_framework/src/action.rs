@@ -5,9 +5,12 @@ use lib_quic::stream::Kind;
 use crate::command::DisconnectReason;
 use crate::role::ServiceRole;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum DispatchTarget {
     One(ConnectionId),
+    /// Several specific connections. Cheaper than emitting N `One` actions
+    /// when broadcasting to a known set (e.g. room members).
+    Many(Vec<ConnectionId>),
     All,
 }
 

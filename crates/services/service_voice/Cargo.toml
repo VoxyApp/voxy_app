@@ -28,38 +28,24 @@ lib_protocol = { workspace = true, features = [
     "handler",
 ] }
 lib_quic = { workspace = true, features = ["server", "bus"] }
-lib_nats = { workspace = true }
 lib_bus = { workspace = true }
-lib_common = { workspace = true }
-lib_thread = { workspace = true }
 lib_auth = { workspace = true, features = ["file"] }
-lib_utils = { workspace = true }
 service_framework = { workspace = true }
 
 # -- Async
 tokio = { workspace = true }
-futures = { workspace = true }
 
 # -- Tracing
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-# -- JSON
-serde = { workspace = true }
-serde_json = { workspace = true }
-serde_qs = { workspace = true }
-serde_with = { workspace = true }
-
 # -- Other
-derive_more = { workspace = true }
-serde_repr = { workspace = true }
-serde_bytes = { workspace = true }
-paste = { workspace = true }
 thiserror = { workspace = true }
-rustc-hash = { workspace = true }
-scopeguard = { workspace = true }
-enum_dispatch = { workspace = true }
-crossfire = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+lib_common = { workspace = true }
+lib_thread = { workspace = true }
+lib_utils = { workspace = true }
+rustc-hash = { workspace = true }
+service_framework = { workspace = true, features = ["testing"] }

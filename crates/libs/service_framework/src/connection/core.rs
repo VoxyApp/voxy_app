@@ -12,7 +12,7 @@ use lib_quic::stream::StreamGroup;
 use lib_quic::stream::opened::OpenedStreams;
 use lib_quic::stream::{Kind, TopologyEffect};
 use tokio::task::JoinSet;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 use crate::channel::ConnCmdRx;
 use crate::client::OrchestratorClient;
@@ -69,13 +69,10 @@ impl<S: ServiceRole> lib_protocol::handler::Handler for ConnectionCore<S> {
     /// lives on `Connection::handle`. Everything else — dispatch, close, kick,
     /// auth update, stream-finished topology, worker panic, shutdown — is
     /// pure state manipulation and is tested here.
-    #[tracing::instrument(
-        skip_all,
-        fields(
-            conn = %self.id,
-            msg = ?std::mem::discriminant(&msg),
-        ),
-    )]
+    ///
+    /// No `#[instrument]` — callers (`Connection::handle`) already wrap this
+    /// in a `handle{conn=..., msg=...}` span; adding another would just
+    /// duplicate the fields in the log.
     async fn handle(&mut self, msg: ConnectionCommand<S>) -> Result<bool> {
         match msg {
             ConnectionCommand::StreamFinished(StreamFinished { stream_id, kind }) => {
@@ -162,8 +159,8 @@ mod tests {
     use super::*;
     use crate::channel::{conn_channel, orchestrator_channel, stream_channel};
     use crate::command::OrchestratorCommand;
-    use crate::event::{OutboundMessage, StreamEvent};
-    use crate::test_support::{MockRole, conn_id};
+    use crate::event::StreamEvent;
+    use crate::testing::{MockRole, base_state, conn_id};
     use lib_protocol::PermMask;
     use lib_protocol::handler::Handler;
     use lib_protocol::state::StateHandle;
@@ -190,7 +187,7 @@ mod tests {
         // Drop the sender — receive() isn't called in these tests.
         let _ = cmd_tx;
 
-        let state_handle = StateHandle::new(());
+        let state_handle = StateHandle::new(base_state());
         let (state_writer, _state_reader) = state_handle.split();
 
         let mut core = ConnectionCore::<S>::new(
@@ -223,7 +220,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = conn_channel::<S>();
         let _ = cmd_tx;
 
-        let state_handle = StateHandle::new(());
+        let state_handle = StateHandle::new(base_state());
         let (state_writer, _state_reader) = state_handle.split();
 
         let core = ConnectionCore::<S>::new(
@@ -311,8 +308,8 @@ mod tests {
 
     #[tokio::test]
     async fn update_auth_modifies_state() {
-        // S::State = (), so we just check that no panic occurs and
-        // the handler returns false.
+        // `BaseConnectionState::perm_mask` is written via the default
+        // `ServiceRole::update_perm_mask`; no panic = the wiring holds.
         let (mut core, _orch_rx) = make_empty();
         let cmd = ConnectionCommand::UpdateAuth {
             perm_mask: PermMask::default(),
@@ -329,7 +326,7 @@ mod tests {
         let orchestrator = OrchestratorClient::new(orch_tx);
         let (cmd_tx, cmd_rx) = conn_channel::<S>();
         let _ = cmd_tx;
-        let state_handle = StateHandle::new(());
+        let state_handle = StateHandle::new(base_state());
         let (state_writer, _state_reader) = state_handle.split();
 
         let mut core = ConnectionCore::<S>::new(
@@ -391,7 +388,7 @@ mod tests {
         let orchestrator = OrchestratorClient::new(orch_tx);
         let (cmd_tx, cmd_rx) = conn_channel::<S>();
         let _ = cmd_tx;
-        let state_handle = StateHandle::new(());
+        let state_handle = StateHandle::new(base_state());
         let (state_writer, _state_reader) = state_handle.split();
 
         let mut core = ConnectionCore::<S>::new(
@@ -465,10 +462,5 @@ mod tests {
             stream_id: StreamId::new(1),
         };
         let _ = core.handle(cmd).await;
-    }
-
-    // Silence unused warning for OutboundMessage import.
-    fn _touch_outbound() {
-        let _ = std::mem::size_of::<OutboundMessage<MockRole>>();
     }
 }

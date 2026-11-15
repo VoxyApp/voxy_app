@@ -1,7 +1,7 @@
 //! # service_framework
 //!
 //! Runtime for connection-oriented services over QUIC. A service implements
-//! [`ServiceRole`] (wire format, handshake, per-kind handler) and plugs into
+//! [`ServiceRole`] (wire types, handshake, per-kind handler) and plugs into
 //! [`Runtime`]. The framework owns everything else: handshake, connection
 //! supervisor, control stream, orchestrator loop, typed channels.
 //!
@@ -20,7 +20,7 @@
 //!                              Connection<S>::run_loop
 //!                                ├── spawn_control (CONTROL_KIND)
 //!                                ├── open_streams (from OpenedStreams)
-//!                                │     └── S::open_bi_stream
+//!                                │     └── QuicStream::open_bi_raw
 //!                                │           └── S::build_handler
 //!                                └── supervisor: JoinSet + ConnCmdRx
 //!                                      │
@@ -39,15 +39,18 @@
 //! 1. Declare `Kind` constants (typically via `QuicStreamKind`).
 //! 2. Implement [`ServiceRole`] for your service type.
 //! 3. Implement [`OrchestratorLogic<S>`] for your business logic.
-//! 4. Call [`Runtime::<S, L>::spawn`] in `main`.
-//! 5. Pass [`InnerState<S>`] to `QuicServer::run(handle_connection::<S>, ...)`.
+//! 4. Call [`Runtime::<S, L>::serve`] (or `spawn` for manual server setup)
+//!    in `main`.
+//! 5. Pass [`InnerState<S>`] to `QuicServer::run(handle_connection::<S>, ...)`
+//!    if you use `spawn` instead of `serve`.
 //!
 //! See `service_voice` for a complete example.
 
+pub mod state;
 pub mod stream;
 
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 mod action;
 mod channel;
@@ -72,12 +75,13 @@ pub use client::OrchestratorClient;
 pub use command::{
     ConnectionCommand, DisconnectReason, OrchestratorCommand, RegisterOutcome, StreamFinished,
 };
-pub use connection::{Connection, ControlParts};
+pub use connection::{Connection, ConnectionCore, ControlParts};
 pub use error::{Error, Result};
 pub use event::{InboundMessage, OutboundMessage, StreamEvent};
 pub use guards::ConnGuard;
 pub use handshake::{InnerState, handle_connection};
 pub use orchestrator::OrchestratorLogic;
 pub use role::{AuthContext, HandshakeOutcome, ServiceRole, StreamBudget, StreamContext};
-pub use runtime::Runtime;
-pub use service::{ConnectionHandle, Service, ServiceHandle, ServiceState};
+pub use runtime::{RunningService, Runtime};
+pub use service::{ConnectionHandle, Service, ServiceHandle, ServiceState, ServiceStats};
+pub use state::{BaseConnectionState, ConnectionPhase, ConnectionState};

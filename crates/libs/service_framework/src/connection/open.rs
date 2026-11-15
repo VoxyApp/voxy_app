@@ -1,6 +1,6 @@
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::StreamId;
-use lib_quic::stream::Kind;
+use lib_quic::stream::{Kind, QuicStream};
 use tracing::{info, warn};
 
 use crate::channel::stream_channel;
@@ -69,13 +69,14 @@ impl<S: ServiceRole> Connection<S> {
             return;
         }
 
-        let (send, recv) = match S::open_bi_stream(&self.session, kind, stream_id).await {
+        let (send, recv) = match QuicStream::open_bi_raw(&self.session, kind, stream_id).await {
             Ok(v) => v,
             Err(e) => {
                 warn!(conn = %self.id, %stream_id, "open_bi: {e:?}");
                 return;
             }
         };
+
         let (tx, rx) = stream_channel::<S>();
         self.slots.insert(stream_id, kind, tx);
         self.group.add_child(stream_id, kind);

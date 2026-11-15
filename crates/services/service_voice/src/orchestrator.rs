@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 
 use lib_models::gateway::GatewayCommand;
+use lib_models::voice_control::VoiceControlCommand;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_quic::stream::Kind;
 use service_framework::{Action, AuthContext, DisconnectReason, OrchestratorLogic};
@@ -70,9 +71,9 @@ impl OrchestratorLogic<VoiceService> for VoiceOrchestrator {
         _state: &mut VoiceOrchestratorState,
         conn: ConnectionId,
         stream_id: StreamId,
-        cmd: GatewayCommand,
+        cmd: VoiceControlCommand,
     ) -> Vec<Action<VoiceService>> {
-        debug!(%conn, %stream_id, ?cmd, "orchestrator: stream command");
+        debug!(%conn, %stream_id, ?cmd, "orchestrator: voice control command");
         vec![]
     }
 
