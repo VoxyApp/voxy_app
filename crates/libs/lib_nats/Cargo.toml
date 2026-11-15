@@ -40,7 +40,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 tracing-subscriber = { workspace = true }
-lib_services = { workspace = true }
+lib_models = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["sync"] }

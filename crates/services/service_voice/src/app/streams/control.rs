@@ -1,8 +1,8 @@
+use lib_models::gateway::GatewayCommand;
+use lib_models::stream::kinds::{ControlReader, ControlWriter};
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
-use lib_services::gateway::GatewayCommand;
-use lib_services::stream::kinds::{ControlReader, ControlWriter};
 use tracing::{debug, error, info, warn};
 
 use crate::Error;

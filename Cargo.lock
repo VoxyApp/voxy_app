@@ -4148,6 +4148,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "lib_models"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "lib_bus",
+ "lib_protocol",
+ "lib_quic",
+ "lib_thread",
+ "serde",
+ "serde_repr",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "lib_nats"
 version = "0.1.0"
 dependencies = [
@@ -4157,8 +4173,8 @@ dependencies = [
  "chrono",
  "derive_more",
  "futures",
+ "lib_models",
  "lib_protocol",
- "lib_services",
  "lib_utils",
  "serde",
  "serde_bytes",
@@ -4211,8 +4227,8 @@ dependencies = [
  "getrandom 0.4.3",
  "lib_bus",
  "lib_crypto",
+ "lib_models",
  "lib_protocol",
- "lib_services",
  "lib_utils",
  "paste",
  "rand 0.10.3",
@@ -4229,22 +4245,6 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "webtrans",
-]
-
-[[package]]
-name = "lib_services"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "lib_bus",
- "lib_protocol",
- "lib_quic",
- "lib_thread",
- "serde",
- "serde_repr",
- "thiserror 2.0.21",
- "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -6842,10 +6842,10 @@ dependencies = [
  "lib_bus",
  "lib_common",
  "lib_media",
+ "lib_models",
  "lib_nats",
  "lib_protocol",
  "lib_quic",
- "lib_services",
  "lib_thread",
  "lib_utils",
  "paste",

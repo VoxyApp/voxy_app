@@ -6,26 +6,30 @@ use lib_auth::{
     client::{AuthClient, AuthConfig},
     token::{Token, payload::AccessPayload},
 };
-use lib_protocol::{
-    Encoder, Envelope, Lang, Message, ResumeSecret,
-    bytes::Bytes,
-    crypto::{random::Random, secret::Secret32},
-    identifiers::{ClientId, ConnectionId, IdUuid, StreamId},
-};
-use lib_quic::{Session, client::QuicClient, stream::QuicStream, tls::TlsLoader};
-use lib_services::{
+use lib_models::{
     gateway::{GatewayCommand, GatewayEvent, OpenedStream, ProtocolVersions, WantedStream},
     stream::StreamType,
     stream::kinds::{
         ControlReader, ControlStreamExt, ControlWriter, VoiceControlReader, VoiceControlStreamExt,
         VoiceControlWriter,
     },
-    stream::topology::{StreamGroup, TopologyEffect},
+};
+use lib_protocol::{
+    Encoder, Envelope, Lang, Message, ResumeSecret,
+    bytes::Bytes,
+    crypto::{random::Random, secret::Secret32},
+    identifiers::{ClientId, ConnectionId, IdUuid, StreamId},
+};
+use lib_quic::{
+    Session,
+    client::QuicClient,
+    stream::{QuicStream, StreamGroup, TopologyEffect, reset_code},
+    tls::TlsLoader,
 };
 use rustc_hash::FxHashMap;
 use service_voice::{
     Error, Result,
-    app::{StreamEvent, StreamEventRx, StreamEventTx},
+    app::{StreamEvent, StreamEventRx, StreamEventTx, channel::stream_channel},
 };
 use tokio::{
     fs::{File, OpenOptions},
@@ -109,16 +113,6 @@ async fn load_resume_secret(resume_path: &Path) -> Result<Option<ResumeSecret>> 
 }
 
 // ============================================================================
-// Local helpers
-// ============================================================================
-
-/// Local stream-event channel — same shape as `service_voice::app::channel::stream_channel`,
-/// recreated here because that module is private.
-fn stream_channel(size: usize) -> (StreamEventTx, StreamEventRx) {
-    crossfire::mpsc::bounded_async::<StreamEvent>(size)
-}
-
-// ============================================================================
 // Client supervisor (example-only)
 // ============================================================================
 
@@ -167,25 +161,19 @@ impl ClientConnection {
             return;
         };
 
-        // Copy ConnectionId into a local — `async move` must not capture `self`.
         let conn_id = self.id;
         let stream_id = parts.stream_id;
+        let ty = StreamType::Control;
         let (tx, rx) = stream_channel(64);
 
-        self.slots.insert(
-            stream_id,
-            Slot {
-                ty: StreamType::Control,
-                tx,
-            },
-        );
-        if let Err(e) = self.group.set_master(stream_id, StreamType::Control) {
+        self.slots.insert(stream_id, Slot { ty, tx });
+        if let Err(e) = self.group.set_master(stream_id, ty.kind()) {
             warn!(conn = %conn_id, "set_master: {e}");
         }
 
         self.tasks.spawn(async move {
             run_control_handler(conn_id, stream_id, parts.reader, parts.writer, rx).await;
-            (stream_id, StreamType::Control)
+            (stream_id, ty)
         });
 
         info!(conn = %conn_id, %stream_id, "control registered as master");
@@ -209,23 +197,21 @@ impl ClientConnection {
                     "unexpected stream from server, resetting",
                 );
                 let mut send = send;
-                let _ = send.reset(2);
+                let _ = send.reset(reset_code::PROTOCOL_VIOLATION);
                 continue;
             }
 
             match StreamType::from_kind(prefix.kind) {
-                Ok(StreamType::VoiceControl) => {
+                Ok(ty @ StreamType::VoiceControl) => {
                     let (reader, writer) =
                         QuicStream::voice_control_from_parts(send, recv, prefix.id, true);
                     let (tx, rx) = stream_channel(64);
 
-                    // Copy ids into locals — `async move` must not capture `self`.
                     let conn_id = self.id;
                     let stream_id = prefix.id;
-                    let ty = StreamType::VoiceControl;
 
                     self.slots.insert(stream_id, Slot { ty, tx });
-                    self.group.add_child(stream_id, ty);
+                    self.group.add_child(stream_id, ty.kind());
 
                     self.tasks.spawn(async move {
                         run_voice_control_handler(conn_id, stream_id, reader, writer, rx).await;
@@ -237,12 +223,12 @@ impl ClientConnection {
                 Ok(other) => {
                     warn!(conn = %self.id, stream_id = %prefix.id, ?other, "unhandled kind");
                     let mut send = send;
-                    let _ = send.reset(2);
+                    let _ = send.reset(reset_code::PROTOCOL_VIOLATION);
                 }
                 Err(e) => {
                     warn!(conn = %self.id, stream_id = %prefix.id, "unknown kind: {e}");
                     let mut send = send;
-                    let _ = send.reset(2);
+                    let _ = send.reset(reset_code::PROTOCOL_VIOLATION);
                 }
             }
         }
@@ -258,7 +244,7 @@ impl ClientConnection {
                 Ok((stream_id, ty)) => {
                     self.slots.remove(&stream_id);
 
-                    match self.group.remove(stream_id, ty) {
+                    match self.group.remove(stream_id) {
                         TopologyEffect::MasterClosed { children } => {
                             info!(
                                 conn = %self.id,
@@ -274,17 +260,22 @@ impl ClientConnection {
                             }
 
                             self.tasks.shutdown().await;
-                            self.session.close(0u32.into(), b"master closed");
+                            self.session.close(reset_code::NO_ERROR, b"master closed");
                             return;
                         }
-                        TopologyEffect::ChildClosed { stream_id, ty } => {
-                            debug!(conn = %self.id, %stream_id, ?ty, "child closed");
+                        TopologyEffect::ChildClosed { info } => {
+                            let child_ty = match StreamType::from_kind(info.kind) {
+                                Ok(t) => t,
+                                Err(_) => ty,
+                            };
+                            debug!(conn = %self.id, stream_id = %info.id, ?child_ty, "child closed");
 
                             if let Some(master_id) = self.group.master() {
                                 if let Some(slot) = self.slots.get(&master_id) {
-                                    let _ = slot
-                                        .tx
-                                        .try_send(StreamEvent::ChildClosed { stream_id, ty });
+                                    let _ = slot.tx.try_send(StreamEvent::ChildClosed {
+                                        stream_id: info.id,
+                                        ty: child_ty,
+                                    });
                                 }
                             }
                         }
@@ -296,7 +287,8 @@ impl ClientConnection {
                 Err(e) => {
                     error!(conn = %self.id, "worker panicked: {e}");
                     self.tasks.shutdown().await;
-                    self.session.close(1u32.into(), b"worker panic");
+                    self.session
+                        .close(reset_code::INTERNAL_ERROR, b"worker panic");
                     return;
                 }
             }
@@ -487,7 +479,7 @@ async fn main() -> Result<()> {
     let _ = conn_handle.await;
 
     tokio::time::sleep(Duration::from_millis(100)).await;
-    session.close(0u32.into(), b"client done");
+    session.close(reset_code::NO_ERROR, b"client done");
     info!("client shutdown complete");
 
     Ok(())

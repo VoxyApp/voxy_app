@@ -1,7 +1,7 @@
 //! Stream budget per connection.
 
-use lib_services::gateway::WantedStream;
-use lib_services::stream::StreamType;
+use lib_models::gateway::WantedStream;
+use lib_models::stream::StreamType;
 
 /// Stream budget per connection. Derived from `ClientHello::wanted_streams`.
 #[derive(Debug, Clone, Copy)]

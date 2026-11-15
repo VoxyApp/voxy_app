@@ -4,10 +4,10 @@
 //! then iterates `Connection::opened_streams` to open every child
 //! (`VoiceControl`) and spawn its handler.
 
+use lib_models::stream::StreamType;
+use lib_models::stream::kinds::VoiceControlStreamExt;
 use lib_protocol::handler::Handler;
 use lib_quic::stream::QuicStream;
-use lib_services::stream::StreamType;
-use lib_services::stream::kinds::VoiceControlStreamExt;
 use tracing::{info, warn};
 
 use crate::app::channel::stream_channel;
@@ -47,7 +47,7 @@ impl Connection {
             },
         );
 
-        if let Err(e) = self.group.set_master(stream_id, StreamType::Control) {
+        if let Err(e) = self.group.set_master(stream_id, StreamType::Control.kind()) {
             warn!(conn = %self.id, "set_master failed: {e}");
         }
 
@@ -95,7 +95,7 @@ impl Connection {
                                     tx: event_tx,
                                 },
                             );
-                            self.group.add_child(o.stream_id, o.ty);
+                            self.group.add_child(o.stream_id, o.ty.kind());
                             self.service.stream_opened(self.id, o.stream_id, o.ty);
                         }
                         Err(e) => {

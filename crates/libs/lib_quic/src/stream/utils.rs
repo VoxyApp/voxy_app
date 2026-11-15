@@ -3,8 +3,8 @@
 // ============================================================================
 
 use super::{Error, Result};
+use crate::runtime::*;
 use crate::stream::{PREFIX_SIZE, Prefix, QuicStreamKind};
-use crate::{runtime::*, stream::RESET_CODE_KIND_MISMATCH};
 use lib_protocol::identifiers::StreamId;
 use webtrans::{RecvStream, SendStream, Session};
 

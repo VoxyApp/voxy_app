@@ -1,8 +1,8 @@
+use lib_models::gateway::GatewayCommand;
+use lib_models::stream::kinds::{VoiceControlReader, VoiceControlWriter};
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
 use lib_protocol::state::StateReader;
-use lib_services::gateway::GatewayCommand;
-use lib_services::stream::kinds::{VoiceControlReader, VoiceControlWriter};
 use tracing::{debug, error, warn};
 
 use crate::Error;

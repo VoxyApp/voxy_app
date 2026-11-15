@@ -4,13 +4,13 @@ mod supervisor;
 use std::sync::Arc;
 
 use lib_auth::token::keystore::KeyStore;
+use lib_models::gateway::OpenedStream;
+use lib_models::stream::StreamType;
+use lib_models::stream::kinds::{ControlReader, ControlWriter};
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::{StateReader, StateWriter};
 use lib_quic::Session;
-use lib_services::gateway::OpenedStream;
-use lib_services::stream::StreamType;
-use lib_services::stream::kinds::{ControlReader, ControlWriter};
-use lib_services::stream::topology::StreamGroup;
+use lib_quic::stream::StreamGroup;
 use rustc_hash::FxHashMap;
 use tokio::task::JoinSet;
 

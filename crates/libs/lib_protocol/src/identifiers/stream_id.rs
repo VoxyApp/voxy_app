@@ -36,6 +36,14 @@ impl StreamId {
         }
     }
 
+    /// `const`-friendly equality. `PartialEq::eq` is not `const fn`, but the
+    /// underlying `u64` comparison is, so this gives a `const` path where
+    /// `==` can't be used (e.g. inside another `const fn`).
+    #[inline(always)]
+    pub const fn eq_const(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
     #[inline(always)]
     pub fn from_le_bytes(bytes: &[u8; Self::SIZE]) -> Result<Self, StreamIdError> {
         Self::try_new(u64::from_le_bytes(*bytes))
@@ -86,7 +94,15 @@ impl FromStr for StreamId {
 }
 
 impl PartialEq<u64> for StreamId {
+    #[inline(always)]
     fn eq(&self, other: &u64) -> bool {
         self.0 == *other
+    }
+}
+
+impl PartialEq<StreamId> for u64 {
+    #[inline(always)]
+    fn eq(&self, other: &StreamId) -> bool {
+        *self == other.0
     }
 }

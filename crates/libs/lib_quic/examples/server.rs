@@ -1,16 +1,18 @@
 //! Example chat server: accept any bi-directional stream, dispatch by kind.
 //!
 //! Only two stream kinds (Control, Chat) for brevity. In production kinds live
-//! in `lib_services::gateway::stream_kinds`, shared between server and client.
+//! in `lib_models::gateway::stream_kinds`, shared between server and client.
 
+use lib_models::chat::{ChatCommand, ChatEvent, ChatMessage};
 use lib_protocol::Message;
 use lib_protocol::handler::{Handler, Role, ServerRole};
 use lib_protocol::identifiers::{IdUuid, StreamId, UserId};
 use lib_protocol::{Envelope, identifiers::MessageId};
-use lib_quic::stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter};
+use lib_quic::stream::{
+    Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter, reset_code,
+};
 use lib_quic::tls::TlsLoader;
 use lib_quic::{Error, Result};
-use lib_services::chat::{ChatCommand, ChatEvent, ChatMessage};
 use std::path::Path;
 use tracing::{info, warn};
 use webtrans::Session;
@@ -30,7 +32,7 @@ use tokio_with_wasm as tokio;
 use tokio;
 
 // ============================================================================
-// Local stream kinds (example only — real project: lib_services::gateway)
+// Local stream kinds (example only — real project: lib_models::gateway)
 // ============================================================================
 
 pub const KIND_CONTROL: Kind = Kind(0);
@@ -85,7 +87,7 @@ async fn handle_connection(session: Session, _state: DummyState) -> Result<()> {
                     "Unknown stream kind {} for {:?}, rejecting",
                     other, prefix.id
                 );
-                let _ = send.reset(8); // REQUEST_CANCELLED
+                let _ = send.reset(reset_code::REQUEST_CANCELLED);
             }
         }
     }

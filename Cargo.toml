@@ -16,7 +16,7 @@ members = [
     "crates/libs/lib_bus",
     "crates/libs/lib_thread",
     "crates/libs/lib_macros",
-    "crates/libs/lib_services",
+    "crates/libs/lib_models",
 
     # -- Apps
     "crates/apps/app",
@@ -74,7 +74,7 @@ lib_sqlx = { path = "crates/libs/lib_sqlx", default-features = false }
 lib_crypto = { path = "crates/libs/lib_crypto", default-features = false }
 lib_common = { path = "crates/libs/lib_common", default-features = false }
 lib_macros = { path = "crates/libs/lib_macros", default-features = false }
-lib_services = { path = "crates/libs/lib_services", default-features = false }
+lib_models = { path = "crates/libs/lib_models", default-features = false }
 
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)

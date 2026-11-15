@@ -1,14 +1,14 @@
+use lib_models::gateway::{
+    GatewayCommand, GatewayEvent, GatewayEventType::ServerHello, OpenedStream,
+};
+use lib_models::stream::StreamType;
+use lib_models::stream::kinds::ControlStreamExt;
 use lib_protocol::crypto::random::Random;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::StreamId;
 use lib_protocol::state::StateHandle;
 use lib_protocol::{Envelope, Message};
 use lib_quic::{Session, stream::QuicStream};
-use lib_services::gateway::{
-    GatewayCommand, GatewayEvent, GatewayEventType::ServerHello, OpenedStream,
-};
-use lib_services::stream::StreamType;
-use lib_services::stream::kinds::ControlStreamExt;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tracing::{error, info};
 

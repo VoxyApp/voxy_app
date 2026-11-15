@@ -1,0 +1,25 @@
+[package]
+name = "lib_models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lib_protocol = { workspace = true }
+lib_quic = { workspace = true }
+lib_bus      = { workspace = true }
+lib_thread   = { workspace = true }
+
+serde        = { workspace = true }
+tracing      = { workspace = true }
+serde_repr   = { workspace = true }
+bytes        = { workspace = true }
+uuid         = { workspace = true }
+thiserror    = { workspace = true }

@@ -48,6 +48,11 @@ impl Kind {
     pub const fn raw(self) -> u16 {
         self.0
     }
+
+    #[inline(always)]
+    pub const fn eq_const(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
 }
 
 impl From<u16> for Kind {

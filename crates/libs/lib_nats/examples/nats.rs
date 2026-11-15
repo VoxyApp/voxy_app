@@ -1,10 +1,10 @@
 use bytes::Bytes;
 use futures::StreamExt;
+use lib_models::chat::{ChatCommand, ChatEvent, ChatTarget};
 use lib_nats::message::{Core, NatsMessage, RecipientId, SenderId};
 use lib_nats::{Error, NatsClient, Result};
 use lib_protocol::identifiers::{ChannelId, IdUuid, UserId};
 use lib_protocol::{Envelope, ServiceType, encode};
-use lib_services::chat::{ChatCommand, ChatEvent, ChatTarget};
 use lib_utils::time::Duration;
 use tokio::task;
 use tracing::{error, info};

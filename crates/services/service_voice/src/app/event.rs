@@ -1,6 +1,6 @@
+use lib_models::gateway::GatewayCommand;
+use lib_models::stream::StreamType;
 use lib_protocol::identifiers::StreamId;
-use lib_services::gateway::GatewayCommand;
-use lib_services::stream::StreamType;
 
 /// Sent from Connection to a specific stream handler.
 pub enum StreamEvent {

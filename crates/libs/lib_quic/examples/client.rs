@@ -1,10 +1,11 @@
 //! Example chat client: open a Chat bi-stream, send commands, receive events.
 //!
 //! Only the Chat kind for brevity. In production kinds live in
-//! `lib_services::gateway::stream_kinds`, shared between server and client.
+//! `lib_models::gateway::stream_kinds`, shared between server and client.
 
 use bytes::Bytes;
 use lib_crypto::random::Random;
+use lib_models::chat::{ChatCommand, ChatEvent, ChatTarget};
 use lib_protocol::{
     Envelope, Message,
     handler::{ClientRole, Role},
@@ -16,7 +17,6 @@ use lib_quic::{
     stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
     tls::TlsLoader,
 };
-use lib_services::chat::{ChatCommand, ChatEvent, ChatTarget};
 use lib_utils::time::Duration;
 use std::path::Path;
 use tokio::sync::mpsc;
@@ -37,7 +37,7 @@ use tokio_with_wasm as tokio;
 use tokio;
 
 // ============================================================================
-// Local stream kind (example only — real project: lib_services::gateway)
+// Local stream kind (example only — real project: lib_models::gateway)
 // ============================================================================
 
 pub const KIND_CHAT: Kind = Kind(1);

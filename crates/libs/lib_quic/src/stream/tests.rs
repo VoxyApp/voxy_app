@@ -1,7 +1,7 @@
 use crate::runtime::*;
 use bytes::Bytes;
+use lib_models::chat::{ChatCommand, ChatTarget};
 use lib_protocol::{Message, identifiers::IdUuid};
-use lib_services::chat::{ChatCommand, ChatTarget};
 
 #[tokio::test]
 async fn test_message_roundtrip() {

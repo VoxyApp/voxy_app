@@ -659,11 +659,11 @@ impl Serialize for RecipientId {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
+    use lib_models::chat::{ChatCommand, ChatTarget};
     use lib_protocol::{
         Envelope, ServiceType, encode,
         identifiers::{ChannelId, IdUuid},
     };
-    use lib_services::chat::{ChatCommand, ChatTarget};
     use lib_utils::time::Instant;
 
     use super::*;

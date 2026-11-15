@@ -1,10 +1,10 @@
 use crate::Error;
 use crate::Result;
+use lib_models::stream::StreamType;
 use lib_protocol::ResumeHash;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
-use lib_services::stream::StreamType;
 use rustc_hash::FxHashMap;
 use std::time::Instant;
 use tracing::{debug, warn};
@@ -229,10 +229,10 @@ impl Handler for Service {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+    use lib_models::stream::StreamType;
     use lib_protocol::PermMask;
     use lib_protocol::identifiers::{ConnectionId, IdUuid, UserId};
     use lib_protocol::state::StateHandle;
-    use lib_services::stream::StreamType;
 
     fn make_handle(id: ConnectionId) -> ConnectionHandle {
         let state_handle = StateHandle::new(ConnectionState {

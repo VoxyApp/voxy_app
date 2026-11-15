@@ -18,13 +18,13 @@
 //! `STOP_SENDING` on uni (recv half). `accept_bi_raw` / `accept_uni_raw` do
 //! **not** validate: caller is expected to match on `prefix.kind` and reject
 //! explicitly.
-//!
-//! Concrete `Kind` impls live in [`builtin`] — temporary location, will move
-//! to `lib_services::gateway` once wire-types stabilise there.
+
+pub mod reset_code;
 
 mod kind;
 mod prefix;
 mod reader;
+mod topology;
 mod utils;
 mod writer;
 
@@ -34,18 +34,11 @@ mod tests;
 pub use kind::{KIND_SIZE, QuicStreamKind};
 pub use prefix::{Kind, PREFIX_SIZE, Prefix};
 pub use reader::{QuicStreamReader, ReadState};
+pub use topology::{MasterAlreadySet, StreamGroup, TopologyEffect};
 pub use writer::QuicStreamWriter;
 
 /// Length-prefix header size in bytes (`u32 BE`).
 pub(crate) const HEADER_SIZE: usize = 4;
-
-/// Application error code sent to the peer when we reject a stream because
-/// its wire `kind` does not match `K::KIND`.
-///
-/// Carrier depends on stream direction:
-/// - `accept_bi`  → `RESET_STREAM` via `SendStream::reset`
-/// - `accept_uni` → `STOP_SENDING` via `RecvStream::stop`
-const RESET_CODE_KIND_MISMATCH: u32 = 8;
 
 use crate::runtime::*;
 use lib_protocol::identifiers::StreamId;
@@ -111,7 +104,7 @@ impl QuicStream {
         let (prefix, mut send, recv) = Self::accept_bi_raw(session).await?;
 
         if prefix.kind != K::KIND {
-            let _ = send.reset(RESET_CODE_KIND_MISMATCH);
+            let _ = send.reset(reset_code::REQUEST_CANCELLED);
             return Err(Error::UnexpectedStreamKind {
                 expected: K::KIND,
                 got: prefix.kind,
@@ -132,7 +125,7 @@ impl QuicStream {
         let (prefix, mut recv) = Self::accept_uni_raw(session).await?;
 
         if prefix.kind != K::KIND {
-            let _ = recv.stop(RESET_CODE_KIND_MISMATCH);
+            let _ = recv.stop(reset_code::REQUEST_CANCELLED);
             return Err(Error::UnexpectedStreamKind {
                 expected: K::KIND,
                 got: prefix.kind,

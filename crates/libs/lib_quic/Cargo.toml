@@ -64,7 +64,7 @@ tracing-subscriber = { workspace = true }
 chrono = { workspace = true }
 criterion = { workspace = true }
 rcgen = { workspace = true }
-lib_services = { workspace = true }
+lib_models = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["sync"] }

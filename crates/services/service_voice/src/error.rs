@@ -1,6 +1,6 @@
 //! Errors for the service_voice crate (audio + SFU).
 
-use lib_services::voice_control::ErrorCode;
+use lib_models::voice_control::ErrorCode;
 use thiserror::Error;
 
 pub type Result<T> = core::result::Result<T, Error>;

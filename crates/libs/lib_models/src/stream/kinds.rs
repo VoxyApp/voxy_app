@@ -99,7 +99,7 @@ pub type VoiceControlStreamsPair = (VoiceControlReader, VoiceControlWriter);
 // `impl QuicStream { pub fn open_control(...) }` is impossible outside
 // `lib_quic` (orphan rule). Traits keep the call site short:
 //
-//     use lib_services::gateway::ControlStreamExt;
+//     use lib_models::gateway::ControlStreamExt;
 //     QuicStream::open_control(&session, id, true).await?;
 //
 // The base `QuicStream::open_bi::<ControlKind>(...)` still works without the

@@ -1,5 +1,5 @@
+use lib_models::stream::StreamType;
 use lib_protocol::{ResumeHash, ResumeSecret, identifiers::ConnectionId, state::StateReader};
-use lib_services::stream::StreamType;
 use tokio::sync::oneshot;
 
 use crate::Error;
