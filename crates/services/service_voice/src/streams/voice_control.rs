@@ -4,11 +4,12 @@
 //! to the orchestrator, plus drains `StreamEvent<S>` sent by the orchestrator.
 
 use lib_models::voice_control::{VoiceControlCommand, VoiceControlReader, VoiceControlWriter};
+use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
 use service_framework::{
-    InboundMessage, OrchestratorClient, ServiceRole, StreamEvent, StreamEventRx,
+    InboundMessage, OrchestratorClient, OutboundMessage, ServiceRole, StreamEvent, StreamEventRx,
 };
 use tracing::{debug, error, warn};
 
@@ -26,7 +27,7 @@ pub struct VoiceControlHandler {
     orchestrator: OrchestratorClient<VoiceService>,
     events: StreamEventRx<VoiceService>,
     reader: VoiceControlReader,
-    _writer: VoiceControlWriter,
+    writer: VoiceControlWriter,
     state: StateReader<ConnectionState>,
 }
 
@@ -46,7 +47,7 @@ impl VoiceControlHandler {
             orchestrator,
             events,
             reader,
-            _writer: writer,
+            writer,
             state,
         }
     }
@@ -97,7 +98,20 @@ impl Handler for VoiceControlHandler {
                     .await?;
                 Ok(false)
             }
-            VoiceControlMsg::Event(StreamEvent::Outbound(_)) => Ok(false),
+            // Stream outbound — encode and write. This is what `Action::SendStream`
+            // from the orchestrator lands on.
+            VoiceControlMsg::Event(StreamEvent::Outbound(OutboundMessage::Stream(event))) => {
+                let envelope = Envelope::new(event);
+                self.writer.send_message(&envelope).await?;
+                Ok(false)
+            }
+            // Control outbound on a non-control stream — should not happen,
+            // framework routes Control events to the master. Drop.
+            VoiceControlMsg::Event(StreamEvent::Outbound(OutboundMessage::Control(_))) => {
+                debug!(conn = %self.conn, key = %self.key, "control event on child stream, dropped");
+                Ok(false)
+            }
+            // ChildClosed is routed to the master's slot, not here.
             VoiceControlMsg::Event(StreamEvent::ChildClosed { .. }) => Ok(false),
             VoiceControlMsg::Event(StreamEvent::Close) => Ok(true),
         }
