@@ -48,8 +48,8 @@ type StreamEvent = FwStreamEvent<VoiceService>;
 type StreamEventRx = FwStreamEventRx<VoiceService>;
 type StreamEventTx = FwStreamEventTx<VoiceService>;
 
-fn stream_channel(size: usize) -> (StreamEventTx, StreamEventRx) {
-    fw_stream_channel::<VoiceService>(size)
+fn stream_channel() -> (StreamEventTx, StreamEventRx) {
+    fw_stream_channel::<VoiceService>()
 }
 
 // ============================================================================
@@ -179,7 +179,7 @@ impl ClientConnection {
         let conn_id = self.id;
         let stream_id = parts.stream_id;
         let ty = StreamType::Control;
-        let (tx, rx) = stream_channel(64);
+        let (tx, rx) = stream_channel();
 
         self.slots.insert(stream_id, Slot { ty, tx });
         if let Err(e) = self.group.set_master(stream_id, ty.kind()) {
@@ -220,7 +220,7 @@ impl ClientConnection {
                 Ok(ty @ StreamType::VoiceControl) => {
                     let (reader, writer) =
                         QuicStream::voice_control_from_parts(send, recv, prefix.id, true);
-                    let (tx, rx) = stream_channel(64);
+                    let (tx, rx) = stream_channel();
 
                     let conn_id = self.id;
                     let stream_id = prefix.id;

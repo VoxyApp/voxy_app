@@ -1,24 +1,35 @@
+//! Per-connection supervisor.
+//!
+//! `Connection` owns the session, the live stream handlers, and the command
+//! channel from `ServiceState`. It reacts to:
+//!
+//! - `ConnectionCommand` from the orchestrator (dispatch, open, close, kick);
+//! - `StreamFinished` when any handler task exits;
+//! - client-initiated post-handshake streams (resets them).
+//!
+//! State manipulation lives in [`ConnectionCore`] (testable without a QUIC
+//! session); `Connection` adds the session and control-stream parts and
+//! intercepts only `OpenStream`.
+
+mod core;
 mod open;
+mod slots;
 mod supervisor;
 
-use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::{StateReader, StateWriter};
-use lib_quic::Session;
-use lib_quic::stream::opened::{OpenedStream, OpenedStreams};
-use lib_quic::stream::{Kind, StreamGroup};
-use rustc_hash::FxHashMap;
-use tokio::task::JoinSet;
+use std::ops::{Deref, DerefMut};
 
-use crate::channel::{ConnCmdRx, StreamEventTx};
-use crate::client::OrchestratorClient;
-use crate::role::{ServiceRole, StreamBudget};
+use lib_protocol::identifiers::{ConnectionId, StreamId};
+use lib_protocol::state::StateReader;
+use lib_quic::Session;
+
+use crate::role::ServiceRole;
 use crate::stream::{ControlReader, ControlWriter};
 
-pub struct Slot<S: ServiceRole> {
-    pub kind: Kind,
-    pub tx: StreamEventTx<S>,
-}
+pub use core::ConnectionCore;
+pub use slots::{Slot, Slots};
 
+/// Control stream halves handed over from the handshake, consumed in
+/// `on_open` via `spawn_control`.
 pub struct ControlParts {
     pub reader: ControlReader,
     pub writer: ControlWriter,
@@ -26,16 +37,8 @@ pub struct ControlParts {
 }
 
 pub struct Connection<S: ServiceRole> {
-    pub(crate) id: ConnectionId,
+    pub(crate) core: ConnectionCore<S>,
     pub(crate) session: Session,
-    pub(crate) orchestrator: OrchestratorClient<S>,
-    pub(crate) cmd_rx: ConnCmdRx<S>,
-    pub(crate) tasks: JoinSet<(StreamId, Kind)>,
-    pub(crate) slots: FxHashMap<StreamId, Slot<S>>,
-    pub(crate) group: StreamGroup,
-    pub(crate) budget: StreamBudget,
-    pub(crate) state: StateWriter<S::State>,
-    pub(crate) opened_streams: OpenedStreams,
     pub(crate) control_parts: Option<ControlParts>,
 }
 
@@ -44,29 +47,37 @@ impl<S: ServiceRole> Connection<S> {
     pub fn new(
         id: ConnectionId,
         session: Session,
-        orchestrator: OrchestratorClient<S>,
-        cmd_rx: ConnCmdRx<S>,
-        budget: StreamBudget,
-        state: StateWriter<S::State>,
-        opened_streams: OpenedStreams,
+        orchestrator: crate::client::OrchestratorClient<S>,
+        cmd_rx: crate::channel::ConnCmdRx<S>,
+        budget: crate::role::StreamBudget,
+        state: lib_protocol::state::StateWriter<S::State>,
+        opened_streams: lib_quic::stream::opened::OpenedStreams,
         control: ControlParts,
     ) -> Self {
         Self {
-            id,
+            core: ConnectionCore::new(id, orchestrator, cmd_rx, budget, state, opened_streams),
             session,
-            orchestrator,
-            cmd_rx,
-            tasks: JoinSet::new(),
-            slots: FxHashMap::default(),
-            group: StreamGroup::new(),
-            budget,
-            state,
-            opened_streams,
             control_parts: Some(control),
         }
     }
 
     pub(crate) fn state_reader(&self) -> StateReader<S::State> {
-        self.state.subscribe()
+        self.core.state.subscribe()
+    }
+}
+
+// `Connection` behaves like `ConnectionCore` for field access: `self.slots`,
+// `self.orchestrator`, `self.tasks`, `self.group`, `self.budget`, `self.state`,
+// `self.opened_streams`, `self.cmd_rx`, `self.id` all resolve through `Deref`.
+impl<S: ServiceRole> Deref for Connection<S> {
+    type Target = ConnectionCore<S>;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl<S: ServiceRole> DerefMut for Connection<S> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
     }
 }

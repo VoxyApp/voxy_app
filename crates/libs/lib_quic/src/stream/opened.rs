@@ -19,6 +19,7 @@ use crate::stream::Kind;
 
 /// One entry in `ClientHello::Connect::wanted_streams`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WantedStream {
     pub kind: Kind,
 }
@@ -37,6 +38,7 @@ impl From<Kind> for WantedStream {
 
 /// One entry in `ServerHello.opened_streams`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpenedStream {
     pub kind: Kind,
     pub id: StreamId,

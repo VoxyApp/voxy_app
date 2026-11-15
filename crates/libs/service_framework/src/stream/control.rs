@@ -61,6 +61,11 @@ pub enum ControlMsg<S: ServiceRole> {
     Event(StreamEvent<S>),
 }
 
+/// Framework-owned handler for the master (control) stream. Parses wire
+/// bytes through `S::parse_control_in`, forwards decoded commands to the
+/// orchestrator, and writes `S::ControlOut` back through `S::encode_control_out`.
+/// `ChildClosed` events are routed here by `Connection` so the master can
+/// observe its children.
 pub struct ControlHandler<S: ServiceRole> {
     conn: ConnectionId,
     stream_id: StreamId,
@@ -120,6 +125,14 @@ impl<S: ServiceRole> Handler for ControlHandler<S> {
         }
     }
 
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            conn = %self.conn,
+            stream_id = %self.stream_id,
+            msg = ?std::mem::discriminant(&msg),
+        ),
+    )]
     async fn handle(&mut self, msg: ControlMsg<S>) -> Result<bool> {
         match msg {
             ControlMsg::Inbound(cmd) => {

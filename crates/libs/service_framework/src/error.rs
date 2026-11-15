@@ -21,6 +21,9 @@ pub enum Error {
     #[error("register timeout")]
     RegisterTimeout,
 
+    #[error("service join: {0}")]
+    ServiceJoin(#[from] tokio::task::JoinError),
+
     #[error("quic: {0}")]
     Quic(#[from] lib_quic::Error),
 

@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use lib_protocol::PermMask;
 use lib_protocol::ResumeHash;
@@ -57,7 +56,7 @@ impl<S: ServiceRole> OrchestratorClient<S> {
             })
             .await
             .map_err(|_| Error::ChannelClosed)?;
-        match tokio::time::timeout(Duration::from_secs(5), resp_rx).await {
+        match tokio::time::timeout(S::REGISTER_TIMEOUT, resp_rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err(Error::RegisterTimeout),
             Err(_) => Err(Error::RegisterTimeout),

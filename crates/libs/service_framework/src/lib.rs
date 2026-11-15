@@ -1,3 +1,54 @@
+//! # service_framework
+//!
+//! Runtime for connection-oriented services over QUIC. A service implements
+//! [`ServiceRole`] (wire format, handshake, per-kind handler) and plugs into
+//! [`Runtime`]. The framework owns everything else: handshake, connection
+//! supervisor, control stream, orchestrator loop, typed channels.
+//!
+//! ## Data flow
+//!
+//! ```text
+//! ClientHello  →  QuicServer  →  handle_connection::<S>
+//!                                    │
+//!                                    ▼
+//!                              S::handshake  →  HandshakeOutcome
+//!                                    │
+//!                                    ▼
+//!                              ServiceState::register
+//!                                    │
+//!                                    ▼
+//!                              Connection<S>::run_loop
+//!                                ├── spawn_control (CONTROL_KIND)
+//!                                ├── open_streams (from OpenedStreams)
+//!                                │     └── S::open_bi_stream
+//!                                │           └── S::build_handler
+//!                                └── supervisor: JoinSet + ConnCmdRx
+//!                                      │
+//!                                      ▼
+//!                              OrchestratorCommand<S>
+//!                                      │
+//!                                      ▼
+//!                              L::on_*  →  Vec<Action<S>>
+//!                                      │
+//!                                      ▼
+//!                              execute(action) → ConnCmdTx<S>
+//! ```
+//!
+//! ## Adding a service
+//!
+//! 1. Declare `Kind` constants (typically via `QuicStreamKind`).
+//! 2. Implement [`ServiceRole`] for your service type.
+//! 3. Implement [`OrchestratorLogic<S>`] for your business logic.
+//! 4. Call [`Runtime::<S, L>::spawn`] in `main`.
+//! 5. Pass [`InnerState<S>`] to `QuicServer::run(handle_connection::<S>, ...)`.
+//!
+//! See `service_voice` for a complete example.
+
+pub mod stream;
+
+#[cfg(test)]
+mod test_support;
+
 mod action;
 mod channel;
 mod client;
@@ -11,8 +62,6 @@ mod orchestrator;
 mod role;
 mod runtime;
 mod service;
-
-pub mod stream;
 
 pub use action::{Action, DispatchTarget};
 pub use channel::{

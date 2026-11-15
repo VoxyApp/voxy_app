@@ -4,9 +4,8 @@ use lib_protocol::ResumeHash;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
-use lib_quic::stream::Kind;
 use rustc_hash::FxHashMap;
-use tracing::{debug, warn};
+use tracing::{debug, instrument, warn};
 
 use crate::action::{Action, DispatchTarget};
 use crate::channel::{ConnCmdTx, OrchCmdRx};
@@ -16,12 +15,17 @@ use crate::event::{InboundMessage, OutboundMessage, StreamEvent};
 use crate::orchestrator::OrchestratorLogic;
 use crate::role::{ServiceRole, StreamBudget};
 
+/// What `ServiceState` keeps per live connection.
+///
+/// `Connection` (in `connection/mod.rs`) is the single source of truth for
+/// streams — it owns `slots` and `StreamGroup`. This handle only carries
+/// what the orchestrator needs to *reach* the connection: its command
+/// channel, control stream id, and current auth state.
 pub struct ConnectionHandle<S: ServiceRole> {
     pub state: StateReader<S::State>,
     pub budget: StreamBudget,
     pub tx: ConnCmdTx<S>,
     pub control_stream_id: StreamId,
-    pub streams: FxHashMap<StreamId, Kind>,
 }
 
 pub struct ServiceState<S: ServiceRole> {
@@ -57,7 +61,6 @@ impl<S: ServiceRole> ServiceState<S> {
                 budget,
                 tx: conn_tx,
                 control_stream_id,
-                streams: FxHashMap::default(),
             },
         );
         if let Some(h) = resume_hash {
@@ -77,9 +80,7 @@ pub struct ServiceHandle {
 
 impl ServiceHandle {
     pub async fn wait(self) -> Result<()> {
-        self.handle
-            .await
-            .map_err(|e| Error::Internal(format!("service join: {e}")))
+        self.handle.await.map_err(Error::from)
     }
 }
 
@@ -106,7 +107,14 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
         }
     }
 
+    /// Apply a batch of `Action`s from one `OrchestratorLogic` callback.
+    /// Logs the batch size so incident triage can see "how many actions
+    /// did the orchestrator want" without grepping effects.
     fn run_actions(&mut self, actions: Vec<Action<S>>) {
+        if actions.is_empty() {
+            return;
+        }
+        debug!(n = actions.len(), "executing actions");
         for action in actions {
             self.execute(action);
         }
@@ -121,6 +129,8 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
                             stream_id: h.control_stream_id,
                             event: StreamEvent::Outbound(OutboundMessage::Control(event)),
                         });
+                    } else {
+                        debug!(conn = %conn, "send control: unknown connection");
                     }
                 }
                 DispatchTarget::All => {
@@ -142,6 +152,8 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
                         stream_id,
                         event: StreamEvent::Outbound(OutboundMessage::Stream(event)),
                     });
+                } else {
+                    debug!(conn = %conn, %stream_id, "send stream: unknown connection");
                 }
             }
             Action::OpenStream {
@@ -152,23 +164,43 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
                 if let Some(h) = self.state.connections.get(&conn) {
                     let _ =
                         h.tx.try_send(ConnectionCommand::OpenStream { kind, stream_id });
+                } else {
+                    debug!(conn = %conn, %stream_id, "open stream: unknown connection");
                 }
             }
             Action::CloseStream { conn, stream_id } => {
                 if let Some(h) = self.state.connections.get(&conn) {
                     let _ = h.tx.try_send(ConnectionCommand::CloseStream { stream_id });
+                } else {
+                    debug!(conn = %conn, %stream_id, "close stream: unknown connection");
                 }
             }
             Action::Kick { conn, reason } => {
                 if let Some(h) = self.state.connections.get(&conn) {
                     let _ = h.tx.try_send(ConnectionCommand::Kick { reason });
+                } else {
+                    debug!(conn = %conn, "kick: unknown connection");
                 }
             }
             Action::UpdateAuth { conn, perm_mask } => {
                 if let Some(h) = self.state.connections.get(&conn) {
                     let _ = h.tx.try_send(ConnectionCommand::UpdateAuth { perm_mask });
+                } else {
+                    debug!(conn = %conn, "update auth: unknown connection");
                 }
             }
+        }
+    }
+
+    fn msg_conn(msg: &OrchestratorCommand<S>) -> Option<ConnectionId> {
+        match msg {
+            OrchestratorCommand::Register { conn_id, .. } => Some(*conn_id),
+            OrchestratorCommand::PeerConnected { conn, .. } => Some(*conn),
+            OrchestratorCommand::PeerDisconnected { conn, .. } => Some(*conn),
+            OrchestratorCommand::StreamOpened { conn, .. } => Some(*conn),
+            OrchestratorCommand::StreamClosed { conn, .. } => Some(*conn),
+            OrchestratorCommand::Inbound { conn, .. } => Some(*conn),
+            OrchestratorCommand::Internal(_) | OrchestratorCommand::Shutdown => None,
         }
     }
 }
@@ -181,6 +213,10 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
         Ok(self.cmd_rx.recv().await.ok())
     }
 
+    #[instrument(
+        skip_all,
+        fields(conn = ?Self::msg_conn(&msg), msg = ?std::mem::discriminant(&msg)),
+    )]
     async fn handle(&mut self, msg: OrchestratorCommand<S>) -> Result<bool> {
         match msg {
             OrchestratorCommand::Register {
@@ -221,17 +257,14 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
                 stream_id,
                 kind,
             } => {
-                if let Some(h) = self.state.connections.get_mut(&conn) {
-                    h.streams.insert(stream_id, kind);
-                }
+                // `Connection` is the source of truth for live streams — it
+                // already tracks them in `slots`. No duplicate bookkeeping
+                // here; just forward to the orchestrator.
                 let actions = L::on_stream_opened(&mut self.orch_state, conn, stream_id, kind);
                 self.run_actions(actions);
                 Ok(false)
             }
             OrchestratorCommand::StreamClosed { conn, stream_id } => {
-                if let Some(h) = self.state.connections.get_mut(&conn) {
-                    h.streams.remove(&stream_id);
-                }
                 let actions = L::on_stream_closed(&mut self.orch_state, conn, stream_id);
                 self.run_actions(actions);
                 Ok(false)
@@ -265,5 +298,314 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
 
     async fn on_close(&mut self) {
         debug!("service: closed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DisconnectReason;
+    use crate::channel::{conn_channel, orchestrator_channel};
+    use crate::test_support::{MockLogic, MockRole, auth, conn_id};
+    use lib_protocol::PermMask;
+    use lib_protocol::state::StateHandle;
+    use lib_quic::stream::Kind;
+
+    type S = MockRole;
+    type L = MockLogic;
+
+    fn make_service() -> Service<S, L> {
+        let (_tx, rx) = orchestrator_channel::<S>(1);
+        Service::<S, L>::new(rx)
+    }
+
+    fn insert_conn(
+        service: &mut Service<S, L>,
+        cid: ConnectionId,
+        control_stream_id: StreamId,
+    ) -> crate::channel::ConnCmdRx<S> {
+        let (tx, rx) = conn_channel::<S>();
+        let state_handle = StateHandle::new(());
+        let (_writer, reader) = state_handle.split();
+        service.state.connections.insert(
+            cid,
+            ConnectionHandle {
+                state: reader,
+                budget: StreamBudget::new(),
+                tx,
+                control_stream_id,
+            },
+        );
+        rx
+    }
+
+    #[tokio::test]
+    async fn execute_send_control_one() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let control_id = StreamId::new(7);
+        let mut rx = insert_conn(&mut service, cid, control_id);
+
+        service.execute(Action::SendControl {
+            target: DispatchTarget::One(cid),
+            event: 99,
+        });
+
+        match rx.recv().await.unwrap() {
+            ConnectionCommand::Dispatch { stream_id, event } => {
+                assert_eq!(stream_id, control_id);
+                match event {
+                    StreamEvent::Outbound(OutboundMessage::Control(99)) => {}
+                    _ => panic!("expected Control(99)"),
+                }
+            }
+            _ => panic!("expected Dispatch"),
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_send_control_one_unknown_conn_is_noop() {
+        let mut service = make_service();
+        service.execute(Action::SendControl {
+            target: DispatchTarget::One(conn_id()),
+            event: 1,
+        });
+    }
+
+    #[tokio::test]
+    async fn execute_send_control_all() {
+        let mut service = make_service();
+        let a = conn_id();
+        let b = conn_id();
+        let mut rx_a = insert_conn(&mut service, a, StreamId::new(1));
+        let mut rx_b = insert_conn(&mut service, b, StreamId::new(2));
+
+        service.execute(Action::SendControl {
+            target: DispatchTarget::All,
+            event: 7,
+        });
+
+        for rx in [&mut rx_a, &mut rx_b] {
+            match rx.recv().await.unwrap() {
+                ConnectionCommand::Dispatch { event, .. } => match event {
+                    StreamEvent::Outbound(OutboundMessage::Control(7)) => {}
+                    _ => panic!("expected Control(7)"),
+                },
+                _ => panic!("expected Dispatch"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_send_stream() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let mut rx = insert_conn(&mut service, cid, StreamId::new(0));
+
+        let target_stream = StreamId::new(42);
+        service.execute(Action::SendStream {
+            conn: cid,
+            stream_id: target_stream,
+            event: (),
+        });
+
+        match rx.recv().await.unwrap() {
+            ConnectionCommand::Dispatch { stream_id, event } => {
+                assert_eq!(stream_id, target_stream);
+                match event {
+                    StreamEvent::Outbound(OutboundMessage::Stream(())) => {}
+                    _ => panic!("expected Stream(())"),
+                }
+            }
+            _ => panic!("expected Dispatch"),
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_open_stream() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let mut rx = insert_conn(&mut service, cid, StreamId::new(0));
+        let kind = Kind::new(5);
+        let sid = StreamId::new(123);
+
+        service.execute(Action::OpenStream {
+            conn: cid,
+            kind,
+            stream_id: sid,
+        });
+
+        match rx.recv().await.unwrap() {
+            ConnectionCommand::OpenStream { kind: k, stream_id } => {
+                assert_eq!(k, kind);
+                assert_eq!(stream_id, sid);
+            }
+            _ => panic!("expected OpenStream"),
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_close_stream() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let mut rx = insert_conn(&mut service, cid, StreamId::new(0));
+        let sid = StreamId::new(123);
+
+        service.execute(Action::CloseStream {
+            conn: cid,
+            stream_id: sid,
+        });
+
+        match rx.recv().await.unwrap() {
+            ConnectionCommand::CloseStream { stream_id } => assert_eq!(stream_id, sid),
+            _ => panic!("expected CloseStream"),
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_kick() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let mut rx = insert_conn(&mut service, cid, StreamId::new(0));
+
+        service.execute(Action::Kick {
+            conn: cid,
+            reason: DisconnectReason::Kicked,
+        });
+
+        match rx.recv().await.unwrap() {
+            ConnectionCommand::Kick { reason } => {
+                assert_eq!(reason, DisconnectReason::Kicked)
+            }
+            _ => panic!("expected Kick"),
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_update_auth() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let mut rx = insert_conn(&mut service, cid, StreamId::new(0));
+        let mask = PermMask::default();
+
+        service.execute(Action::UpdateAuth {
+            conn: cid,
+            perm_mask: mask.clone(),
+        });
+
+        match rx.recv().await.unwrap() {
+            ConnectionCommand::UpdateAuth { perm_mask } => {
+                assert_eq!(perm_mask, mask)
+            }
+            _ => panic!("expected UpdateAuth"),
+        }
+    }
+
+    #[tokio::test]
+    async fn run_actions_empty_is_noop() {
+        let mut service = make_service();
+        service.run_actions(vec![]);
+    }
+
+    #[tokio::test]
+    async fn run_actions_dispatches_all() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let mut rx = insert_conn(&mut service, cid, StreamId::new(0));
+
+        service.run_actions(vec![
+            Action::Kick {
+                conn: cid,
+                reason: DisconnectReason::Error,
+            },
+            Action::CloseStream {
+                conn: cid,
+                stream_id: StreamId::new(1),
+            },
+        ]);
+
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            ConnectionCommand::Kick { .. }
+        ));
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            ConnectionCommand::CloseStream { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn handle_register_returns_resumed_false() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let (conn_tx, _conn_rx) = conn_channel::<S>();
+        let state_handle = StateHandle::new(());
+        let (_writer, reader) = state_handle.split();
+
+        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        service
+            .handle(OrchestratorCommand::Register {
+                conn_id: cid,
+                state: reader,
+                budget: StreamBudget::new(),
+                resume_hash: None,
+                conn_tx,
+                control_stream_id: StreamId::new(0),
+                resp: resp_tx,
+            })
+            .await
+            .unwrap();
+
+        let outcome = resp_rx.await.unwrap().unwrap();
+        assert!(!outcome.resumed);
+        assert!(service.state.connections.contains_key(&cid));
+    }
+
+    #[tokio::test]
+    async fn handle_peer_disconnected_removes_connection() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let _rx = insert_conn(&mut service, cid, StreamId::new(0));
+        assert!(service.state.connections.contains_key(&cid));
+
+        service
+            .handle(OrchestratorCommand::PeerDisconnected {
+                conn: cid,
+                reason: DisconnectReason::ClientClosed,
+            })
+            .await
+            .unwrap();
+
+        assert!(!service.state.connections.contains_key(&cid));
+    }
+
+    #[tokio::test]
+    async fn handle_peer_connected_runs_actions_from_logic() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let mut rx = insert_conn(&mut service, cid, StreamId::new(0));
+
+        service
+            .handle(OrchestratorCommand::PeerConnected {
+                conn: cid,
+                auth: auth(),
+                addr: "127.0.0.1:0".parse().unwrap(),
+            })
+            .await
+            .unwrap();
+
+        match rx.recv().await.unwrap() {
+            ConnectionCommand::Dispatch { event, .. } => match event {
+                StreamEvent::Outbound(OutboundMessage::Control(42)) => {}
+                _ => panic!("expected Control(42)"),
+            },
+            _ => panic!("expected Dispatch"),
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_shutdown_returns_true() {
+        let mut service = make_service();
+        assert!(service.handle(OrchestratorCommand::Shutdown).await.unwrap());
     }
 }
