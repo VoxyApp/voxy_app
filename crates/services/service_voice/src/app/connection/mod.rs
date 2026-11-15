@@ -7,7 +7,10 @@ use lib_auth::token::keystore::KeyStore;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::{StateReader, StateWriter};
 use lib_quic::Session;
-use lib_services::stream_type::StreamType;
+use lib_services::gateway::OpenedStream;
+use lib_services::stream::StreamType;
+use lib_services::stream::kinds::{ControlReader, ControlWriter};
+use lib_services::stream::topology::StreamGroup;
 use rustc_hash::FxHashMap;
 use tokio::task::JoinSet;
 
@@ -22,6 +25,13 @@ pub struct Slot {
     pub tx: StreamEventTx,
 }
 
+/// Control-stream parts handed over from the handshake, consumed in `on_open`.
+pub struct ControlParts {
+    pub reader: ControlReader,
+    pub writer: ControlWriter,
+    pub stream_id: StreamId,
+}
+
 pub struct Connection {
     pub(crate) id: ConnectionId,
     pub(crate) session: Session,
@@ -29,8 +39,12 @@ pub struct Connection {
     pub(crate) cmd_rx: ConnCmdRxAsync,
     pub(crate) tasks: JoinSet<(StreamId, StreamType)>,
     pub(crate) slots: FxHashMap<StreamId, Slot>,
+    /// Master / children topology. Master = Control; children = VoiceControl.
+    pub(crate) group: StreamGroup,
     pub(crate) budget: StreamBudget,
     pub(crate) state: StateWriter<ConnectionState>,
+    pub(crate) opened_streams: Vec<OpenedStream>,
+    pub(crate) control_parts: Option<ControlParts>,
 }
 
 impl Connection {
@@ -41,6 +55,8 @@ impl Connection {
         cmd_rx: ConnCmdRxAsync,
         budget: StreamBudget,
         state: StateWriter<ConnectionState>,
+        opened_streams: Vec<OpenedStream>,
+        control: ControlParts,
     ) -> Self {
         Self {
             id,
@@ -49,8 +65,11 @@ impl Connection {
             cmd_rx,
             tasks: JoinSet::new(),
             slots: FxHashMap::default(),
+            group: StreamGroup::new(),
             budget,
             state,
+            opened_streams,
+            control_parts: Some(control),
         }
     }
 

@@ -13,7 +13,7 @@
 use lib_protocol::identifiers::StreamId;
 use serde::{Deserialize, Serialize};
 
-use crate::stream_type::StreamType;
+use crate::stream::StreamType;
 
 /// One entry in `ClientHello::Connect::wanted_streams`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

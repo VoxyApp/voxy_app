@@ -229,4 +229,19 @@ mod tests {
         assert_eq!(u16::from(p.kind), 5);
         assert_eq!(Kind::from(5u16), p.kind);
     }
+
+    #[test]
+    fn kind_boundary_values() {
+        for kind in [0u16, 1, u16::MAX, u16::MAX - 1] {
+            let orig = Prefix::new(Kind::new(kind), StreamId::new(0));
+            let dec = Prefix::decode(&orig.encode()).expect("decode");
+            assert_eq!(dec, orig, "kind={kind}");
+        }
+    }
+
+    #[test]
+    fn zero_prefix_encodes_to_zero_plus_id() {
+        let p = Prefix::new(Kind::new(0), StreamId::new(0));
+        assert_eq!(p.encode(), [0u8; PREFIX_SIZE]);
+    }
 }

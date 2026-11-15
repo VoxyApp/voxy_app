@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::{
     gateway::{ProtocolVersions, stream::WantedStream},
-    stream_type::StreamType,
+    stream::StreamType,
 };
 
 crate::define_service_command! {

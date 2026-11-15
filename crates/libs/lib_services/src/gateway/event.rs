@@ -7,7 +7,7 @@ use lib_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{gateway::OpenedStream, stream_type::StreamType};
+use crate::{gateway::OpenedStream, stream::StreamType};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]

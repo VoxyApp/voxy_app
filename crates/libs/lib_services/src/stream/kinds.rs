@@ -12,11 +12,10 @@
 //! `lib_quic::stream::QuicStream` (the base API is `open_bi::<K>` /
 //! `from_bi_parts::<K>` — traits only shorten call sites).
 
+use crate::stream::StreamType;
 use lib_protocol::identifiers::StreamId;
 use lib_quic::stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter};
 use lib_quic::{RecvStream, Result, SendStream, Session};
-
-use crate::stream_type::StreamType;
 
 // ============================================================================
 // Max message sizes (bytes of payload per message)
@@ -397,5 +396,61 @@ impl VoiceControlStreamExt for QuicStream {
     }
     fn voice_control_from_uni(recv: RecvStream, stream_id: StreamId) -> VoiceControlReader {
         Self::from_uni_recv::<VoiceControlKind>(recv, stream_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lib_quic::stream::{Kind, QuicStreamKind};
+
+    #[test]
+    fn kind_matches_stream_type() {
+        assert_eq!(ControlKind::KIND, StreamType::Control.kind());
+        assert_eq!(ChatKind::KIND, StreamType::Chat.kind());
+        assert_eq!(FileKind::KIND, StreamType::File.kind());
+        assert_eq!(NotificationKind::KIND, StreamType::Notification.kind());
+        assert_eq!(PresenceKind::KIND, StreamType::Presence.kind());
+        assert_eq!(VoiceControlKind::KIND, StreamType::VoiceControl.kind());
+    }
+
+    #[test]
+    fn size_matches_constants() {
+        assert_eq!(ControlKind::SIZE, CONTROL_MESSAGE_SIZE);
+        assert_eq!(ChatKind::SIZE, CHAT_MESSAGE_SIZE);
+        assert_eq!(FileKind::SIZE, FILE_MESSAGE_SIZE);
+        assert_eq!(NotificationKind::SIZE, NOTIFICATION_MESSAGE_SIZE);
+        assert_eq!(PresenceKind::SIZE, PRESENCE_MESSAGE_SIZE);
+        assert_eq!(VoiceControlKind::SIZE, VOICE_CONTROL_MESSAGE_SIZE);
+    }
+
+    #[test]
+    fn kinds_are_distinct() {
+        let kinds: [Kind; 6] = [
+            ControlKind::KIND,
+            ChatKind::KIND,
+            FileKind::KIND,
+            NotificationKind::KIND,
+            PresenceKind::KIND,
+            VoiceControlKind::KIND,
+        ];
+        let unique: std::collections::HashSet<_> = kinds.iter().collect();
+        assert_eq!(unique.len(), 6, "duplicate KIND discriminant");
+    }
+
+    #[test]
+    fn roundtrip_via_stream_type() {
+        // kind → StreamType → kind must be identity
+        for (kind, ty) in [
+            (ControlKind::KIND, StreamType::Control),
+            (ChatKind::KIND, StreamType::Chat),
+            (FileKind::KIND, StreamType::File),
+            (NotificationKind::KIND, StreamType::Notification),
+            (PresenceKind::KIND, StreamType::Presence),
+            (VoiceControlKind::KIND, StreamType::VoiceControl),
+        ] {
+            assert_eq!(StreamType::from_kind(kind).unwrap(), ty);
+            assert_eq!(ty.kind(), kind);
+        }
     }
 }

@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::path::Path;
+use std::time::Duration;
 
 use lib_auth::{
     client::{AuthClient, AuthConfig},
@@ -8,20 +10,33 @@ use lib_protocol::{
     Encoder, Envelope, Lang, Message, ResumeSecret,
     bytes::Bytes,
     crypto::{random::Random, secret::Secret32},
-    identifiers::{ClientId, IdUuid, StreamId},
+    identifiers::{ClientId, ConnectionId, IdUuid, StreamId},
 };
-use lib_quic::{client::QuicClient, stream::QuicStream, tls::TlsLoader};
+use lib_quic::{Session, client::QuicClient, stream::QuicStream, tls::TlsLoader};
 use lib_services::{
-    gateway::{GatewayCommand, GatewayEvent, ProtocolVersions, WantedStream},
-    stream_kinds::{ControlStreamExt, VoiceControlStreamExt},
-    stream_type::StreamType,
+    gateway::{GatewayCommand, GatewayEvent, OpenedStream, ProtocolVersions, WantedStream},
+    stream::StreamType,
+    stream::kinds::{
+        ControlReader, ControlStreamExt, ControlWriter, VoiceControlReader, VoiceControlStreamExt,
+        VoiceControlWriter,
+    },
+    stream::topology::{StreamGroup, TopologyEffect},
 };
-use service_voice::{Error, Result};
+use rustc_hash::FxHashMap;
+use service_voice::{
+    Error, Result,
+    app::{StreamEvent, StreamEventRx, StreamEventTx},
+};
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncReadExt, AsyncWriteExt},
+    task::JoinSet,
 };
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
+
+// ============================================================================
+// Token + resume helpers
+// ============================================================================
 
 async fn exchange_token(refresh_path: &Path) -> Result<Token> {
     if !refresh_path.exists() {
@@ -93,6 +108,295 @@ async fn load_resume_secret(resume_path: &Path) -> Result<Option<ResumeSecret>> 
     ))))
 }
 
+// ============================================================================
+// Local helpers
+// ============================================================================
+
+/// Local stream-event channel — same shape as `service_voice::app::channel::stream_channel`,
+/// recreated here because that module is private.
+fn stream_channel(size: usize) -> (StreamEventTx, StreamEventRx) {
+    crossfire::mpsc::bounded_async::<StreamEvent>(size)
+}
+
+// ============================================================================
+// Client supervisor (example-only)
+// ============================================================================
+
+struct Slot {
+    ty: StreamType,
+    tx: StreamEventTx,
+}
+
+struct ControlParts {
+    reader: ControlReader,
+    writer: ControlWriter,
+    stream_id: StreamId,
+}
+
+struct ClientConnection {
+    id: ConnectionId,
+    session: Session,
+    tasks: JoinSet<(StreamId, StreamType)>,
+    slots: FxHashMap<StreamId, Slot>,
+    group: StreamGroup,
+    control: Option<ControlParts>,
+    expected_children: HashSet<StreamId>,
+}
+
+impl ClientConnection {
+    fn new(
+        id: ConnectionId,
+        session: Session,
+        control: ControlParts,
+        opened: &[OpenedStream],
+    ) -> Self {
+        Self {
+            id,
+            session,
+            tasks: JoinSet::new(),
+            slots: FxHashMap::default(),
+            group: StreamGroup::new(),
+            control: Some(control),
+            expected_children: opened.iter().map(|o| o.stream_id).collect(),
+        }
+    }
+
+    fn spawn_control(&mut self) {
+        let Some(parts) = self.control.take() else {
+            warn!(conn = %self.id, "control parts already consumed");
+            return;
+        };
+
+        // Copy ConnectionId into a local — `async move` must not capture `self`.
+        let conn_id = self.id;
+        let stream_id = parts.stream_id;
+        let (tx, rx) = stream_channel(64);
+
+        self.slots.insert(
+            stream_id,
+            Slot {
+                ty: StreamType::Control,
+                tx,
+            },
+        );
+        if let Err(e) = self.group.set_master(stream_id, StreamType::Control) {
+            warn!(conn = %conn_id, "set_master: {e}");
+        }
+
+        self.tasks.spawn(async move {
+            run_control_handler(conn_id, stream_id, parts.reader, parts.writer, rx).await;
+            (stream_id, StreamType::Control)
+        });
+
+        info!(conn = %conn_id, %stream_id, "control registered as master");
+    }
+
+    async fn accept_children(&mut self) {
+        while !self.expected_children.is_empty() {
+            let (prefix, send, recv) = match QuicStream::accept_bi_raw(&self.session).await {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!(conn = %self.id, "accept_bi ended: {e}");
+                    return;
+                }
+            };
+
+            if !self.expected_children.remove(&prefix.id) {
+                warn!(
+                    conn = %self.id,
+                    stream_id = %prefix.id,
+                    kind = %prefix.kind,
+                    "unexpected stream from server, resetting",
+                );
+                let mut send = send;
+                let _ = send.reset(2);
+                continue;
+            }
+
+            match StreamType::from_kind(prefix.kind) {
+                Ok(StreamType::VoiceControl) => {
+                    let (reader, writer) =
+                        QuicStream::voice_control_from_parts(send, recv, prefix.id, true);
+                    let (tx, rx) = stream_channel(64);
+
+                    // Copy ids into locals — `async move` must not capture `self`.
+                    let conn_id = self.id;
+                    let stream_id = prefix.id;
+                    let ty = StreamType::VoiceControl;
+
+                    self.slots.insert(stream_id, Slot { ty, tx });
+                    self.group.add_child(stream_id, ty);
+
+                    self.tasks.spawn(async move {
+                        run_voice_control_handler(conn_id, stream_id, reader, writer, rx).await;
+                        (stream_id, ty)
+                    });
+
+                    info!(conn = %conn_id, %stream_id, "voice_control accepted as child");
+                }
+                Ok(other) => {
+                    warn!(conn = %self.id, stream_id = %prefix.id, ?other, "unhandled kind");
+                    let mut send = send;
+                    let _ = send.reset(2);
+                }
+                Err(e) => {
+                    warn!(conn = %self.id, stream_id = %prefix.id, "unknown kind: {e}");
+                    let mut send = send;
+                    let _ = send.reset(2);
+                }
+            }
+        }
+    }
+
+    async fn supervise(&mut self) {
+        loop {
+            let Some(joined) = self.tasks.join_next().await else {
+                return;
+            };
+
+            match joined {
+                Ok((stream_id, ty)) => {
+                    self.slots.remove(&stream_id);
+
+                    match self.group.remove(stream_id, ty) {
+                        TopologyEffect::MasterClosed { children } => {
+                            info!(
+                                conn = %self.id,
+                                %stream_id,
+                                n_children = children.len(),
+                                "master closed → shutting down",
+                            );
+
+                            for child in children {
+                                if let Some(slot) = self.slots.get(&child) {
+                                    let _ = slot.tx.try_send(StreamEvent::Close);
+                                }
+                            }
+
+                            self.tasks.shutdown().await;
+                            self.session.close(0u32.into(), b"master closed");
+                            return;
+                        }
+                        TopologyEffect::ChildClosed { stream_id, ty } => {
+                            debug!(conn = %self.id, %stream_id, ?ty, "child closed");
+
+                            if let Some(master_id) = self.group.master() {
+                                if let Some(slot) = self.slots.get(&master_id) {
+                                    let _ = slot
+                                        .tx
+                                        .try_send(StreamEvent::ChildClosed { stream_id, ty });
+                                }
+                            }
+                        }
+                        TopologyEffect::Unknown => {
+                            debug!(conn = %self.id, %stream_id, "unknown stream finished");
+                        }
+                    }
+                }
+                Err(e) => {
+                    error!(conn = %self.id, "worker panicked: {e}");
+                    self.tasks.shutdown().await;
+                    self.session.close(1u32.into(), b"worker panic");
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn run(mut self) {
+        self.spawn_control();
+        self.accept_children().await;
+        self.supervise().await;
+    }
+}
+
+// ============================================================================
+// Client-side stream handlers (log-only)
+// ============================================================================
+
+async fn run_control_handler(
+    conn: ConnectionId,
+    stream_id: StreamId,
+    mut reader: ControlReader,
+    _writer: ControlWriter,
+    mut event_rx: StreamEventRx,
+) {
+    loop {
+        tokio::select! {
+            msg = reader.receive_message::<GatewayEvent>() => match msg {
+                Ok(Some(m)) => {
+                    info!(conn = %conn, %stream_id, ?m.envelope.payload, "control event");
+                }
+                Ok(None) | Err(lib_quic::Error::Eof) => {
+                    info!(conn = %conn, %stream_id, "control stream closed");
+                    return;
+                }
+                Err(e) => {
+                    warn!(conn = %conn, %stream_id, "control read error: {e}");
+                    return;
+                }
+            },
+            ev = event_rx.recv() => match ev {
+                Ok(StreamEvent::ChildClosed { stream_id: child, ty }) => {
+                    info!(conn = %conn, %stream_id, %child, ?ty, "control: child closed");
+                }
+                Ok(StreamEvent::Close) => {
+                    info!(conn = %conn, %stream_id, "control: got Close");
+                    return;
+                }
+                Ok(StreamEvent::Outbound(_)) => {}
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+async fn run_voice_control_handler(
+    conn: ConnectionId,
+    stream_id: StreamId,
+    mut reader: VoiceControlReader,
+    mut writer: VoiceControlWriter,
+    mut event_rx: StreamEventRx,
+) {
+    let heartbeat = Envelope::new(GatewayCommand::Heartbeat {
+        kind: lib_protocol::HeartbeatKind::Ping,
+    });
+    match writer.send_message(&heartbeat).await {
+        Ok(()) => info!(conn = %conn, %stream_id, "sent heartbeat"),
+        Err(e) => warn!(conn = %conn, %stream_id, "heartbeat send failed: {e}"),
+    }
+
+    loop {
+        tokio::select! {
+            msg = reader.receive_message::<GatewayEvent>() => match msg {
+                Ok(Some(m)) => {
+                    info!(conn = %conn, %stream_id, ?m.envelope.payload, "voice event");
+                }
+                Ok(None) | Err(lib_quic::Error::Eof) => {
+                    info!(conn = %conn, %stream_id, "voice stream closed");
+                    return;
+                }
+                Err(e) => {
+                    warn!(conn = %conn, %stream_id, "voice read error: {e}");
+                    return;
+                }
+            },
+            ev = event_rx.recv() => match ev {
+                Ok(StreamEvent::Close) => {
+                    info!(conn = %conn, %stream_id, "voice: got Close");
+                    return;
+                }
+                Ok(_) => {}
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+// ============================================================================
+// main
+// ============================================================================
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let resume_path = Path::new("./.data/resume");
@@ -116,7 +420,6 @@ async fn main() -> Result<()> {
             Error::from(e)
         })?;
 
-    // Control is the only client-initiated stream.
     info!("trying to open control stream");
     let control_stream_id = StreamId::rand();
     let (mut control_reader, mut control_writer) =
@@ -152,55 +455,24 @@ async fn main() -> Result<()> {
         panic!("expected server hello");
     };
 
-    info!("conn with id: {}", connection_id);
-    info!("conn with resume_secret: {:?}", resume_secret.hash());
-    info!("server opened {} streams", opened_streams.len());
+    info!(conn = %connection_id, "server hello received");
+    info!(conn = %connection_id, resume_hash = ?resume_secret.hash(), "resume secret");
+    info!(conn = %connection_id, n_streams = opened_streams.len(), "server opened");
 
     save_resume_secret(resume_path, resume_secret).await?;
 
-    // Accept server-initiated streams by stream_id from opened_streams.
-    let mut expected: std::collections::HashMap<StreamId, StreamType> =
-        opened_streams.iter().map(|o| (o.stream_id, o.ty)).collect();
+    let conn = ClientConnection::new(
+        connection_id,
+        session.clone(),
+        ControlParts {
+            reader: control_reader,
+            writer: control_writer,
+            stream_id: control_stream_id,
+        },
+        &opened_streams,
+    );
 
-    // Keep every accepted stream alive: dropping `SendStream` sends FIN,
-    // which makes the server's reader see EOF immediately.
-    let mut _active: Vec<(
-        lib_services::stream_kinds::VoiceControlReader,
-        lib_services::stream_kinds::VoiceControlWriter,
-    )> = Vec::new();
-
-    while !expected.is_empty() {
-        let (prefix, send, recv) = match QuicStream::accept_bi_raw(&session).await {
-            Ok(v) => v,
-            Err(e) => {
-                warn!("accept_bi ended: {e}");
-                break;
-            }
-        };
-        match expected.remove(&prefix.id) {
-            Some(StreamType::VoiceControl) => {
-                info!(stream_id = %prefix.id, "accepted VoiceControl");
-                let pair = QuicStream::voice_control_from_parts(send, recv, prefix.id, true);
-                _active.push(pair);
-                // TODO: spawn a real handler that consumes `reader` / `writer`.
-            }
-            Some(other) => {
-                warn!(stream_id = %prefix.id, ?other, "unhandled kind");
-            }
-            None => {
-                warn!(stream_id = %prefix.id, "unexpected stream from server");
-            }
-        }
-    }
-
-    // Send one command on the first voice_control stream, if any.
-    if let Some((_reader, writer)) = _active.first_mut() {
-        let cmd = Envelope::new(GatewayCommand::Heartbeat {
-            kind: lib_protocol::HeartbeatKind::Ping,
-        });
-        writer.send_message(&cmd).await?;
-        info!("sent heartbeat on voice_control");
-    }
+    let mut conn_handle = tokio::spawn(conn.run());
 
     tokio::task::spawn_blocking(|| {
         let mut s = String::new();
@@ -209,10 +481,14 @@ async fn main() -> Result<()> {
     .await
     .ok();
 
-    info!(
-        "Received control command to stop; dropping {} stream(s)",
-        _active.len()
-    );
-    info!("Received command to stop program...");
+    info!("received control command to stop; aborting supervisor");
+
+    conn_handle.abort();
+    let _ = conn_handle.await;
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    session.close(0u32.into(), b"client done");
+    info!("client shutdown complete");
+
     Ok(())
 }

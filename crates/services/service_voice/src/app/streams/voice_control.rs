@@ -2,7 +2,7 @@ use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
 use lib_protocol::state::StateReader;
 use lib_services::gateway::GatewayCommand;
-use lib_services::stream_kinds::{VoiceControlReader, VoiceControlWriter};
+use lib_services::stream::kinds::{VoiceControlReader, VoiceControlWriter};
 use tracing::{debug, error, warn};
 
 use crate::Error;
@@ -108,6 +108,19 @@ impl Handler for VoiceControlHandler {
                 Ok(false)
             }
             VoiceControlMsg::Event(StreamEvent::Outbound(msg)) => match msg {},
+            // ChildClosed is routed to the master (Control), never to a child.
+            // If it reaches a VoiceControl, the topology in `Connection` is
+            // wrong — log and ignore rather than crash the connection.
+            VoiceControlMsg::Event(StreamEvent::ChildClosed { stream_id, ty }) => {
+                warn!(
+                    conn = %self.conn,
+                    key = %self.key,
+                    child = %stream_id,
+                    ?ty,
+                    "unexpected ChildClosed on child stream",
+                );
+                Ok(false)
+            }
             VoiceControlMsg::Event(StreamEvent::Close) => Ok(true),
         }
     }

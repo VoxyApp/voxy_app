@@ -4,12 +4,13 @@ use lib_protocol::ResumeHash;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
-use lib_services::stream_type::StreamType;
+use lib_services::stream::StreamType;
 use rustc_hash::FxHashMap;
 use std::time::Instant;
 use tracing::{debug, warn};
 
-mod channel;
+pub mod channel;
+
 mod client;
 mod command;
 mod connection;
@@ -94,8 +95,11 @@ impl ServiceState {
     }
 
     fn unregister(&mut self, id: ConnectionId) {
-        self.connections.remove(&id);
-        // resume entries kept for TTL; cleanup handled by a future Tick.
+        if self.connections.remove(&id).is_some() {
+            debug!(conn = %id, remaining = self.connections.len(), "state: connection removed");
+        } else {
+            debug!(conn = %id, "state: unregister for unknown connection");
+        }
     }
 
     fn stream_opened(&mut self, id: ConnectionId, stream_id: StreamId, ty: StreamType) {
@@ -130,7 +134,7 @@ pub struct Service {
 
 impl Service {
     pub fn new(size: usize) -> (Self, ServiceCmdTxAsync) {
-        let (cmd_tx, cmd_rx) = crossfire::mpsc::bounded_async(size);
+        let (cmd_tx, cmd_rx) = crate::app::channel::service_channel(size);
         (
             Self {
                 state: ServiceState::new(),
@@ -165,6 +169,7 @@ impl Handler for Service {
                 Ok(false)
             }
             ServiceCommand::Unregister { conn } => {
+                debug!(conn = %conn, "service: unregister");
                 self.state.unregister(conn);
                 Ok(false)
             }
@@ -218,5 +223,90 @@ impl Handler for Service {
     async fn on_error(&mut self, error: Self::Error) -> bool {
         warn!("service error: {error}");
         false
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    use lib_protocol::PermMask;
+    use lib_protocol::identifiers::{ConnectionId, IdUuid, UserId};
+    use lib_protocol::state::StateHandle;
+    use lib_services::stream::StreamType;
+
+    fn make_handle(id: ConnectionId) -> ConnectionHandle {
+        let state_handle = StateHandle::new(ConnectionState {
+            id,
+            user_id: UserId::new_v4(),
+            addr: "127.0.0.1:0".parse().unwrap(),
+            perm_mask: PermMask::default(),
+            connected_at: Instant::now(),
+            phase: ConnectionPhase::Active,
+        });
+        let (_writer, reader) = state_handle.split();
+        let (tx, _rx) = crate::app::channel::conn_channel(16);
+
+        ConnectionHandle {
+            state: reader,
+            budget: StreamBudget::DEFAULT,
+            tx,
+            streams: FxHashMap::default(),
+        }
+    }
+
+    fn fresh_id() -> ConnectionId {
+        ConnectionId::new(UserId::new_v4())
+    }
+
+    #[test]
+    fn new_state_is_empty() {
+        let s = ServiceState::new();
+        assert!(s.connections.is_empty());
+        assert!(s.resume.is_empty());
+    }
+
+    #[test]
+    fn unregister_unknown_is_noop() {
+        let mut s = ServiceState::new();
+        s.unregister(fresh_id());
+        assert!(s.connections.is_empty());
+    }
+
+    #[test]
+    fn stream_opened_and_closed() {
+        let mut s = ServiceState::new();
+        let id = fresh_id();
+        let handle = make_handle(id);
+        s.connections.insert(id, handle);
+
+        let stream_id = lib_protocol::identifiers::StreamId::new(1);
+        s.stream_opened(id, stream_id, StreamType::VoiceControl);
+        assert_eq!(
+            s.connections[&id].streams.get(&stream_id),
+            Some(&StreamType::VoiceControl),
+        );
+
+        s.stream_closed(id, stream_id);
+        assert!(s.connections[&id].streams.is_empty());
+    }
+
+    #[test]
+    fn stream_opened_for_unknown_conn_is_noop() {
+        let mut s = ServiceState::new();
+        s.stream_opened(
+            fresh_id(),
+            lib_protocol::identifiers::StreamId::new(1),
+            StreamType::VoiceControl,
+        );
+        assert!(s.connections.is_empty());
+    }
+
+    #[test]
+    fn unregister_removes_connection() {
+        let mut s = ServiceState::new();
+        let id = fresh_id();
+        s.connections.insert(id, make_handle(id));
+        s.unregister(id);
+        assert!(s.connections.is_empty());
     }
 }

@@ -4242,6 +4242,8 @@ dependencies = [
  "lib_thread",
  "serde",
  "serde_repr",
+ "thiserror 2.0.21",
+ "tracing",
  "uuid",
 ]
 

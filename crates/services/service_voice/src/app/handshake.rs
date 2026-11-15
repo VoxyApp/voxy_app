@@ -7,17 +7,15 @@ use lib_quic::{Session, stream::QuicStream};
 use lib_services::gateway::{
     GatewayCommand, GatewayEvent, GatewayEventType::ServerHello, OpenedStream,
 };
-use lib_services::stream_kinds::ControlStreamExt;
-use lib_services::stream_type::StreamType;
+use lib_services::stream::StreamType;
+use lib_services::stream::kinds::ControlStreamExt;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tracing::{debug, error, info};
+use tracing::{error, info};
 
 use crate::Error;
 use crate::Result;
 use crate::app::channel::conn_channel;
-use crate::app::command::ConnectionCommand;
-use crate::app::connection::{Connection, InnerState};
-use crate::app::event::InboundMessage;
+use crate::app::connection::{Connection, ControlParts, InnerState};
 use crate::app::guards::ConnGuard;
 use crate::app::ids::StreamBudget;
 use crate::app::state::{ConnectionPhase, ConnectionState};
@@ -88,7 +86,7 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
         "budget from wanted_streams",
     );
 
-    // 5. Shared connection state
+    // 5. Shared connection state.
     let id = lib_protocol::identifiers::ConnectionId::new(user_id);
     let state_handle = StateHandle::new(ConnectionState {
         id,
@@ -97,7 +95,6 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
         perm_mask: access.perm_mask,
         connected_at: Instant::now(),
         phase: ConnectionPhase::Handshaking,
-        opened_streams: opened_streams.clone(),
     });
     let (mut state_writer, state_reader) = state_handle.split();
 
@@ -106,13 +103,14 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
     let (conn_tx, conn_rx) = conn_channel(1024);
     let outcome = state
         .service
-        .register(state_reader, budget, resume_hash, conn_tx.clone())
+        .register(state_reader, budget, resume_hash, conn_tx)
         .await?;
 
-    // 7. Guard
+    // 7. Guard — lives until this function returns.
     let _guard = ConnGuard::new(id, state.service.raw());
 
-    // 8. ServerHello
+    // 8. ServerHello — clone `opened_streams` because `Connection::new` below
+    //    consumes the original Vec.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -124,17 +122,18 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
         server_time: now,
         next_auth_update: now + 3600,
         heartbeat_interval: 15,
-        opened_streams,
+        opened_streams: opened_streams.clone(),
         protocol_versions: protocol_version,
         perm_mask: access.perm_mask,
     });
     control_writer.send_message(&server_hello).await?;
     info!(conn = %id, "server hello sent");
 
-    // 9. Handshake complete
+    // 9. Handshake complete — before `Connection::run_loop` so every handler
+    //    sees `Active` from its first message.
     state_writer.modify(|s| s.phase = ConnectionPhase::Active);
 
-    // 10. Spawn Connection supervisor — its `on_open` opens all streams.
+    // 10. Hand control + opened_streams to the supervisor.
     let connection = Connection::new(
         id,
         session,
@@ -142,46 +141,22 @@ async fn run_handshake(session: Session, state: InnerState) -> Result<()> {
         conn_rx,
         budget,
         state_writer,
+        opened_streams,
+        ControlParts {
+            reader: control_reader,
+            writer: control_writer,
+            stream_id: prefix.id,
+        },
     );
-    let mut conn_handle = tokio::spawn(connection.run_loop());
 
-    // 11. Control loop
-    loop {
-        tokio::select! {
-            msg = control_reader.receive_message::<GatewayCommand>() => {
-                match msg {
-                    Ok(Some(m)) => {
-                        if let Err(e) = state
-                            .service
-                            .inbound(id, InboundMessage::Control(m.envelope.payload))
-                            .await
-                        {
-                            error!(conn = %id, "control inbound error: {e}");
-                            break;
-                        }
-                    }
-                    Ok(None) => {
-                        debug!(conn = %id, "control closed by peer");
-                        break;
-                    }
-                    Err(e) => {
-                        error!(conn = %id, "control read error: {e}");
-                        break;
-                    }
-                }
-            }
-            res = &mut conn_handle => {
-                match res {
-                    Ok(()) => debug!(conn = %id, "connection worker finished"),
-                    Err(e) => error!(conn = %id, "connection worker join error: {e}"),
-                }
-                break;
-            }
-        }
+    // 11. Block until the supervisor exits.
+    let conn_handle = tokio::spawn(connection.run_loop());
+    if let Err(e) = conn_handle.await {
+        error!(conn = %id, "connection worker join error: {e}");
     }
 
-    // 12. Shutdown
-    let _ = conn_tx.try_send(ConnectionCommand::Shutdown);
-    let _ = conn_handle.await;
+    info!(conn = %id, "handshake task returning");
+
     Ok(())
+    // _guard drops here → ServiceCommand::Unregister.
 }

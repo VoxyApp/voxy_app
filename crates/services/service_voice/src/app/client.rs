@@ -4,7 +4,7 @@ use lib_protocol::state::StateReader;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-use lib_services::stream_type::StreamType;
+use lib_services::stream::StreamType;
 
 use crate::Error;
 use crate::app::channel::{ConnCmdTxAsync, ServiceCmdTxAsync};

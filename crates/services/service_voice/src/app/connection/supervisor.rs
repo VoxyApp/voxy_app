@@ -1,11 +1,13 @@
 use lib_protocol::handler::Handler;
 use lib_quic::stream::QuicStream;
-use tracing::{debug, error, warn};
+use lib_services::stream::topology::TopologyEffect;
+use tracing::{debug, error, info, warn};
 
 use crate::Error;
 use crate::Result;
 use crate::app::command::{ConnectionCommand, StreamFinished};
 use crate::app::connection::Connection;
+use crate::app::event::StreamEvent;
 use crate::app::state::ConnectionPhase;
 
 impl Handler for Connection {
@@ -17,8 +19,58 @@ impl Handler for Connection {
             ConnectionCommand::StreamFinished(StreamFinished { stream_id, ty }) => {
                 self.slots.remove(&stream_id);
                 self.service.stream_closed(self.id, stream_id);
-                debug!(conn = %self.id, stream_id = %stream_id, ty = ?ty, "stream closed");
-                Ok(false)
+
+                match self.group.remove(stream_id, ty) {
+                    TopologyEffect::MasterClosed { children } => {
+                        info!(
+                            conn = %self.id,
+                            stream_id = %stream_id,
+                            n_children = children.len(),
+                            "master closed — shutting down",
+                        );
+
+                        // Tell each child to close gracefully, and drop its
+                        // slot synchronously so `slots` and `ServiceState.streams`
+                        // stay consistent until `tasks.shutdown()` aborts them.
+                        for child_id in children {
+                            if let Some(slot) = self.slots.remove(&child_id) {
+                                let _ = slot.tx.try_send(StreamEvent::Close);
+                            }
+                            self.service.stream_closed(self.id, child_id);
+                        }
+
+                        self.tasks.shutdown().await;
+                        Ok(true)
+                    }
+                    TopologyEffect::ChildClosed { stream_id, ty } => {
+                        debug!(
+                            conn = %self.id,
+                            stream_id = %stream_id,
+                            ?ty,
+                            "child stream closed",
+                        );
+
+                        // Notify the master so ControlHandler can forward
+                        // `GatewayEvent::StreamClosed` once `OutboundMessage`
+                        // has a variant for it.
+                        if let Some(master_id) = self.group.master() {
+                            if let Some(slot) = self.slots.get(&master_id) {
+                                let _ =
+                                    slot.tx.try_send(StreamEvent::ChildClosed { stream_id, ty });
+                            }
+                        }
+
+                        Ok(false)
+                    }
+                    TopologyEffect::Unknown => {
+                        debug!(
+                            conn = %self.id,
+                            stream_id = %stream_id,
+                            "unknown stream finished",
+                        );
+                        Ok(false)
+                    }
+                }
             }
             ConnectionCommand::WorkerPanic(join_err) => {
                 error!(conn = %self.id, "worker panicked: {join_err}");
@@ -90,6 +142,11 @@ impl Handler for Connection {
 
     async fn on_open(&mut self) {
         debug!(conn = %self.id, "connection opened");
+
+        // 1. Master first — children register under it.
+        self.spawn_control();
+
+        // 2. Children.
         self.open_streams().await;
     }
 

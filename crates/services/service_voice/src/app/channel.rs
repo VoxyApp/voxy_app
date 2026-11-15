@@ -21,3 +21,7 @@ pub fn conn_channel(size: usize) -> (ConnCmdTxAsync, ConnCmdRxAsync) {
 pub fn stream_channel(size: usize) -> (StreamEventTx, StreamEventRx) {
     crossfire::mpsc::bounded_async(size)
 }
+
+pub fn service_channel(size: usize) -> (ServiceCmdTxAsync, ServiceCmdRxAsync) {
+    crossfire::mpsc::bounded_async(size)
+}

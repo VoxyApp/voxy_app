@@ -18,6 +18,8 @@ lib_bus      = { workspace = true }
 lib_thread   = { workspace = true }
 
 serde        = { workspace = true }
+tracing      = { workspace = true }
 serde_repr   = { workspace = true }
 bytes        = { workspace = true }
 uuid         = { workspace = true }
+thiserror    = { workspace = true }

@@ -151,4 +151,38 @@ mod tests {
         assert!(StreamType::from_kind(Kind::new(255)).is_err());
         assert!(StreamType::from_kind(Kind::new(u16::MAX)).is_err());
     }
+
+    #[test]
+    fn partial_eq_with_kind_both_ways() {
+        for st in [
+            StreamType::Control,
+            StreamType::Chat,
+            StreamType::File,
+            StreamType::Notification,
+            StreamType::Presence,
+            StreamType::VoiceControl,
+        ] {
+            let k = st.kind();
+            assert!(st == k, "StreamType == Kind failed for {st:?}");
+            assert!(k == st, "Kind == StreamType failed for {st:?}");
+        }
+    }
+
+    #[test]
+    fn partial_eq_rejects_mismatch() {
+        assert!(StreamType::Control != StreamType::Chat.kind());
+        assert!(StreamType::Chat.kind() != StreamType::Control);
+    }
+
+    #[test]
+    fn from_kind_boundary() {
+        // valid
+        assert_eq!(
+            StreamType::from_kind(StreamType::Control.kind()).unwrap(),
+            StreamType::Control,
+        );
+        // invalid (out of known range)
+        assert!(StreamType::from_kind(lib_quic::stream::Kind::new(6)).is_err());
+        assert!(StreamType::from_kind(lib_quic::stream::Kind::new(u16::MAX)).is_err());
+    }
 }

@@ -1,24 +1,73 @@
 //! Server-initiated stream opening.
 //!
-//! `Connection::on_open` calls `open_streams`, which iterates the
-//! `opened_streams` list from `ConnectionState` and opens each one on the wire.
+//! `Connection::on_open` first spawns `ControlHandler` (the master stream),
+//! then iterates `Connection::opened_streams` to open every child
+//! (`VoiceControl`) and spawn its handler.
 
 use lib_protocol::handler::Handler;
 use lib_quic::stream::QuicStream;
-use lib_services::stream_kinds::VoiceControlStreamExt;
-use lib_services::stream_type::StreamType;
-use tracing::warn;
+use lib_services::stream::StreamType;
+use lib_services::stream::kinds::VoiceControlStreamExt;
+use tracing::{info, warn};
 
 use crate::app::channel::stream_channel;
 use crate::app::connection::{Connection, Slot};
-use crate::app::streams::VoiceControlHandler;
+use crate::app::streams::{ControlHandler, VoiceControlHandler};
 
 impl Connection {
+    /// Spawn `ControlHandler` as the master stream.
+    ///
+    /// Must be called before `open_streams` — children register under the
+    /// master in `StreamGroup`, and `ChildClosed` notifications are routed
+    /// through the master's slot.
+    pub(crate) fn spawn_control(&mut self) {
+        let Some(parts) = self.control_parts.take() else {
+            warn!(conn = %self.id, "control parts already consumed");
+            return;
+        };
+
+        let stream_id = parts.stream_id;
+        let (event_tx, event_rx) = stream_channel(64);
+
+        let handler = ControlHandler::new(
+            self.id,
+            stream_id,
+            self.service.clone(),
+            event_rx,
+            parts.reader,
+            parts.writer,
+            self.state_reader(),
+        );
+
+        self.slots.insert(
+            stream_id,
+            Slot {
+                ty: StreamType::Control,
+                tx: event_tx,
+            },
+        );
+
+        if let Err(e) = self.group.set_master(stream_id, StreamType::Control) {
+            warn!(conn = %self.id, "set_master failed: {e}");
+        }
+
+        self.tasks.spawn(async move {
+            handler.run_loop().await;
+            (stream_id, StreamType::Control)
+        });
+
+        self.service
+            .stream_opened(self.id, stream_id, StreamType::Control);
+
+        info!(conn = %self.id, stream_id = %stream_id, "control spawned as master");
+    }
+
+    /// Open all streams announced in `ServerHello.opened_streams`.
+    ///
+    /// `opened_streams` lives on `Connection` (moved in from the handshake),
+    /// not in shared state — `std::mem::take` moves it out with zero copies.
     pub(crate) async fn open_streams(&mut self) {
-        // Snapshot opened_streams — `state.get()` returns a `Ref`, drop it
-        // before touching `self` mutably.
-        let opened: Vec<lib_services::gateway::OpenedStream> =
-            self.state.get().opened_streams.clone();
+        let opened = std::mem::take(&mut self.opened_streams);
 
         for o in opened {
             match o.ty {
@@ -46,6 +95,7 @@ impl Connection {
                                     tx: event_tx,
                                 },
                             );
+                            self.group.add_child(o.stream_id, o.ty);
                             self.service.stream_opened(self.id, o.stream_id, o.ty);
                         }
                         Err(e) => {
