@@ -2,13 +2,10 @@
 
 use crate::message::{MessageState, NatsMessage, NatsMessageType};
 use bytes::Bytes;
-use lib_protocol::envelope::ServiceKind;
+use lib_protocol::envelope::{ServiceKind, ServiceTypeTrait};
 
 pub trait ServiceTopics: Send + Sync + 'static {
-    /// Какой ServiceKind описывает этот набор топиков.
-    /// Нужен, чтобы на этапе компиляции/отладки поймать
-    /// рассинхрон между target сообщения и выбранным маркером.
-    const KIND: ServiceKind;
+    type Service: ServiceTypeTrait;
 
     const COMMAND: &'static str;
     const EVENT: &'static str;
@@ -37,9 +34,9 @@ pub trait ServiceTopics: Send + Sync + 'static {
 
 #[macro_export]
 macro_rules! service_topics {
-    ($ty:ty, $kind:expr, $name:literal) => {
+    ($ty:ty, $svc:ty, $name:literal) => {
         impl $crate::topic::ServiceTopics for $ty {
-            const KIND: lib_protocol::envelope::ServiceKind = $kind;
+            type Service = $svc;
 
             const COMMAND: &'static str = concat!("core.", $name, ".command");
             const EVENT: &'static str = concat!("core.", $name, ".event");

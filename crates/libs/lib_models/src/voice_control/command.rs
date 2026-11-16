@@ -1,10 +1,11 @@
 //! Команды VoiceControl
 
+use crate::voice_control::VoiceControlService;
 use lib_protocol::{Identity, SourceKind};
 use serde::{Deserialize, Serialize};
 
 crate::define_service_command! {
-    service: Sfu,
+    service: VoiceControlService,
 
     #[derive(Debug, Clone)]
     pub enum VoiceControlCommand => pub enum VoiceControlCommandType {

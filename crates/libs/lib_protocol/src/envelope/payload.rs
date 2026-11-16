@@ -3,8 +3,8 @@
 use serde::{Deserializer, Serialize};
 use std::marker::PhantomData;
 
-use crate::envelope::ServiceKind;
 use crate::envelope::kind::EnvelopeKind;
+use crate::envelope::{ServiceKind, ServiceTypeTrait};
 
 /// Payload знает свой сервис и свой wire-kind.
 ///
@@ -17,7 +17,9 @@ use crate::envelope::kind::EnvelopeKind;
 /// заголовка, поэтому десериализация payload'а всегда идёт через этот метод.
 pub trait EnvelopePayload: Serialize + Send + Sync + 'static {
     /// Сервис, к которому относится payload.
-    const SERVICE: ServiceKind;
+    type Service: ServiceTypeTrait;
+
+    const SERVICE: ServiceKind = Self::Service::SERVICE;
 
     /// Wire-kind этого payload'а.
     fn envelope_kind(&self) -> EnvelopeKind;

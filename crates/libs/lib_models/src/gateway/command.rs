@@ -5,10 +5,13 @@ use lib_protocol::{ResumeSecret, identifiers::StreamId};
 use lib_quic::stream::opened::WantedStream;
 use serde::Deserialize;
 
-use crate::{gateway::ProtocolVersions, stream_type::StreamType};
+use crate::{
+    gateway::{GatewayService, ProtocolVersions},
+    stream_type::StreamType,
+};
 
 crate::define_service_command! {
-    service: Gateway,
+    service: GatewayService,
 
     #[derive(Debug, Clone)]
     pub enum GatewayCommand => pub enum GatewayCommandType {

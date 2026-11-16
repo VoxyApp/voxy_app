@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use lib_auth::token::keystore::KeyStore;
 use lib_protocol::PermMask;
 use lib_protocol::bytes::Bytes;
-use lib_protocol::envelope::{EnvelopeKind, EnvelopePayload, ServiceKind};
+use lib_protocol::envelope::{EnvelopeKind, EnvelopePayload, ServiceKind, ServiceTypeTrait};
 use lib_protocol::identifiers::{ConnectionId, IdUuid, StreamId, UserId};
 use lib_quic::stream::Kind;
 use lib_quic::{RecvStream, SendStream, Session};
@@ -49,8 +49,13 @@ pub struct MockControlIn(pub u32);
 
 pub const SERVICE: ServiceKind = ServiceKind(0);
 
-impl EnvelopePayload for MockControlIn {
+pub struct MockService;
+impl ServiceTypeTrait for MockService {
     const SERVICE: ServiceKind = SERVICE;
+}
+
+impl EnvelopePayload for MockControlIn {
+    type Service = MockService;
 
     fn envelope_kind(&self) -> EnvelopeKind {
         EnvelopeKind::from_command(0)
@@ -72,7 +77,7 @@ impl EnvelopePayload for MockControlIn {
 pub struct MockControlOut(pub u32);
 
 impl EnvelopePayload for MockControlOut {
-    const SERVICE: ServiceKind = SERVICE;
+    type Service = MockService;
 
     fn envelope_kind(&self) -> EnvelopeKind {
         EnvelopeKind::from_event(0)
@@ -93,7 +98,7 @@ impl EnvelopePayload for MockControlOut {
 pub struct MockStreamCommand(pub u32);
 
 impl EnvelopePayload for MockStreamCommand {
-    const SERVICE: ServiceKind = SERVICE;
+    type Service = MockService;
 
     fn envelope_kind(&self) -> EnvelopeKind {
         EnvelopeKind::from_command(0)
@@ -114,7 +119,7 @@ impl EnvelopePayload for MockStreamCommand {
 pub struct MockStreamEvent(pub u32);
 
 impl EnvelopePayload for MockStreamEvent {
-    const SERVICE: ServiceKind = SERVICE;
+    type Service = MockService;
 
     fn envelope_kind(&self) -> EnvelopeKind {
         EnvelopeKind::from_event(0)

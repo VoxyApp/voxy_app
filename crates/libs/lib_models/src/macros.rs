@@ -26,7 +26,7 @@
 #[macro_export]
 macro_rules! define_service_command {
     (
-        service: $service:ident,
+        service: $service:path,
         $(#[$enum_meta:meta])*
         $vis:vis enum $name:ident => $kind_vis:vis enum $kind_name:ident {
             unknown_error: $error_variant:ident
@@ -87,7 +87,7 @@ macro_rules! define_service_command {
 
             #[inline]
             pub const fn service(&self) -> lib_protocol::envelope::ServiceKind {
-                crate::ServiceType::$service.kind()
+                <$service as lib_protocol::envelope::ServiceTypeTrait>::SERVICE
             }
 
             #[inline]
@@ -115,8 +115,7 @@ macro_rules! define_service_command {
 
         // 6. EnvelopePayload
         impl lib_protocol::envelope::EnvelopePayload for $name {
-            const SERVICE: lib_protocol::envelope::ServiceKind =
-                crate::ServiceType::$service.kind();
+            type Service = $service;
 
             #[inline]
             fn envelope_kind(&self) -> lib_protocol::envelope::EnvelopeKind {
@@ -178,7 +177,7 @@ macro_rules! define_service_command {
 #[macro_export]
 macro_rules! define_service_event {
     (
-        service: $service:ident,
+        service: $service:path,
         $(#[$enum_meta:meta])*
         $vis:vis enum $name:ident => $kind_vis:vis enum $kind_name:ident {
             unknown_error: $error_variant:ident
@@ -231,6 +230,7 @@ macro_rules! define_service_event {
 
         // 4. kind / service / as_kind
         impl $name {
+
             pub const fn kind(&self) -> $kind_name {
                 match self {
                     $( Self::$variant { .. } => $kind_name::$variant, )*
@@ -239,7 +239,7 @@ macro_rules! define_service_event {
 
             #[inline]
             pub const fn service(&self) -> lib_protocol::envelope::ServiceKind {
-                crate::ServiceType::$service.kind()
+                <$service as lib_protocol::envelope::ServiceTypeTrait>::SERVICE
             }
 
             #[inline]
@@ -267,8 +267,7 @@ macro_rules! define_service_event {
 
         // 6. EnvelopePayload
         impl lib_protocol::envelope::EnvelopePayload for $name {
-            const SERVICE: lib_protocol::envelope::ServiceKind =
-                crate::ServiceType::$service.kind();
+            type Service = $service;
 
             #[inline]
             fn envelope_kind(&self) -> lib_protocol::envelope::EnvelopeKind {

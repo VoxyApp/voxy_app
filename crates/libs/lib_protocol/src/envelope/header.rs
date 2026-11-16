@@ -309,7 +309,10 @@ mod tests {
     use super::*;
     use crate::{
         Envelope,
-        envelope::test::{ChatCommand, ChatCommandType, ChatTarget, SERVICE},
+        envelope::{
+            ServiceTypeTrait,
+            test::{Chat, ChatCommand, ChatCommandType, ChatTarget},
+        },
         identifiers::{ChannelId, IdUuid, RequestId},
     };
     use bytes::Bytes;
@@ -336,7 +339,7 @@ mod tests {
         assert_eq!(header.request_id, request_id);
         assert_eq!(header.timestamp, envelope.timestamp);
         assert_eq!(header.version, envelope.version);
-        assert_eq!(header.service, SERVICE);
+        assert_eq!(header.service, Chat::SERVICE);
         assert_eq!(
             header.kind,
             EnvelopeKind::from_command(ChatCommandType::Send as u8)

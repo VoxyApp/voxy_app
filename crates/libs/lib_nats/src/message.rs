@@ -198,7 +198,7 @@ impl Serialize for SenderId {
 // `S` — Core или JetStream (наличие ack-контекста).
 
 pub trait NatsMessageTopic: EnvelopePayload {
-    type Topics: ServiceTopics;
+    type Topics: ServiceTopics<Service = Self::Service>;
 }
 
 #[derive(Debug, Clone)]
@@ -231,14 +231,15 @@ pub struct NatsMessageHeader {
 impl<S: MessageState, T: NatsMessageTopic> NatsMessage<T, S> {
     #[inline]
     pub fn new_command(
-        target: ServiceKind,
         sender: SenderId,
         recipient: RecipientId,
         envelope: Envelope<T>,
     ) -> Result<Self, crate::Error> {
+        use lib_protocol::envelope::ServiceTypeTrait;
+
         let data = Bytes::from(lib_protocol::encode(&envelope)?);
         Ok(Self {
-            target,
+            target: T::Service::SERVICE,
             sender,
             recipient,
             msg_type: NatsMessageType::Command,
@@ -250,14 +251,15 @@ impl<S: MessageState, T: NatsMessageTopic> NatsMessage<T, S> {
 
     #[inline]
     pub fn new_event(
-        target: ServiceKind,
         sender: SenderId,
         recipient: RecipientId,
         envelope: Envelope<T>,
     ) -> Result<Self, crate::Error> {
+        use lib_protocol::envelope::ServiceTypeTrait;
+
         let data = Bytes::from(lib_protocol::encode(&envelope)?);
         Ok(Self {
-            target,
+            target: T::Service::SERVICE,
             sender,
             recipient,
             msg_type: NatsMessageType::Event,
@@ -839,7 +841,6 @@ mod tests {
         let user_id = UserId::from_u128(123);
 
         let nats_msg = NatsMessage::<_, Core>::new_command(
-            SERVICE,
             sender,
             RecipientId::UserId(user_id),
             make_send_envelope(),
@@ -862,7 +863,6 @@ mod tests {
         let user_id = UserId::from_u128(123);
 
         let nats_msg = NatsMessage::<_, Core>::new_command(
-            SERVICE,
             sender,
             RecipientId::UserId(user_id),
             make_send_envelope(),
@@ -894,13 +894,9 @@ mod tests {
         let envelope = make_send_envelope();
         let envelope_bytes_len = lib_protocol::encode(&envelope).unwrap().len();
 
-        let nats_msg = NatsMessage::<_, Core>::new_command(
-            SERVICE,
-            sender,
-            RecipientId::UserId(user_id),
-            envelope,
-        )
-        .unwrap();
+        let nats_msg =
+            NatsMessage::<_, Core>::new_command(sender, RecipientId::UserId(user_id), envelope)
+                .unwrap();
 
         let bytes = encode(&nats_msg).unwrap();
         println!("NatsMessage size: {} bytes", bytes.len());
@@ -916,7 +912,6 @@ mod tests {
         let user_id = UserId::from_u128(123);
 
         let nats_msg = NatsMessage::<_, Core>::new_command(
-            SERVICE,
             sender,
             RecipientId::UserId(user_id),
             make_send_envelope(),
@@ -977,7 +972,6 @@ mod tests {
         let cid = ConnectionId::from_parts(user_id, session_id);
 
         let msg = NatsMessage::<_, Core>::new_command(
-            SERVICE,
             SenderId::None,
             RecipientId::ConnectionId(cid),
             make_send_envelope(),

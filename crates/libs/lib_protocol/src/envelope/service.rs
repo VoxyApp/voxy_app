@@ -43,9 +43,13 @@ impl<'de> Deserialize<'de> for ServiceKind {
     }
 }
 
-/// Marker trait tying a service to its `(Command, Event)` payload pair.
-pub trait ServiceTrait: Send + Sync + 'static {
+/// Type-level identity сервиса. Одна unit-структура на сервис.
+pub trait ServiceTypeTrait: Send + Sync + 'static {
     const SERVICE: ServiceKind;
+}
+
+/// Marker trait tying a service to its `(Command, Event)` payload pair.
+pub trait ServiceTrait: ServiceTypeTrait {
     type Command: EnvelopePayload;
     type Event: EnvelopePayload;
 }

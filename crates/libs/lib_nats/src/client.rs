@@ -275,34 +275,12 @@ impl NatsClient {
 impl NatsClient {
     // ==================== ПУБЛИКАЦИЯ ====================
 
-    pub async fn send<T: NatsMessageTopic>(&mut self, msg: &NatsMessage<T, Core>) -> Result<()> {
-        self.send_raw::<T::Topics, _>(msg).await
-    }
-
-    pub async fn send_js<T: NatsMessageTopic>(
-        &mut self,
-        msg: &NatsMessage<T, JetStream>,
-    ) -> Result<()> {
-        self.send_js_raw::<T::Topics, _>(msg).await
-    }
-
     /// Отправить NatsMessage в Core NATS.
     ///
     /// `K` — маркер топиков сервиса-получателя. Соответствие
     /// `msg.target` и `K::KIND` проверяется в debug-сборках.
-    pub async fn send_raw<K: ServiceTopics, T>(
-        &mut self,
-        msg: &NatsMessage<T, Core>,
-    ) -> Result<()> {
-        debug_assert_eq!(
-            msg.target,
-            K::KIND,
-            "topic marker mismatch: message targets {:?}, but K describes {:?}",
-            msg.target,
-            K::KIND
-        );
-
-        let topic = K::topic_for(msg.msg_type);
+    pub async fn send<T: NatsMessageTopic>(&mut self, msg: &NatsMessage<T, Core>) -> Result<()> {
+        let topic = T::Topics::topic_for(msg.msg_type);
 
         debug!("publishing core message to {topic}");
 
@@ -316,19 +294,11 @@ impl NatsClient {
     }
 
     /// Отправить NatsMessage в JetStream (с сохранением)
-    pub async fn send_js_raw<K: ServiceTopics, T>(
+    pub async fn send_js<T: NatsMessageTopic>(
         &mut self,
         msg: &NatsMessage<T, JetStream>,
     ) -> Result<()> {
-        debug_assert_eq!(
-            msg.target,
-            K::KIND,
-            "topic marker mismatch: message targets {:?}, but K describes {:?}",
-            msg.target,
-            K::KIND
-        );
-
-        let topic = K::js_topic_for(msg.msg_type);
+        let topic = T::Topics::js_topic_for(msg.msg_type);
 
         debug!("publishing js message to {topic}");
 

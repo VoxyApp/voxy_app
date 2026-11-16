@@ -124,8 +124,7 @@ async fn main() -> Result<()> {
         // kind берётся из payload через EnvelopePayload
         let envelope = Envelope::new(cmd);
 
-        let nats_msg =
-            NatsMessage::new_command(tests::CHAT, sender, RecipientId::UserId(user_id), envelope)?;
+        let nats_msg = NatsMessage::new_command(sender, RecipientId::UserId(user_id), envelope)?;
 
         nats_client.send_js(&nats_msg).await?;
         info!("💬 Команда #{} отправлена", i);
@@ -138,7 +137,6 @@ async fn main() -> Result<()> {
         user_id,
     };
     let typing_msg = NatsMessage::new_event(
-        tests::CHAT,
         sender,
         RecipientId::UserId(user_id),
         Envelope::new(typing_evt),
@@ -149,7 +147,6 @@ async fn main() -> Result<()> {
     // Отправляем событие "зашёл"
     let join_evt = ChatEvent::Joined { target, user_id };
     let join_msg = NatsMessage::new_event(
-        tests::CHAT,
         sender,
         RecipientId::UserId(user_id),
         Envelope::new(join_evt),

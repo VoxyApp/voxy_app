@@ -1,5 +1,6 @@
 //! События VoiceControl
 
+use crate::voice_control::VoiceControlService;
 use lib_protocol::{Identity, SourceKind, identifiers::RequestId};
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +83,7 @@ impl std::fmt::Display for ErrorCode {
 }
 
 crate::define_service_event! {
-    service: Sfu,
+    service: VoiceControlService,
 
     #[derive(Debug, Clone)]
     pub enum VoiceControlEvent => pub enum VoiceControlEventType {

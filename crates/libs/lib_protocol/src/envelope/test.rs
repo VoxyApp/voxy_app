@@ -3,11 +3,14 @@ use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
 use crate::{
-    envelope::{EnvelopePayload, ServiceKind},
+    envelope::{EnvelopePayload, ServiceKind, ServiceTypeTrait},
     identifiers::{ChannelId, ChatId, GuildId, MessageId, UserId},
 };
 
-pub const SERVICE: ServiceKind = ServiceKind::new(1);
+pub struct Chat;
+impl ServiceTypeTrait for Chat {
+    const SERVICE: ServiceKind = ServiceKind::new(1);
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ChatType {
@@ -102,7 +105,7 @@ impl serde::Serialize for ChatCommand {
 }
 
 impl EnvelopePayload for ChatCommand {
-    const SERVICE: ServiceKind = SERVICE;
+    type Service = Chat;
 
     #[inline]
     fn envelope_kind(&self) -> super::EnvelopeKind {
@@ -238,7 +241,7 @@ impl serde::Serialize for ChatEvent {
 }
 
 impl EnvelopePayload for ChatEvent {
-    const SERVICE: ServiceKind = SERVICE;
+    type Service = Chat;
 
     #[inline]
     fn envelope_kind(&self) -> super::EnvelopeKind {

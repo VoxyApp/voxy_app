@@ -11,14 +11,17 @@ pub use event::{ChatEvent, ChatEventType, ChatTarget};
 pub use kind::*;
 pub use message::ChatMessage;
 
-use lib_protocol::envelope::{ServiceKind, ServiceTrait};
+use lib_protocol::envelope::{ServiceKind, ServiceTrait, ServiceTypeTrait};
 
 use crate::ServiceType;
 
 pub struct ChatService;
 
 impl ServiceTrait for ChatService {
-    const SERVICE: ServiceKind = ServiceType::Chat.kind();
     type Command = ChatCommand;
     type Event = ChatEvent;
+}
+
+impl ServiceTypeTrait for ChatService {
+    const SERVICE: ServiceKind = ServiceType::Chat.kind();
 }

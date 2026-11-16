@@ -1,5 +1,6 @@
 //! Команды чата
 
+use crate::chat::ChatService;
 use bytes::Bytes;
 use lib_protocol::identifiers::{ChannelId, ChatId, GuildId, MessageId, UserId};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ pub enum ChatType {
 }
 
 crate::define_service_command! {
-    service: Chat,
+    service: ChatService,
 
     #[derive(Debug, Clone)]
     pub enum ChatCommand => pub enum ChatCommandType {

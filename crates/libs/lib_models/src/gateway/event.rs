@@ -1,6 +1,7 @@
 //! События Gateway
 
 use crate::StreamType;
+use crate::gateway::GatewayService;
 use bytes::Bytes;
 use lib_protocol::{
     HeartbeatKind, PermMask, ResumeSecret,
@@ -41,7 +42,7 @@ impl ProtocolVersions {
 }
 
 crate::define_service_event! {
-    service: Gateway,
+    service: GatewayService,
 
     #[derive(Debug, Clone)]
     pub enum GatewayEvent => pub enum GatewayEventType {

@@ -1,5 +1,6 @@
 //! События чата
 
+use crate::chat::ChatService;
 use bytes::Bytes;
 use lib_protocol::identifiers::{ChannelId, ChatId, GuildId, MessageId, UserId};
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,7 @@ impl ChatTarget {
 }
 
 crate::define_service_event! {
-    service: Chat,
+    service: ChatService,
 
     #[derive(Debug, Clone)]
     pub enum ChatEvent => pub enum ChatEventType {

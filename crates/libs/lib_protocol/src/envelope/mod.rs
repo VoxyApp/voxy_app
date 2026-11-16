@@ -11,7 +11,7 @@ mod service;
 pub use header::{EnvelopeHeader, EnvelopeHeaderError};
 pub use kind::EnvelopeKind;
 pub use payload::EnvelopePayload;
-pub use service::{ServiceKind, ServiceTrait};
+pub use service::{ServiceKind, ServiceTrait, ServiceTypeTrait};
 
 use crate::identifiers::{IdUuid, RequestId};
 use bytes::Bytes;
@@ -46,7 +46,7 @@ impl<T: EnvelopePayload> Envelope<T> {
             request_id: RequestId::now_v7(),
             timestamp: Timestamp::now(),
             version: crate::PROTOCOL_VERSION,
-            service: T::SERVICE,
+            service: T::Service::SERVICE,
             kind: payload.envelope_kind(),
             payload,
         }
@@ -58,7 +58,7 @@ impl<T: EnvelopePayload> Envelope<T> {
             request_id,
             timestamp: Timestamp::now(),
             version: crate::PROTOCOL_VERSION,
-            service: T::SERVICE,
+            service: T::Service::SERVICE,
             kind: payload.envelope_kind(),
             payload,
         }
@@ -246,7 +246,7 @@ mod tests {
     use crate::PROTOCOL_VERSION;
     use crate::codec::{decode, encode};
     use crate::envelope::test::{
-        ChatCommand, ChatCommandType, ChatEvent, ChatEventType, ChatTarget, SERVICE,
+        Chat, ChatCommand, ChatCommandType, ChatEvent, ChatEventType, ChatTarget,
     };
     use crate::identifiers::{ChannelId, IdUuid};
     use bytes::Bytes;
@@ -269,7 +269,7 @@ mod tests {
 
         let envelope = Envelope::new(cmd);
 
-        assert_eq!(envelope.service, SERVICE);
+        assert_eq!(envelope.service, Chat::SERVICE);
         assert_eq!(
             envelope.kind,
             EnvelopeKind::from_command(ChatCommandType::Send as u8)
@@ -288,7 +288,7 @@ mod tests {
 
         let envelope = Envelope::new(event);
 
-        assert_eq!(envelope.service, SERVICE);
+        assert_eq!(envelope.service, Chat::SERVICE);
         assert_eq!(
             envelope.kind,
             EnvelopeKind::from_event(ChatEventType::Typing as u8)
@@ -340,7 +340,7 @@ mod tests {
         });
 
         assert_eq!(response.request_id, request_id);
-        assert_eq!(response.service, SERVICE);
+        assert_eq!(response.service, Chat::SERVICE);
         assert_eq!(response.kind, kind);
         assert_eq!(response.payload.id, 6);
     }
@@ -412,7 +412,7 @@ mod tests {
 
         let raw = Envelope::<Bytes>::from_raw_bytes(&bytes).unwrap();
 
-        assert_eq!(raw.service, SERVICE);
+        assert_eq!(raw.service, Chat::SERVICE);
         assert_eq!(
             raw.kind,
             EnvelopeKind::from_command(ChatCommandType::Send as u8)

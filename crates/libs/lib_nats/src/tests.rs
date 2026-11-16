@@ -1,12 +1,12 @@
 use bytes::Bytes;
-use lib_protocol::envelope::{EnvelopeKind, EnvelopePayload, ServiceKind};
+use lib_protocol::envelope::{EnvelopeKind, EnvelopePayload, ServiceKind, ServiceTypeTrait};
 use lib_protocol::identifiers::{ChannelId, UserId};
 
 use crate::message::NatsMessageTopic;
 use crate::service_topics;
 
 pub struct ChatTopics;
-service_topics!(ChatTopics, CHAT, "chat");
+service_topics!(ChatTopics, Chat, "chat");
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChatTarget {
@@ -99,14 +99,17 @@ impl ChatEvent {
     }
 }
 
-pub const CHAT: ServiceKind = ServiceKind::new(1);
+pub struct Chat;
+impl ServiceTypeTrait for Chat {
+    const SERVICE: ServiceKind = ServiceKind::new(1);
+}
 
 // ============================================================
 // EnvelopePayload
 // ============================================================
 
 impl EnvelopePayload for ChatCommand {
-    const SERVICE: ServiceKind = CHAT;
+    type Service = Chat;
 
     #[inline]
     fn envelope_kind(&self) -> EnvelopeKind {
@@ -186,7 +189,7 @@ impl serde::Serialize for ChatCommand {
 }
 
 impl EnvelopePayload for ChatEvent {
-    const SERVICE: ServiceKind = CHAT;
+    type Service = Chat;
 
     #[inline]
     fn envelope_kind(&self) -> EnvelopeKind {
