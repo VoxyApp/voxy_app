@@ -1,10 +1,12 @@
+// ./examples/nats.rs
+
 use bytes::Bytes;
 use futures::StreamExt;
-use lib_models::chat::{ChatCommand, ChatEvent, ChatTarget};
-use lib_nats::message::{Core, NatsMessage, RecipientId, SenderId};
+use lib_nats::message::{NatsMessage, RecipientId, SenderId};
 use lib_nats::{Error, NatsClient, Result};
+use lib_protocol::envelope::ServiceKind;
 use lib_protocol::identifiers::{ChannelId, IdUuid, UserId};
-use lib_protocol::{Envelope, ServiceType, encode};
+use lib_protocol::{Envelope, encode};
 use lib_utils::time::Duration;
 use tokio::task;
 use tracing::{error, info};
@@ -23,6 +25,12 @@ use tokio_with_wasm as tokio;
 )))]
 use tokio;
 
+// ============================================================
+// Локальные модели чата (вместо lib_models::chat)
+// ============================================================
+
+use lib_nats::tests::{ChatCommand, ChatEvent, ChatTarget, ChatTopics};
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
@@ -40,14 +48,7 @@ async fn main() -> Result<()> {
     // ===== 1. STREAM =====
     let stream_name = "chat-messages";
     let _stream = nats_client
-        .get_or_create_stream(
-            stream_name,
-            vec![
-                ServiceType::Chat.command_topic().to_string(),
-                ServiceType::Chat.event_topic().to_string(),
-            ],
-            Duration::from_secs(30 * 24 * 60 * 60),
-        )
+        .get_or_create_stream_for::<ChatTopics>(stream_name, Duration::from_secs(30 * 24 * 60 * 60))
         .await?;
 
     info!("📦 Stream '{}' готов", stream_name);
@@ -58,12 +59,7 @@ async fn main() -> Result<()> {
         tokio::time::sleep(Duration::from_millis(500)).await;
         info!("📜 Загружаем историю...");
         if let Err(e) = nats_client_js
-            .fetch_history(
-                stream_name,
-                ServiceType::Chat.command_topic(),
-                100,
-                handle_history_message,
-            )
+            .fetch_history_for::<ChatTopics, _, _>(stream_name, 100, handle_history_message)
             .await
         {
             error!("❌ Ошибка чтения истории: {}", e);
@@ -73,10 +69,7 @@ async fn main() -> Result<()> {
     // ===== 3. ПОДПИСКА НА СОБЫТИЯ =====
     let nats_client_events = nats_client.clone();
     let _event_handler = task::spawn(async move {
-        let mut subscriber = match nats_client_events
-            .subscribe_to_events(ServiceType::Chat)
-            .await
-        {
+        let mut subscriber = match nats_client_events.subscribe_to_events::<ChatTopics>().await {
             Ok(sub) => sub,
             Err(e) => {
                 error!("❌ Ошибка подписки: {}", e);
@@ -87,28 +80,21 @@ async fn main() -> Result<()> {
         info!("👀 Следим за событиями...");
 
         while let Some(msg) = subscriber.next().await {
-            match NatsMessage::<Core>::from_bytes(msg.payload) {
+            match NatsMessage::<Bytes>::from_bytes(msg.payload) {
                 Ok(nats_msg) => {
                     info!(
                         "⚡ [target:{:?}, recipient:{:?}, type:{:?}] size={}",
                         nats_msg.target,
                         nats_msg.recipient,
                         nats_msg.msg_type,
-                        nats_msg.payload.len()
+                        nats_msg.as_bytes().len()
                     );
 
-                    // Декодируем внутренний Envelope (только заголовок)
-                    match Envelope::<Bytes>::from_raw_bytes(&nats_msg.payload) {
-                        Ok(envelope) => {
-                            info!(
-                                "   └─ Envelope: kind={:?}, request_id={}",
-                                envelope.kind, envelope.request_id
-                            );
-                        }
-                        Err(e) => {
-                            info!("   └─ Failed to decode envelope: {}", e);
-                        }
-                    }
+                    info!(
+                        "   └─ Envelope: kind={:?}, request_id={}",
+                        nats_msg.kind(),
+                        nats_msg.request_id()
+                    );
                 }
                 Err(e) => {
                     info!("⚡ error: {}", e);
@@ -128,52 +114,48 @@ async fn main() -> Result<()> {
     // Отправляем команды (сохранятся в JetStream)
     for i in 1..=3u64 {
         let cmd = ChatCommand::Send {
-            target,
+            target: target.clone(),
             content: Bytes::from(format!("Привет! Это сообщение #{}", i)),
             reply_to: None,
             nonce: 1000 + i,
         };
 
-        // kind берётся из payload через IntoEnvelopeKind
+        // kind берётся из payload через EnvelopePayload
         let envelope = Envelope::new(cmd);
-        let envelope_bytes = encode(&envelope).unwrap();
 
-        let nats_msg = NatsMessage::new_command(
-            ServiceType::Chat,
-            sender,
-            RecipientId::UserId(user_id),
-            Bytes::from(envelope_bytes),
-        );
+        let nats_msg =
+            NatsMessage::new_command(chat::KIND, sender, RecipientId::UserId(user_id), envelope)?;
 
-        nats_client.send_js(&nats_msg).await?;
+        // turbofish: сначала T (тип payload), потом K (маркер топиков) —
+        // такой порядок в текущей сигнатуре send_js<T, K>
+        nats_client.send_js::<ChatTopics, _>(&nats_msg).await?;
         info!("💬 Команда #{} отправлена", i);
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
     // Отправляем событие "печатает"
-    let typing_evt = ChatEvent::Typing { target, user_id };
-    let typing_envelope = Envelope::new(typing_evt);
-    let typing_bytes = encode(&typing_envelope).unwrap();
-    let typing_nats = NatsMessage::new_event(
-        ServiceType::Chat,
+    let typing_evt = ChatEvent::Typing {
+        target: target.clone(),
+        user_id,
+    };
+    let typing_msg = NatsMessage::new_event(
+        chat::KIND,
         sender,
         RecipientId::UserId(user_id),
-        Bytes::from(typing_bytes),
-    );
-    nats_client.send(&typing_nats).await?;
+        Envelope::new(typing_evt),
+    )?;
+    nats_client.send::<ChatTopics, _>(&typing_msg).await?;
     info!("✏️ Событие 'печатает' отправлено");
 
     // Отправляем событие "зашёл"
     let join_evt = ChatEvent::Joined { target, user_id };
-    let join_envelope = Envelope::new(join_evt);
-    let join_bytes = encode(&join_envelope).unwrap();
-    let join_nats = NatsMessage::new_event(
-        ServiceType::Chat,
+    let join_msg = NatsMessage::new_event(
+        chat::KIND,
         sender,
         RecipientId::UserId(user_id),
-        Bytes::from(join_bytes),
-    );
-    nats_client.send(&join_nats).await?;
+        Envelope::new(join_evt),
+    )?;
+    nats_client.send::<ChatTopics, _>(&join_msg).await?;
     info!("🚪 Событие 'зашел' отправлено");
 
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -182,14 +164,14 @@ async fn main() -> Result<()> {
 }
 
 async fn handle_history_message(msg: async_nats::jetstream::Message) -> Result<()> {
-    match NatsMessage::<Core>::from_bytes(msg.payload.clone()) {
+    match NatsMessage::<Bytes>::from_bytes(msg.payload.clone()) {
         Ok(nats_msg) => {
             info!(
                 "📜 [target:{:?}, recipient:{:?}, type:{:?}] size={}",
                 nats_msg.target,
                 nats_msg.recipient,
                 nats_msg.msg_type,
-                nats_msg.payload.len()
+                nats_msg.as_bytes().len()
             );
         }
         Err(e) => {

@@ -1,5 +1,6 @@
 #![allow(async_fn_in_trait)]
 
+use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use lib_protocol::handler::Handler;
 use tracing::error;
@@ -10,11 +11,11 @@ use crate::{
 };
 
 pub trait CoreMessageHandler: Sized + Send + Sync + 'static {
-    async fn handle(&mut self, msg: NatsMessage<Core>) -> Result<()>;
+    async fn handle(&mut self, msg: NatsMessage<Bytes, Core>) -> Result<()>;
 }
 
 pub trait JetStreamMessageHandler: Sized + Send + Sync + 'static {
-    async fn handle(&mut self, msg: NatsMessage<JetStream>) -> Result<()>;
+    async fn handle(&mut self, msg: NatsMessage<Bytes, JetStream>) -> Result<()>;
 }
 
 // ========== JETSTREAM CONSUMER ==========
@@ -71,7 +72,7 @@ impl<H: JetStreamMessageHandler> JsConsumer<H> {
 
 impl<H: JetStreamMessageHandler> Handler for JsConsumer<H> {
     type Error = Error;
-    type Message = NatsMessage<JetStream>;
+    type Message = NatsMessage<Bytes, JetStream>;
 
     async fn handle(&mut self, message: Self::Message) -> Result<bool> {
         self.handler.handle(message).await?;
@@ -87,13 +88,14 @@ impl<H: JetStreamMessageHandler> Handler for JsConsumer<H> {
 
         match messages.try_next().await {
             Ok(Some(js_msg)) => {
-                let nats_msg = NatsMessage::from_jetstream(
+                let nats_msg = NatsMessage::<Bytes, JetStream>::from_jetstream(
                     self.ctx.clone(),
                     self.stream_name.clone(),
                     self.durable_name.clone(),
                     js_msg,
                 )
-                .await?;
+                .await
+                .map_err(|e| Error::HeaderParse(e.to_string()))?;
 
                 Ok(Some(nats_msg))
             }
@@ -137,7 +139,7 @@ impl<H: CoreMessageHandler> CoreConsumer<H> {
 
 impl<H: CoreMessageHandler> Handler for CoreConsumer<H> {
     type Error = Error;
-    type Message = NatsMessage<Core>;
+    type Message = NatsMessage<Bytes, Core>;
 
     async fn handle(&mut self, message: Self::Message) -> Result<bool> {
         self.handler.handle(message).await?;
@@ -147,7 +149,9 @@ impl<H: CoreMessageHandler> Handler for CoreConsumer<H> {
     async fn receive(&mut self) -> Result<Option<Self::Message>> {
         match self.subscriber.next().await {
             Some(msg) => {
-                let nats_msg = NatsMessage::<Core>::from_bytes(msg.payload)?;
+                // from_core сам распаковывает payload и парсит оба заголовка.
+                let nats_msg = NatsMessage::<Bytes, Core>::from_core(msg)
+                    .map_err(|e| Error::HeaderParse(e.to_string()))?;
                 Ok(Some(nats_msg))
             }
             None => Ok(None),

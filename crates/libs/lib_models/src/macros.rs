@@ -86,8 +86,8 @@ macro_rules! define_service_command {
             }
 
             #[inline]
-            pub const fn service(&self) -> lib_protocol::types::ServiceType {
-                lib_protocol::types::ServiceType::$service
+            pub const fn service(&self) -> lib_protocol::envelope::ServiceKind {
+                crate::ServiceType::$service.kind()
             }
 
             #[inline]
@@ -115,8 +115,8 @@ macro_rules! define_service_command {
 
         // 6. EnvelopePayload
         impl lib_protocol::envelope::EnvelopePayload for $name {
-            const SERVICE: lib_protocol::types::ServiceType =
-                lib_protocol::types::ServiceType::$service;
+            const SERVICE: lib_protocol::envelope::ServiceKind =
+                crate::ServiceType::$service.kind();
 
             #[inline]
             fn envelope_kind(&self) -> lib_protocol::envelope::EnvelopeKind {
@@ -238,8 +238,8 @@ macro_rules! define_service_event {
             }
 
             #[inline]
-            pub const fn service(&self) -> lib_protocol::types::ServiceType {
-                lib_protocol::types::ServiceType::$service
+            pub const fn service(&self) -> lib_protocol::envelope::ServiceKind {
+                crate::ServiceType::$service.kind()
             }
 
             #[inline]
@@ -267,8 +267,8 @@ macro_rules! define_service_event {
 
         // 6. EnvelopePayload
         impl lib_protocol::envelope::EnvelopePayload for $name {
-            const SERVICE: lib_protocol::types::ServiceType =
-                lib_protocol::types::ServiceType::$service;
+            const SERVICE: lib_protocol::envelope::ServiceKind =
+                crate::ServiceType::$service.kind();
 
             #[inline]
             fn envelope_kind(&self) -> lib_protocol::envelope::EnvelopeKind {

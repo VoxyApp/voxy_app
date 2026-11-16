@@ -8,12 +8,22 @@ authors.workspace = true
 readme.workspace = true
 repository.workspace = true
 
+[[example]]
+name = "nats"
+required-features = ["dev"]
+
+
+[feature]
+default = []
+dev = ["lib_protocol/testing"]
+
 [lints]
 workspace = true
 
 [dependencies]
 # -- My libs
 lib_protocol = { workspace = true, features = ["types", "envelope", "codec", "handler"] }
+lib_utils = { workspace = true }
 
 # -- Tracing
 tracing = { workspace = true }
@@ -21,7 +31,6 @@ tracing = { workspace = true }
 # -- NATS
 async-nats = { workspace = true }
 futures = { workspace = true }
-lib_utils = { workspace = true }
 
 # -- Serialization
 serde = { workspace = true }
@@ -40,7 +49,6 @@ thiserror = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 tracing-subscriber = { workspace = true }
-lib_models = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["sync"] }

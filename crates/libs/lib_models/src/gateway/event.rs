@@ -1,5 +1,6 @@
 //! События Gateway
 
+use crate::StreamType;
 use bytes::Bytes;
 use lib_protocol::{
     HeartbeatKind, PermMask, ResumeSecret,
@@ -7,8 +8,6 @@ use lib_protocol::{
 };
 use lib_quic::stream::opened::OpenedStream;
 use serde::{Deserialize, Serialize};
-
-use crate::stream::StreamType;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]

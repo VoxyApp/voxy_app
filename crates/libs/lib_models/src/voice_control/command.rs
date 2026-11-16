@@ -4,7 +4,7 @@ use lib_protocol::{Identity, SourceKind};
 use serde::{Deserialize, Serialize};
 
 crate::define_service_command! {
-    service: VoiceControl,
+    service: Sfu,
 
     #[derive(Debug, Clone)]
     pub enum VoiceControlCommand => pub enum VoiceControlCommandType {

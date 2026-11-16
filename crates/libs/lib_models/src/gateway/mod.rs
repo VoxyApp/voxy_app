@@ -4,13 +4,14 @@ mod event;
 pub use command::{GatewayCommand, GatewayCommandType};
 pub use event::{AuthUpdateReason, GatewayEvent, GatewayEventType, ProtocolVersions};
 
-use lib_protocol::envelope::Service;
-use lib_protocol::types::ServiceType;
+use lib_protocol::envelope::{ServiceKind, ServiceTrait};
+
+use crate::ServiceType;
 
 pub struct GatewayService;
 
-impl Service for GatewayService {
-    const SERVICE: ServiceType = ServiceType::Gateway;
+impl ServiceTrait for GatewayService {
+    const SERVICE: ServiceKind = ServiceType::Gateway.kind();
     type Command = GatewayCommand;
     type Event = GatewayEvent;
 }

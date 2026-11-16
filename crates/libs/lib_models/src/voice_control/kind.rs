@@ -1,4 +1,4 @@
-use crate::stream::StreamType;
+use crate::StreamType;
 use lib_protocol::identifiers::StreamId;
 use lib_quic::{
     RecvStream, Result, SendStream, Session,

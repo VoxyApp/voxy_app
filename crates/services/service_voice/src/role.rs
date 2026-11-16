@@ -176,7 +176,7 @@ fn voice_control_from_wanted(wanted: &[WantedStream]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lib_models::stream::StreamType;
+    use lib_models::StreamType;
 
     fn wanted_n(kind: Kind, n: usize) -> Vec<WantedStream> {
         (0..n).map(|_| WantedStream::new(kind)).collect()

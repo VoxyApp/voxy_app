@@ -5,8 +5,8 @@ use lib_protocol::{Message, identifiers::IdUuid};
 
 #[tokio::test]
 async fn test_message_roundtrip() {
+    use lib_protocol::Envelope;
     use lib_protocol::identifiers::ChannelId;
-    use lib_protocol::{Envelope, ServiceType};
 
     // Создаем тестовое сообщение
     let channel_id = ChannelId::now_v7();

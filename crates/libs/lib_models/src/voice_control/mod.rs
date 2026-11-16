@@ -13,13 +13,14 @@ pub use event::{
 };
 pub use kind::*;
 
-use lib_protocol::envelope::Service;
-use lib_protocol::types::ServiceType;
+use lib_protocol::envelope::{ServiceKind, ServiceTrait};
+
+use crate::ServiceType;
 
 pub struct VoiceControlService;
 
-impl Service for VoiceControlService {
-    const SERVICE: ServiceType = ServiceType::VoiceControl;
+impl ServiceTrait for VoiceControlService {
+    const SERVICE: ServiceKind = ServiceType::Sfu.kind();
     type Command = VoiceControlCommand;
     type Event = VoiceControlEvent;
 }

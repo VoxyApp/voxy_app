@@ -4,18 +4,16 @@
 mod test;
 
 mod header;
-
-pub mod kind;
-pub mod payload;
-pub mod service;
+mod kind;
+mod payload;
+mod service;
 
 pub use header::{EnvelopeHeader, EnvelopeHeaderError};
 pub use kind::EnvelopeKind;
 pub use payload::EnvelopePayload;
-pub use service::Service;
+pub use service::{ServiceKind, ServiceTrait};
 
 use crate::identifiers::{IdUuid, RequestId};
-use crate::types::ServiceType;
 use bytes::Bytes;
 use lib_utils::time::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -32,7 +30,7 @@ pub struct Envelope<T> {
     pub request_id: RequestId,
     pub timestamp: Timestamp,
     pub version: u16,
-    pub service: ServiceType,
+    pub service: ServiceKind,
     pub kind: EnvelopeKind,
     pub payload: T,
 }
@@ -170,7 +168,7 @@ impl<'de, T: EnvelopePayload> Deserialize<'de> for Envelope<T> {
                 let version: u16 = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(2, &self))?;
-                let service: ServiceType = seq
+                let service: ServiceKind = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(3, &self))?;
                 let kind: EnvelopeKind = seq
@@ -198,7 +196,7 @@ impl<'de, T: EnvelopePayload> Deserialize<'de> for Envelope<T> {
                 let mut request_id: Option<RequestId> = None;
                 let mut timestamp: Option<Timestamp> = None;
                 let mut version: Option<u16> = None;
-                let mut service: Option<ServiceType> = None;
+                let mut service: Option<ServiceKind> = None;
                 let mut kind: Option<EnvelopeKind> = None;
                 let mut payload: Option<T> = None;
 
@@ -245,12 +243,12 @@ impl<'de, T: EnvelopePayload> Deserialize<'de> for Envelope<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PROTOCOL_VERSION;
     use crate::codec::{decode, encode};
     use crate::envelope::test::{
-        ChatCommand, ChatCommandType, ChatEvent, ChatEventType, ChatTarget,
+        ChatCommand, ChatCommandType, ChatEvent, ChatEventType, ChatTarget, SERVICE,
     };
     use crate::identifiers::{ChannelId, IdUuid};
-    use crate::{PROTOCOL_VERSION, types::ServiceType};
     use bytes::Bytes;
 
     #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -271,7 +269,7 @@ mod tests {
 
         let envelope = Envelope::new(cmd);
 
-        assert_eq!(envelope.service, ServiceType::Chat);
+        assert_eq!(envelope.service, SERVICE);
         assert_eq!(
             envelope.kind,
             EnvelopeKind::from_command(ChatCommandType::Send as u8)
@@ -290,7 +288,7 @@ mod tests {
 
         let envelope = Envelope::new(event);
 
-        assert_eq!(envelope.service, ServiceType::Chat);
+        assert_eq!(envelope.service, SERVICE);
         assert_eq!(
             envelope.kind,
             EnvelopeKind::from_event(ChatEventType::Typing as u8)
@@ -342,7 +340,7 @@ mod tests {
         });
 
         assert_eq!(response.request_id, request_id);
-        assert_eq!(response.service, ServiceType::Chat);
+        assert_eq!(response.service, SERVICE);
         assert_eq!(response.kind, kind);
         assert_eq!(response.payload.id, 6);
     }
@@ -414,7 +412,7 @@ mod tests {
 
         let raw = Envelope::<Bytes>::from_raw_bytes(&bytes).unwrap();
 
-        assert_eq!(raw.service, ServiceType::Chat);
+        assert_eq!(raw.service, SERVICE);
         assert_eq!(
             raw.kind,
             EnvelopeKind::from_command(ChatCommandType::Send as u8)

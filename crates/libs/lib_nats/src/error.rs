@@ -1,6 +1,6 @@
 //! Main Crate Error
 
-use lib_protocol::{ServiceType, envelope::kind::EnvelopeKind};
+use lib_protocol::envelope::{EnvelopeKind, ServiceKind};
 use thiserror::Error;
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -15,6 +15,9 @@ pub enum Error {
 
     #[error("NATS header error: {0}")]
     NatsHeader(#[from] crate::message::NatsHeaderError),
+
+    #[error("Message header parse failed: {0}")]
+    HeaderParse(String),
 
     // Ошибки подключения
     #[error("Failed to connect to NATS: {0}")]
@@ -53,7 +56,7 @@ pub enum Error {
 
     // Наши ошибки
     #[error("No route for {0:?}:{1:?}")]
-    NoRoute(ServiceType, EnvelopeKind),
+    NoRoute(ServiceKind, EnvelopeKind),
 
     #[error("Invalid header: {0}")]
     InvalidHeader(String),

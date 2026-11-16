@@ -2,17 +2,32 @@ use async_nats::{
     Client as NatsClientCore,
     jetstream::{self},
 };
+use bytes::Bytes;
 use futures::StreamExt;
+use lib_protocol::Encoder;
 use lib_utils::time::Duration;
 use tracing::{debug, error};
-
-use lib_protocol::{Encoder, ServiceType};
 
 use crate::{
     Error, Result,
     consumer::{CoreConsumer, CoreMessageHandler, JetStreamMessageHandler, JsConsumer},
-    message::{Core, MessageState, NatsMessage, NatsMessageType},
+    message::{Core, JetStream, MessageState, NatsMessage},
+    topic::ServiceTopics,
 };
+
+/// Generic-расширение клиента: привязывает маркер топиков `K` к набору
+/// методов, убирая turbofish с мест вызова.
+///
+/// Верхний слой (сервисные расширения типа `ChatExt`) строится на этом
+/// трейте через blanket impl — поэтому его можно реализовать для любого
+/// типа, включая моки в тестах.
+pub trait TopicsExt<K: ServiceTopics> {
+    /// Отправка через Core NATS (at-most-once).
+    async fn send_via<S: MessageState>(&mut self, msg: &NatsMessage<Bytes, S>) -> Result<()>;
+
+    /// Отправка через JetStream (попадает в стрим, переживает рестарт консюмера).
+    async fn send_js_via<S: MessageState>(&mut self, msg: &NatsMessage<Bytes, S>) -> Result<()>;
+}
 
 /// Высокоуровневый клиент для работы с NATS через NatsMessage
 pub struct NatsClient {
@@ -57,6 +72,24 @@ impl NatsClient {
         CoreConsumer::new(name, self, subject, handler).await
     }
 
+    /// Создать core-консумер, подписанный на команды сервиса `K`
+    pub async fn create_command_consumer_for<K: ServiceTopics, H: CoreMessageHandler>(
+        &self,
+        name: &str,
+        handler: H,
+    ) -> Result<CoreConsumer<H>> {
+        self.create_core_consumer(name, K::COMMAND, handler).await
+    }
+
+    /// Создать core-консумер, подписанный на все топики сервиса `K`
+    pub async fn create_service_consumer_for<K: ServiceTopics, H: CoreMessageHandler>(
+        &self,
+        name: &str,
+        handler: H,
+    ) -> Result<CoreConsumer<H>> {
+        self.create_core_consumer(name, K::ALL, handler).await
+    }
+
     pub async fn create_js_consumer<H: JetStreamMessageHandler>(
         &self,
         name: &str,
@@ -76,13 +109,36 @@ impl NatsClient {
         .await
     }
 
+    /// Создать JS-консумер, читающий команды сервиса `K` из потока `stream_name`
+    pub async fn create_js_consumer_for<K: ServiceTopics, H: JetStreamMessageHandler>(
+        &self,
+        name: &str,
+        stream_name: &str,
+        durable_name: &str,
+        handler: H,
+    ) -> Result<JsConsumer<H>> {
+        self.create_js_consumer(name, stream_name, K::JS_COMMAND, durable_name, handler)
+            .await
+    }
+
     // ==================== ПУБЛИКАЦИЯ ====================
 
-    /// Отправить NatsMessage в Core NATS
-    pub async fn send(&mut self, msg: &NatsMessage<Core>) -> Result<()> {
-        let topic = Self::topic_for(msg);
+    /// Отправить NatsMessage в Core NATS.
+    ///
+    /// `K` — маркер топиков сервиса-получателя. Соответствие
+    /// `msg.target` и `K::KIND` проверяется в debug-сборках.
+    pub async fn send<K: ServiceTopics, T>(&mut self, msg: &NatsMessage<T, Core>) -> Result<()> {
+        debug_assert_eq!(
+            msg.target,
+            K::KIND,
+            "topic marker mismatch: message targets {:?}, but K describes {:?}",
+            msg.target,
+            K::KIND
+        );
 
-        debug!("publishng core message to {topic}");
+        let topic = K::topic_for(msg.msg_type);
+
+        debug!("publishing core message to {topic}");
 
         let data = self.encoder.encode_to_bytes(msg)?;
 
@@ -94,72 +150,53 @@ impl NatsClient {
     }
 
     /// Отправить NatsMessage в JetStream (с сохранением)
-    pub async fn send_js(&mut self, msg: &NatsMessage<Core>) -> Result<()> {
-        let topic = Self::js_topic_for(msg);
+    pub async fn send_js<K: ServiceTopics, T>(
+        &mut self,
+        msg: &NatsMessage<T, JetStream>,
+    ) -> Result<()> {
+        debug_assert_eq!(
+            msg.target,
+            K::KIND,
+            "topic marker mismatch: message targets {:?}, but K describes {:?}",
+            msg.target,
+            K::KIND
+        );
 
-        debug!("publishng js message to {topic}");
+        let topic = K::js_topic_for(msg.msg_type);
+
+        debug!("publishing js message to {topic}");
 
         let data = self.encoder.encode_to_bytes(msg)?;
 
-        let ack = self
-            .js
+        self.nats
             .publish(topic, data)
             .await
-            .map_err(|e| Error::JetStreamPublishFailed(e.to_string()))?;
-
-        ack.await
-            .map_err(|e| Error::JetStreamAckFailed(e.to_string()))?;
+            .map_err(|e| Error::PublishFailed(e.to_string()))?;
         Ok(())
-    }
-
-    /// Определить топик для NatsMessage
-    const fn topic_for<S: MessageState>(msg: &NatsMessage<S>) -> &'static str {
-        match msg.msg_type {
-            NatsMessageType::Command => msg.target.command_topic(),
-            NatsMessageType::Event => msg.target.event_topic(),
-        }
-    }
-
-    /// Определить топик для js NatsMessage
-    const fn js_topic_for<S: MessageState>(msg: &NatsMessage<S>) -> &'static str {
-        // Только команды отправляем в JetStream
-        match msg.msg_type {
-            NatsMessageType::Command => msg.target.js_command_topic(),
-            NatsMessageType::Event => msg.target.js_event_topic(),
-        }
     }
 
     // ==================== ПОДПИСКИ ====================
 
-    /// Подписка на все сообщения сервиса (команды + события)
-    pub async fn subscribe_to_service(
-        &self,
-        service: ServiceType,
-    ) -> Result<async_nats::Subscriber> {
+    /// Подписка на все сообщения сервиса `K` (команды + события)
+    pub async fn subscribe_to_service<K: ServiceTopics>(&self) -> Result<async_nats::Subscriber> {
         self.nats
-            .subscribe(service.all_topics_pattern())
+            .subscribe(K::ALL)
             .await
             .map_err(|e| Error::SubscribeFailed(e.to_string()))
     }
 
-    /// Подписка только на команды сервиса
-    pub async fn subscribe_to_commands(
-        &self,
-        service: ServiceType,
-    ) -> Result<async_nats::Subscriber> {
+    /// Подписка только на команды сервиса `K`
+    pub async fn subscribe_to_commands<K: ServiceTopics>(&self) -> Result<async_nats::Subscriber> {
         self.nats
-            .subscribe(service.command_topic())
+            .subscribe(K::COMMAND)
             .await
             .map_err(|e| Error::SubscribeFailed(e.to_string()))
     }
 
-    /// Подписка только на события сервиса
-    pub async fn subscribe_to_events(
-        &self,
-        service: ServiceType,
-    ) -> Result<async_nats::Subscriber> {
+    /// Подписка только на события сервиса `K`
+    pub async fn subscribe_to_events<K: ServiceTopics>(&self) -> Result<async_nats::Subscriber> {
         self.nats
-            .subscribe(service.event_topic())
+            .subscribe(K::EVENT)
             .await
             .map_err(|e| Error::SubscribeFailed(e.to_string()))
     }
@@ -212,6 +249,17 @@ impl NatsClient {
         }
     }
 
+    /// Получить или создать stream для сервиса `K`
+    /// (subjects — все core-топики сервиса)
+    pub async fn get_or_create_stream_for<K: ServiceTopics>(
+        &self,
+        name: &str,
+        max_age: Duration,
+    ) -> Result<jetstream::stream::Stream> {
+        let subjects = vec![K::COMMAND.to_string(), K::EVENT.to_string()];
+        self.get_or_create_stream(name, subjects, max_age).await
+    }
+
     /// Создать consumer для чтения истории
     pub async fn create_history_consumer(
         &self,
@@ -233,6 +281,14 @@ impl NatsClient {
             })
             .await
             .map_err(|e| Error::CreateConsumerFailed(e.to_string()))
+    }
+
+    /// Создать consumer для чтения истории команд сервиса `K`
+    pub async fn create_history_consumer_for<K: ServiceTopics>(
+        &self,
+        stream_name: &str,
+    ) -> Result<jetstream::consumer::PullConsumer> {
+        self.create_history_consumer(stream_name, K::COMMAND).await
     }
 
     /// Прочитать историю сообщений
@@ -264,5 +320,20 @@ impl NatsClient {
         }
 
         Ok(())
+    }
+
+    /// Прочитать историю команд сервиса `K`
+    pub async fn fetch_history_for<K: ServiceTopics, F, Fut>(
+        &self,
+        stream_name: &str,
+        max_messages: usize,
+        handler: F,
+    ) -> Result<()>
+    where
+        F: FnMut(jetstream::Message) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        self.fetch_history(stream_name, K::COMMAND, max_messages, handler)
+            .await
     }
 }

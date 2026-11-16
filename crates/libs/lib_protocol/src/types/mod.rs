@@ -13,7 +13,6 @@ pub use identity::{Identity, Slot, Ssrc};
 pub use lang::Lang;
 pub use region::Region;
 pub use resume::{ResumeHash, ResumeSecret};
-pub use service_type::ServiceType;
 pub use source_kind::SourceKind;
 pub use trust_level::TrustLevel;
 
@@ -28,7 +27,6 @@ mod identity;
 mod lang;
 mod region;
 mod resume;
-mod service_type;
 mod source_kind;
 mod trust_level;
 

@@ -1,9 +1,10 @@
-use crate::stream::StreamType;
 use lib_protocol::identifiers::StreamId;
 use lib_quic::{
     RecvStream, Result, SendStream, Session,
     stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
 };
+
+use crate::stream_type::StreamType;
 
 pub type ChatReader = QuicStreamReader<ChatKind>;
 pub type ChatWriter = QuicStreamWriter<ChatKind>;

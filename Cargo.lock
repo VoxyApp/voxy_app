@@ -4153,6 +4153,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "lib_bus",
+ "lib_nats",
  "lib_protocol",
  "lib_quic",
  "lib_thread",
@@ -4173,7 +4174,6 @@ dependencies = [
  "chrono",
  "derive_more",
  "futures",
- "lib_models",
  "lib_protocol",
  "lib_utils",
  "serde",

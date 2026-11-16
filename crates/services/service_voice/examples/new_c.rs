@@ -7,8 +7,8 @@ use lib_auth::{
     token::{Token, payload::AccessPayload},
 };
 use lib_models::{
+    StreamType,
     gateway::{GatewayCommand, GatewayEvent, ProtocolVersions},
-    stream::StreamType,
     voice_control::{
         VoiceControlEvent, VoiceControlReader, VoiceControlStreamExt, VoiceControlWriter,
     },

@@ -82,7 +82,7 @@ impl std::fmt::Display for ErrorCode {
 }
 
 crate::define_service_event! {
-    service: VoiceControl,
+    service: Sfu,
 
     #[derive(Debug, Clone)]
     pub enum VoiceControlEvent => pub enum VoiceControlEventType {

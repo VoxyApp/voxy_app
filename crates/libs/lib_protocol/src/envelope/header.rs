@@ -4,9 +4,8 @@ use lib_utils::time::Timestamp;
 use thiserror::Error;
 
 use crate::{
-    envelope::kind::EnvelopeKind,
+    envelope::{ServiceKind, kind::EnvelopeKind},
     identifiers::{RequestId, UserId},
-    types::ServiceType,
 };
 
 /// Заголовок `Envelope`, разобранный из байт.
@@ -18,7 +17,7 @@ pub struct EnvelopeHeader {
     pub request_id: RequestId,
     pub timestamp: Timestamp,
     pub version: u16,
-    pub service: ServiceType,
+    pub service: ServiceKind,
     pub kind: EnvelopeKind,
 }
 
@@ -78,10 +77,9 @@ impl EnvelopeHeader {
         // 5. service
         let (service_val, consumed) = parse_integer(&bytes[offset..])?;
         offset += consumed;
-        let service_byte = u8::try_from(service_val)
-            .map_err(|_| EnvelopeHeaderError::InvalidServiceType(service_val as u8))?;
-        let service = ServiceType::try_from(service_byte)
-            .map_err(|_| EnvelopeHeaderError::InvalidServiceType(service_byte))?;
+        let service_u16 = u16::try_from(service_val)
+            .map_err(|_| EnvelopeHeaderError::InvalidServiceId(service_val))?;
+        let service = ServiceKind::new(service_u16);
 
         // 6. kind (сырой u16; диапазон команд/событий — 0x0000..=0x01FF)
         let (kind_val, consumed) = parse_integer(&bytes[offset..])?;
@@ -301,6 +299,9 @@ pub enum EnvelopeHeaderError {
 
     #[error("Invalid envelope kind: {0}")]
     InvalidKind(String),
+
+    #[error("Invalid service: {0}")]
+    InvalidServiceId(i64),
 }
 
 #[cfg(test)]
@@ -308,7 +309,7 @@ mod tests {
     use super::*;
     use crate::{
         Envelope,
-        envelope::test::{ChatCommand, ChatCommandType, ChatTarget},
+        envelope::test::{ChatCommand, ChatCommandType, ChatTarget, SERVICE},
         identifiers::{ChannelId, IdUuid, RequestId},
     };
     use bytes::Bytes;
@@ -335,7 +336,7 @@ mod tests {
         assert_eq!(header.request_id, request_id);
         assert_eq!(header.timestamp, envelope.timestamp);
         assert_eq!(header.version, envelope.version);
-        assert_eq!(header.service, ServiceType::Chat);
+        assert_eq!(header.service, SERVICE);
         assert_eq!(
             header.kind,
             EnvelopeKind::from_command(ChatCommandType::Send as u8)

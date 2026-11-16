@@ -1,4 +1,4 @@
-use lib_protocol::define_enum_with_values;
+use lib_protocol::{define_enum_with_values, envelope::ServiceKind};
 use lib_quic::stream::Kind;
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
