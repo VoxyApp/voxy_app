@@ -3,13 +3,13 @@
 use bytes::Bytes;
 use futures::StreamExt;
 use lib_nats::message::{NatsMessage, RecipientId, SenderId};
-use lib_nats::{Error, NatsClient, Result};
+use lib_nats::{Error, NatsClient, Result, tests};
 use lib_protocol::envelope::ServiceKind;
 use lib_protocol::identifiers::{ChannelId, IdUuid, UserId};
 use lib_protocol::{Envelope, encode};
 use lib_utils::time::Duration;
 use tokio::task;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 #[cfg(all(
     target_family = "wasm",
@@ -25,15 +25,11 @@ use tokio_with_wasm as tokio;
 )))]
 use tokio;
 
-// ============================================================
-// Локальные модели чата (вместо lib_models::chat)
-// ============================================================
-
 use lib_nats::tests::{ChatCommand, ChatEvent, ChatTarget, ChatTopics};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt().with_env_filter("debug").init();
 
     info!("🚀 Запускаем NATS тест...");
 
@@ -80,21 +76,26 @@ async fn main() -> Result<()> {
         info!("👀 Следим за событиями...");
 
         while let Some(msg) = subscriber.next().await {
-            match NatsMessage::<Bytes>::from_bytes(msg.payload) {
+            match NatsMessage::<Bytes>::from_raw_bytes(&msg.payload) {
                 Ok(nats_msg) => {
                     info!(
-                        "⚡ [target:{:?}, recipient:{:?}, type:{:?}] size={}",
+                        "⚡ | [target:{:?}, recipient:{:?}, type:{:?}] size={}",
                         nats_msg.target,
                         nats_msg.recipient,
                         nats_msg.msg_type,
-                        nats_msg.as_bytes().len()
+                        nats_msg.len()
                     );
 
                     info!(
-                        "   └─ Envelope: kind={:?}, request_id={}",
+                        "   |  Envelope: kind={:?}, request_id={}",
                         nats_msg.kind(),
                         nats_msg.request_id()
                     );
+
+                    // optional decode
+                    if let Ok(decoded) = nats_msg.decode::<ChatEvent>() {
+                        info!("   └─ Decoded: {:?}", decoded.payload());
+                    }
                 }
                 Err(e) => {
                     info!("⚡ error: {}", e);
@@ -124,11 +125,9 @@ async fn main() -> Result<()> {
         let envelope = Envelope::new(cmd);
 
         let nats_msg =
-            NatsMessage::new_command(chat::KIND, sender, RecipientId::UserId(user_id), envelope)?;
+            NatsMessage::new_command(tests::CHAT, sender, RecipientId::UserId(user_id), envelope)?;
 
-        // turbofish: сначала T (тип payload), потом K (маркер топиков) —
-        // такой порядок в текущей сигнатуре send_js<T, K>
-        nats_client.send_js::<ChatTopics, _>(&nats_msg).await?;
+        nats_client.send_js(&nats_msg).await?;
         info!("💬 Команда #{} отправлена", i);
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -139,23 +138,23 @@ async fn main() -> Result<()> {
         user_id,
     };
     let typing_msg = NatsMessage::new_event(
-        chat::KIND,
+        tests::CHAT,
         sender,
         RecipientId::UserId(user_id),
         Envelope::new(typing_evt),
     )?;
-    nats_client.send::<ChatTopics, _>(&typing_msg).await?;
+    nats_client.send(&typing_msg).await?;
     info!("✏️ Событие 'печатает' отправлено");
 
     // Отправляем событие "зашёл"
     let join_evt = ChatEvent::Joined { target, user_id };
     let join_msg = NatsMessage::new_event(
-        chat::KIND,
+        tests::CHAT,
         sender,
         RecipientId::UserId(user_id),
         Envelope::new(join_evt),
     )?;
-    nats_client.send::<ChatTopics, _>(&join_msg).await?;
+    nats_client.send(&join_msg).await?;
     info!("🚪 Событие 'зашел' отправлено");
 
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -164,14 +163,14 @@ async fn main() -> Result<()> {
 }
 
 async fn handle_history_message(msg: async_nats::jetstream::Message) -> Result<()> {
-    match NatsMessage::<Bytes>::from_bytes(msg.payload.clone()) {
+    match NatsMessage::<Bytes>::from_raw_bytes(&msg.payload) {
         Ok(nats_msg) => {
             info!(
                 "📜 [target:{:?}, recipient:{:?}, type:{:?}] size={}",
                 nats_msg.target,
                 nats_msg.recipient,
                 nats_msg.msg_type,
-                nats_msg.as_bytes().len()
+                nats_msg.len()
             );
         }
         Err(e) => {

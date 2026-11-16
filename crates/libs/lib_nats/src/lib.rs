@@ -5,7 +5,7 @@ pub mod topic;
 mod client;
 mod error;
 
-#[cfg(any(test))]
+#[cfg(any(test, feature = "dev"))]
 pub mod tests;
 
 pub mod async_nats {

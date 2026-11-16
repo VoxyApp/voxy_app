@@ -2,10 +2,24 @@ use bytes::Bytes;
 use lib_protocol::envelope::{EnvelopeKind, EnvelopePayload, ServiceKind};
 use lib_protocol::identifiers::{ChannelId, UserId};
 
+use crate::message::NatsMessageTopic;
+use crate::service_topics;
+
+pub struct ChatTopics;
+service_topics!(ChatTopics, CHAT, "chat");
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChatTarget {
     Channel(ChannelId),
     Direct(UserId),
+}
+
+impl NatsMessageTopic for ChatCommand {
+    type Topics = ChatTopics;
+}
+
+impl NatsMessageTopic for ChatEvent {
+    type Topics = ChatTopics;
 }
 
 #[derive(Debug, Clone)]
@@ -85,7 +99,7 @@ impl ChatEvent {
     }
 }
 
-const CHAT: ServiceKind = ServiceKind::new(1);
+pub const CHAT: ServiceKind = ServiceKind::new(1);
 
 // ============================================================
 // EnvelopePayload

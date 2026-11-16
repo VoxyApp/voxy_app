@@ -11,23 +11,11 @@ use tracing::{debug, error};
 use crate::{
     Error, Result,
     consumer::{CoreConsumer, CoreMessageHandler, JetStreamMessageHandler, JsConsumer},
-    message::{Core, JetStream, MessageState, NatsMessage},
+    message::{Core, JetStream, MessageState, NatsMessage, NatsMessageTopic},
     topic::ServiceTopics,
 };
 
-/// Generic-расширение клиента: привязывает маркер топиков `K` к набору
-/// методов, убирая turbofish с мест вызова.
-///
-/// Верхний слой (сервисные расширения типа `ChatExt`) строится на этом
-/// трейте через blanket impl — поэтому его можно реализовать для любого
-/// типа, включая моки в тестах.
-pub trait TopicsExt<K: ServiceTopics> {
-    /// Отправка через Core NATS (at-most-once).
-    async fn send_via<S: MessageState>(&mut self, msg: &NatsMessage<Bytes, S>) -> Result<()>;
-
-    /// Отправка через JetStream (попадает в стрим, переживает рестарт консюмера).
-    async fn send_js_via<S: MessageState>(&mut self, msg: &NatsMessage<Bytes, S>) -> Result<()>;
-}
+// todo: ADD TYPED BUILDER PATTERN - separate js and core versions
 
 /// Высокоуровневый клиент для работы с NATS через NatsMessage
 pub struct NatsClient {
@@ -119,60 +107,6 @@ impl NatsClient {
     ) -> Result<JsConsumer<H>> {
         self.create_js_consumer(name, stream_name, K::JS_COMMAND, durable_name, handler)
             .await
-    }
-
-    // ==================== ПУБЛИКАЦИЯ ====================
-
-    /// Отправить NatsMessage в Core NATS.
-    ///
-    /// `K` — маркер топиков сервиса-получателя. Соответствие
-    /// `msg.target` и `K::KIND` проверяется в debug-сборках.
-    pub async fn send<K: ServiceTopics, T>(&mut self, msg: &NatsMessage<T, Core>) -> Result<()> {
-        debug_assert_eq!(
-            msg.target,
-            K::KIND,
-            "topic marker mismatch: message targets {:?}, but K describes {:?}",
-            msg.target,
-            K::KIND
-        );
-
-        let topic = K::topic_for(msg.msg_type);
-
-        debug!("publishing core message to {topic}");
-
-        let data = self.encoder.encode_to_bytes(msg)?;
-
-        self.nats
-            .publish(topic, data)
-            .await
-            .map_err(|e| Error::PublishFailed(e.to_string()))?;
-        Ok(())
-    }
-
-    /// Отправить NatsMessage в JetStream (с сохранением)
-    pub async fn send_js<K: ServiceTopics, T>(
-        &mut self,
-        msg: &NatsMessage<T, JetStream>,
-    ) -> Result<()> {
-        debug_assert_eq!(
-            msg.target,
-            K::KIND,
-            "topic marker mismatch: message targets {:?}, but K describes {:?}",
-            msg.target,
-            K::KIND
-        );
-
-        let topic = K::js_topic_for(msg.msg_type);
-
-        debug!("publishing js message to {topic}");
-
-        let data = self.encoder.encode_to_bytes(msg)?;
-
-        self.nats
-            .publish(topic, data)
-            .await
-            .map_err(|e| Error::PublishFailed(e.to_string()))?;
-        Ok(())
     }
 
     // ==================== ПОДПИСКИ ====================
@@ -335,5 +269,75 @@ impl NatsClient {
     {
         self.fetch_history(stream_name, K::COMMAND, max_messages, handler)
             .await
+    }
+}
+
+impl NatsClient {
+    // ==================== ПУБЛИКАЦИЯ ====================
+
+    pub async fn send<T: NatsMessageTopic>(&mut self, msg: &NatsMessage<T, Core>) -> Result<()> {
+        self.send_raw::<T::Topics, _>(msg).await
+    }
+
+    pub async fn send_js<T: NatsMessageTopic>(
+        &mut self,
+        msg: &NatsMessage<T, JetStream>,
+    ) -> Result<()> {
+        self.send_js_raw::<T::Topics, _>(msg).await
+    }
+
+    /// Отправить NatsMessage в Core NATS.
+    ///
+    /// `K` — маркер топиков сервиса-получателя. Соответствие
+    /// `msg.target` и `K::KIND` проверяется в debug-сборках.
+    pub async fn send_raw<K: ServiceTopics, T>(
+        &mut self,
+        msg: &NatsMessage<T, Core>,
+    ) -> Result<()> {
+        debug_assert_eq!(
+            msg.target,
+            K::KIND,
+            "topic marker mismatch: message targets {:?}, but K describes {:?}",
+            msg.target,
+            K::KIND
+        );
+
+        let topic = K::topic_for(msg.msg_type);
+
+        debug!("publishing core message to {topic}");
+
+        let data = self.encoder.encode_to_bytes(msg)?;
+
+        self.nats
+            .publish(topic, data)
+            .await
+            .map_err(|e| Error::PublishFailed(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Отправить NatsMessage в JetStream (с сохранением)
+    pub async fn send_js_raw<K: ServiceTopics, T>(
+        &mut self,
+        msg: &NatsMessage<T, JetStream>,
+    ) -> Result<()> {
+        debug_assert_eq!(
+            msg.target,
+            K::KIND,
+            "topic marker mismatch: message targets {:?}, but K describes {:?}",
+            msg.target,
+            K::KIND
+        );
+
+        let topic = K::js_topic_for(msg.msg_type);
+
+        debug!("publishing js message to {topic}");
+
+        let data = self.encoder.encode_to_bytes(msg)?;
+
+        self.nats
+            .publish(topic, data)
+            .await
+            .map_err(|e| Error::PublishFailed(e.to_string()))?;
+        Ok(())
     }
 }

@@ -12,6 +12,8 @@ use serde::Serialize;
 use serde_repr::{Deserialize_repr, Serialize_repr};
 use thiserror::Error;
 
+use crate::topic::ServiceTopics;
+
 // ============================================================
 // NatsHeaderError
 // ============================================================
@@ -195,6 +197,10 @@ impl Serialize for SenderId {
 //
 // `S` — Core или JetStream (наличие ack-контекста).
 
+pub trait NatsMessageTopic: EnvelopePayload {
+    type Topics: ServiceTopics;
+}
+
 #[derive(Debug, Clone)]
 pub struct NatsMessage<T, S: MessageState = Core> {
     // --- метаинформация роутинга (NATS-уровень) ---
@@ -222,87 +228,7 @@ pub struct NatsMessageHeader {
 // Конструкторы (отправка) — доступны для любого состояния
 // ============================================================
 
-// impl<T: EnvelopePayload> NatsMessage<T, Core> {
-//     #[inline]
-//     pub fn new_command(
-//         target: ServiceKind,
-//         sender: SenderId,
-//         recipient: RecipientId,
-//         envelope: Envelope<T>,
-//     ) -> Result<Self, crate::Error> {
-//         let data = Bytes::from(lib_protocol::encode(&envelope)?);
-//         Ok(Self {
-//             target,
-//             sender,
-//             recipient,
-//             msg_type: NatsMessageType::Command,
-//             message: Message { envelope, data },
-//             js_msg: None,
-//             _state: PhantomData,
-//         })
-//     }
-
-//     #[inline]
-//     pub fn new_event(
-//         target: ServiceKind,
-//         sender: SenderId,
-//         recipient: RecipientId,
-//         envelope: Envelope<T>,
-//     ) -> Result<Self, crate::Error> {
-//         let data = Bytes::from(lib_protocol::encode(&envelope)?);
-//         Ok(Self {
-//             target,
-//             sender,
-//             recipient,
-//             msg_type: NatsMessageType::Event,
-//             message: Message { envelope, data },
-//             js_msg: None,
-//             _state: PhantomData,
-//         })
-//     }
-// }
-
-// impl<T: EnvelopePayload> NatsMessage<T, JetStream> {
-//     #[inline]
-//     pub fn new_command_js(
-//         target: ServiceKind,
-//         sender: SenderId,
-//         recipient: RecipientId,
-//         envelope: Envelope<T>,
-//     ) -> Result<Self, crate::Error> {
-//         let data = Bytes::from(lib_protocol::encode(&envelope)?);
-//         Ok(Self {
-//             target,
-//             sender,
-//             recipient,
-//             msg_type: NatsMessageType::Command,
-//             message: Message { envelope, data },
-//             js_msg: None,
-//             _state: PhantomData,
-//         })
-//     }
-
-//     #[inline]
-//     pub fn new_event_js(
-//         target: ServiceKind,
-//         sender: SenderId,
-//         recipient: RecipientId,
-//         envelope: Envelope<T>,
-//     ) -> Result<Self, crate::Error> {
-//         let data = Bytes::from(lib_protocol::encode(&envelope)?);
-//         Ok(Self {
-//             target,
-//             sender,
-//             recipient,
-//             msg_type: NatsMessageType::Event,
-//             message: Message { envelope, data },
-//             js_msg: None,
-//             _state: PhantomData,
-//         })
-//     }
-// }
-
-impl<S: MessageState, T: EnvelopePayload> NatsMessage<T, S> {
+impl<S: MessageState, T: NatsMessageTopic> NatsMessage<T, S> {
     #[inline]
     pub fn new_command(
         target: ServiceKind,
@@ -350,11 +276,11 @@ impl<S: MessageState> NatsMessage<Bytes, S> {
     /// Создать из Core NATS сообщения
     #[inline(always)]
     pub fn from_core(msg: async_nats::Message) -> Result<Self, NatsHeaderError> {
-        Self::from_bytes(msg.payload)
+        Self::from_raw_bytes(&msg.payload)
     }
 
     /// Парсинг: NATS-заголовок + Envelope-заголовок. Payload НЕ трогаем.
-    pub fn from_bytes(data: Bytes) -> Result<Self, NatsHeaderError> {
+    pub fn from_raw_bytes(data: &Bytes) -> Result<Self, NatsHeaderError> {
         let (header, header_size) = Self::peek_header(&data)?;
         let payload = unpack_bin_payload(data.slice(header_size..))?;
 
@@ -401,7 +327,7 @@ impl NatsMessage<Bytes, JetStream> {
         _consumer_name: String,
         msg: async_nats::jetstream::Message,
     ) -> Result<Self, NatsHeaderError> {
-        let mut nats_msg = Self::from_bytes(msg.payload.clone())?;
+        let mut nats_msg = Self::from_raw_bytes(&msg.payload)?;
         nats_msg.js_msg = Some(msg);
         Ok(nats_msg)
     }
@@ -458,6 +384,11 @@ impl<T, S: MessageState> NatsMessage<T, S> {
     #[inline(always)]
     pub fn request_id(&self) -> lib_protocol::identifiers::RequestId {
         self.message.envelope.request_id
+    }
+
+    #[inline(always)]
+    pub const fn len(&self) -> usize {
+        self.message.data.len()
     }
 
     #[inline(always)]
@@ -916,7 +847,7 @@ mod tests {
         .unwrap();
 
         let bytes = encode(&nats_msg).unwrap();
-        let received = NatsMessage::<Bytes>::from_bytes(Bytes::from(bytes)).unwrap();
+        let received = NatsMessage::<Bytes>::from_raw_bytes(&Bytes::from(bytes)).unwrap();
 
         assert_eq!(received.sender, sender);
         assert_eq!(received.target, SERVICE);
@@ -941,7 +872,7 @@ mod tests {
         let bytes = encode(&nats_msg).unwrap();
 
         // Роутинг до decode — только заголовки
-        let received = NatsMessage::<Bytes>::from_bytes(Bytes::from(bytes)).unwrap();
+        let received = NatsMessage::<Bytes>::from_raw_bytes(&Bytes::from(bytes)).unwrap();
         assert_eq!(received.target, SERVICE);
         assert!(received.kind().is_command());
 
@@ -1021,7 +952,7 @@ mod tests {
         let start = Instant::now();
 
         for _ in 0..ITERATIONS {
-            let msg = NatsMessage::<Bytes>::from_bytes(bytes.clone()).unwrap();
+            let msg = NatsMessage::<Bytes>::from_raw_bytes(&bytes).unwrap();
             assert_eq!(msg.target, SERVICE);
             assert_eq!(msg.sender, sender);
             assert!(msg.kind().is_command());
@@ -1054,7 +985,7 @@ mod tests {
         .unwrap();
 
         let bytes = encode(&msg).unwrap();
-        let received = NatsMessage::<Bytes>::from_bytes(Bytes::from(bytes)).unwrap();
+        let received = NatsMessage::<Bytes>::from_raw_bytes(&Bytes::from(bytes)).unwrap();
 
         assert_eq!(received.recipient, RecipientId::ConnectionId(cid));
         assert_eq!(received.recipient.user_id(), Some(user_id));

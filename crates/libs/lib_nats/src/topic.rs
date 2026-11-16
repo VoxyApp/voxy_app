@@ -1,6 +1,7 @@
 // lib_nats/src/topic.rs
 
-use crate::message::NatsMessageType;
+use crate::message::{MessageState, NatsMessage, NatsMessageType};
+use bytes::Bytes;
 use lib_protocol::envelope::ServiceKind;
 
 pub trait ServiceTopics: Send + Sync + 'static {

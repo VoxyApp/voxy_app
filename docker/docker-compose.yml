@@ -64,23 +64,23 @@ services:
   #   networks:
   #     - my_network
 
-  # nats:
-  #   image: nats:latest
-  #   container_name: nats
-  #   restart: unless-stopped
-  #   ports:
-  #     - "4222:4222" # для клиентов
-  #     - "8222:8222" # для мониторинга
-  #   command: "-js" # JetStream включен
-  #   networks:
-  #     - my_network
+  nats:
+    image: nats:latest
+    container_name: nats-voxy
+    restart: unless-stopped
+    ports:
+      - "4222:4222" # для клиентов
+      - "8222:8222" # для мониторинга
+    command: "-js" # JetStream включен
+    networks:
+      - my_network
 
-  # nats-box:
-  #   image: natsio/nats-box:latest
-  #   container_name: nats-box
-  #   networks:
-  #     - my_network
-  #   command: tail -f /dev/null
+  nats-box:
+    image: natsio/nats-box:latest
+    container_name: nats-box-voxy
+    networks:
+      - my_network
+    command: tail -f /dev/null
 
 networks:
   my_network:

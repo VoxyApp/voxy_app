@@ -13,9 +13,9 @@ name = "nats"
 required-features = ["dev"]
 
 
-[feature]
-default = []
-dev = ["lib_protocol/testing"]
+[features]
+default = ["dev"]
+dev = []
 
 [lints]
 workspace = true
