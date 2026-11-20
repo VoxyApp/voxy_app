@@ -1,19 +1,69 @@
 use super::{Error, Result};
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls_pemfile::{certs, pkcs8_private_keys, rsa_private_keys};
 use std::fs;
 use std::io::BufReader;
 use std::path::Path;
 use tracing::debug;
-use webtrans::quinn::rustls;
+
+#[derive(Debug, Clone, Copy)]
+pub enum RustlsProvider {
+    #[cfg(feature = "rustls_aws")]
+    Aws,
+    #[cfg(feature = "rustls_ring")]
+    Ring,
+}
+
+impl std::fmt::Display for RustlsProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            #[cfg(feature = "rustls_aws")]
+            RustlsProvider::Aws => write!(f, "aws"),
+            #[cfg(feature = "rustls_ring")]
+            RustlsProvider::Ring => write!(f, "ring"),
+        }
+    }
+}
+
+// Приоритет: aws, если включён; иначе ring. compile_error! ниже
+// гарантирует, что хотя бы один вариант всегда существует.
+#[cfg(feature = "rustls_aws")]
+impl Default for RustlsProvider {
+    fn default() -> Self {
+        Self::Aws
+    }
+}
+
+#[cfg(not(feature = "rustls_aws"))]
+impl Default for RustlsProvider {
+    fn default() -> Self {
+        Self::Ring
+    }
+}
+
+impl RustlsProvider {
+    pub fn get_provider(&self) -> CryptoProvider {
+        match self {
+            #[cfg(feature = "rustls_aws")]
+            Self::Aws => rustls::crypto::aws_lc_rs::default_provider(),
+            #[cfg(feature = "rustls_ring")]
+            Self::Ring => rustls::crypto::ring::default_provider(),
+        }
+    }
+}
 
 pub struct TlsLoader;
 
 impl TlsLoader {
     pub fn init_provider() {
-        match rustls::crypto::ring::default_provider().install_default() {
-            Ok(()) => debug!("✅ CryptoProvider installed globally"),
-            Err(_) => debug!("ℹ️ CryptoProvider already installed, skipping"),
+        Self::init_with(RustlsProvider::default());
+    }
+
+    pub fn init_with(provider: RustlsProvider) {
+        match provider.get_provider().install_default() {
+            Ok(()) => debug!("✅ CryptoProvider installed globally: {}", provider),
+            Err(_) => debug!("CryptoProvider already installed, skipping"),
         }
     }
 

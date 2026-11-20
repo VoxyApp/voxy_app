@@ -16,13 +16,23 @@ harness = false
 name = "datagram_test"
 required-features = ["server", "quic"]
 
+[[example]]
+name = "server"
+required-features = ["server", "quic"]
+
+[[example]]
+name = "client"
+required-features = ["quic"]
+
 [features]
-default = ["ws", "quic"]
+default = ["rustls_aws"]
 # Серверная часть доступна только на нативных платформах
 server = []
-quic = []
+quic = ["webtrans"]
 ws = []
 bus = ["dep:lib_bus"]
+rustls_ring = ["rustls/ring"]
+rustls_aws = ["rustls/aws_lc_rs"]
 
 [lints]
 workspace = true
@@ -41,7 +51,6 @@ lib_bus = { workspace = true, optional = true, features = [] }
 lib_utils = { workspace = true, features = ["runtime"] }
 
 # -- TLS
-rustls-pemfile = { workspace = true }
 
 # -- Tracing
 tracing = { workspace = true }
@@ -68,11 +77,13 @@ rcgen = { workspace = true }
 lib_models = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustls-pemfile = { workspace = true }
+rustls = { version = "0.23.46", features = [] }
 tokio = { workspace = true, features = ["sync"] }
-webtrans = { workspace = true, features = ["quinn"] }
+webtrans = { workspace = true, features = ["quinn"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-webtrans = { workspace = true }
+webtrans = { workspace = true, optional = true }
 tokio_with_wasm = { workspace = true, features = ["sync"] }
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
 getrandom_04 = { package = "getrandom", version = "0.4", features = [

@@ -1,6 +1,7 @@
 use thiserror::Error;
-#[cfg(not(target_arch = "wasm32"))]
-use webtrans::quinn::{ClientError, ServerError, rustls};
+
+#[cfg(all(feature = "quic", not(target_arch = "wasm32")))]
+use webtrans::quinn::{ClientError as QuinnClientError, ServerError as QuinnServerError};
 
 use lib_protocol::{Slot, identifiers::StreamIdError};
 
@@ -39,12 +40,12 @@ pub enum Error {
 
     // ─── WebTransport: высокоуровневые ──────────────────────────
     #[error("Server error: {0}")]
-    #[cfg(not(target_arch = "wasm32"))]
-    ServerError(#[from] ServerError),
+    #[cfg(all(feature = "quic", not(target_arch = "wasm32")))]
+    QuicServerError(#[from] QuinnServerError),
 
     #[error("Client error: {0}")]
-    #[cfg(not(target_arch = "wasm32"))]
-    ClientError(#[from] ClientError),
+    #[cfg(all(feature = "quic", not(target_arch = "wasm32")))]
+    QuicClientError(#[from] QuinnClientError),
 
     // ─── Соединение (обёртки над Quinn) ─────────────────────────
     #[error("Connection failed: {0}")]
@@ -101,7 +102,7 @@ pub enum Error {
     Tls(#[from] rustls::Error),
 
     #[error("WASM error: {0}")]
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(feature = "quic", target_arch = "wasm32"))]
     Wasm(#[from] webtrans::wasm::Error),
 
     #[error("Failed to create private key")]
