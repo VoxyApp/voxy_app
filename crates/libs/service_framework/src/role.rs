@@ -16,9 +16,9 @@ use lib_protocol::bytes::Bytes;
 use lib_protocol::envelope::EnvelopePayload;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
 use lib_protocol::state::StateReader;
-use lib_quic::stream::Kind;
-use lib_quic::stream::opened::OpenedStreams;
-use lib_quic::{RecvStream, SendStream, Session};
+use lib_transport::StreamTransport;
+use lib_transport::stream::Kind;
+use lib_transport::stream::opened::OpenedStreams;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::channel::StreamEventRx;
@@ -83,7 +83,7 @@ impl StreamBudget {
 ///
 /// The framework takes it from here: registers `conn_id` + `state` in
 /// `ServiceState`, sends `response` on the control stream, opens every
-/// `opened_streams` entry through `QuicStream::open_bi_raw`, and spawns a
+/// `opened_streams` entry through the transport's raw open, and spawns a
 /// `Connection` that enforces `budget`.
 pub struct HandshakeOutcome<S: ServiceRole> {
     pub conn_id: ConnectionId,
@@ -97,16 +97,16 @@ pub struct HandshakeOutcome<S: ServiceRole> {
 
 /// Everything a stream handler needs: its id/kind, the shared state, the
 /// orchestrator client, the event channel from `Connection`, and the raw
-/// QUIC halves to drive the wire.
-pub struct StreamContext<S: ServiceRole> {
+/// transport halves to drive the wire.
+pub struct StreamContext<T: StreamTransport, S: ServiceRole> {
     pub conn: ConnectionId,
     pub stream_id: StreamId,
     pub kind: Kind,
     pub state: StateReader<S::State>,
     pub orchestrator: OrchestratorClient<S>,
     pub events: StreamEventRx<S>,
-    pub send: SendStream,
-    pub recv: RecvStream,
+    pub send: T::Send,
+    pub recv: T::Recv,
 }
 
 /// What differs between services.
@@ -150,7 +150,7 @@ pub trait ServiceRole: Send + Sync + Sized + 'static {
     const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 
     /// How long `run_handshake` waits for `S::handshake` before closing
-    /// the session. A stuck `handshake` holds a live QUIC session and its
+    /// the session. A stuck `handshake` holds a live session and its
     /// resources — bound it.
     const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -177,16 +177,18 @@ pub trait ServiceRole: Send + Sync + Sized + 'static {
 
     // ===== Lifecycle =====
 
-    fn handshake<'a>(
+    fn handshake<'a, T: StreamTransport>(
         client_hello: Bytes,
         addr: SocketAddr,
         ks: &'a Arc<KeyStore>,
-        session: &'a Session,
+        transport: &'a T,
     ) -> impl Future<Output = Result<HandshakeOutcome<Self>>> + Send + 'a;
 
     fn new_orchestrator_state() -> Self::OrchestratorState;
 
-    fn build_handler(ctx: StreamContext<Self>) -> impl Future<Output = ()> + Send + 'static;
+    fn build_handler<T: StreamTransport>(
+        ctx: StreamContext<T, Self>,
+    ) -> impl Future<Output = ()> + Send + 'static;
 
     /// Apply a new perm_mask on the connection state.
     ///

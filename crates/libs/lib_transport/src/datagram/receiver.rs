@@ -1,34 +1,29 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use tracing::debug;
+use tracing::warn;
+
 use super::{
     header::{DATAGRAM_HEADER_SIZE, DatagramHeader},
     packet::ReceivedDatagram,
     stats::DatagramStats,
 };
-use crate::runtime::*;
+use crate::traits::DatagramTransport;
 use lib_utils::time::Duration;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use tracing::{debug, warn};
-use webtrans::Session;
 
 #[derive(Clone)]
-pub struct DatagramReceiver {
-    session: Session,
+pub struct DatagramReceiver<T: DatagramTransport> {
+    transport: T,
     stats: Arc<DatagramStats>,
 }
 
-impl DatagramReceiver {
-    pub fn new(session: Session, stats: Arc<DatagramStats>) -> Self {
-        Self { session, stats }
+impl<T: DatagramTransport> DatagramReceiver<T> {
+    pub fn new(transport: T, stats: Arc<DatagramStats>) -> Self {
+        Self { transport, stats }
     }
 
     pub async fn receive(&self) -> Option<ReceivedDatagram> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let dtg = { self.session.read_datagram().await };
-
-        #[cfg(target_arch = "wasm32")]
-        let dtg = self.session.recv_datagram().await;
-
-        match dtg {
+        match self.transport.receive_datagram_inner().await {
             Ok(raw) => {
                 if raw.len() < DATAGRAM_HEADER_SIZE {
                     warn!("Received malformed datagram: too short");

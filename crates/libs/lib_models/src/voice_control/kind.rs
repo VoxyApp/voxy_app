@@ -1,68 +1,77 @@
-use crate::StreamType;
 use lib_protocol::identifiers::StreamId;
-use lib_quic::{
-    RecvStream, Result, SendStream, Session,
-    stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
+use lib_transport::{
+    Result, StreamTransport,
+    stream::{Kind, StreamKind, StreamReader, StreamWriter},
 };
 
-pub type VoiceControlReader = QuicStreamReader<VoiceControlKind>;
-pub type VoiceControlWriter = QuicStreamWriter<VoiceControlKind>;
-pub type VoiceControlStreamsPair = (VoiceControlReader, VoiceControlWriter);
+use crate::stream_type::StreamType;
+
+pub type VoiceControlReader<T> = StreamReader<VoiceControlKind, <T as StreamTransport>::Recv>;
+pub type VoiceControlWriter<T> = StreamWriter<VoiceControlKind, <T as StreamTransport>::Send>;
+pub type VoiceControlStreamsPair<T> = (VoiceControlReader<T>, VoiceControlWriter<T>);
 
 pub const VOICE_CONTROL_MESSAGE_SIZE: usize = 1024;
 
 pub struct VoiceControlKind;
 
-impl QuicStreamKind for VoiceControlKind {
+impl StreamKind for VoiceControlKind {
     const KIND: Kind = StreamType::VoiceControl.kind();
     const SIZE: usize = VOICE_CONTROL_MESSAGE_SIZE;
 }
 
 #[allow(async_fn_in_trait)]
-pub trait VoiceControlStreamExt {
+pub trait VoiceControlStreamExt: StreamTransport {
     async fn open_voice_control(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<VoiceControlStreamsPair>;
+    ) -> Result<VoiceControlStreamsPair<Self>>;
     async fn open_voice_control_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<VoiceControlWriter>;
+    ) -> Result<VoiceControlWriter<Self>>;
     fn voice_control_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> VoiceControlStreamsPair;
-    fn voice_control_from_uni(recv: RecvStream, stream_id: StreamId) -> VoiceControlReader;
+    ) -> VoiceControlStreamsPair<Self>;
+    fn voice_control_from_uni(recv: Self::Recv, stream_id: StreamId) -> VoiceControlReader<Self>;
 }
 
-impl VoiceControlStreamExt for QuicStream {
+impl<T: StreamTransport> VoiceControlStreamExt for T {
     async fn open_voice_control(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<VoiceControlStreamsPair> {
-        Self::open_bi::<VoiceControlKind>(session, stream_id, auto_flush).await
+    ) -> Result<VoiceControlStreamsPair<Self>> {
+        self.open_bi::<VoiceControlKind>(stream_id, auto_flush)
+            .await
     }
+
     async fn open_voice_control_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<VoiceControlWriter> {
-        Self::open_uni::<VoiceControlKind>(session, stream_id, auto_flush).await
+    ) -> Result<VoiceControlWriter<Self>> {
+        self.open_uni::<VoiceControlKind>(stream_id, auto_flush)
+            .await
     }
+
     fn voice_control_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> VoiceControlStreamsPair {
-        Self::from_bi_parts::<VoiceControlKind>(send, recv, stream_id, auto_flush)
+    ) -> VoiceControlStreamsPair<Self> {
+        (
+            StreamReader::new(stream_id, recv),
+            StreamWriter::new(stream_id, send, auto_flush),
+        )
     }
-    fn voice_control_from_uni(recv: RecvStream, stream_id: StreamId) -> VoiceControlReader {
-        Self::from_uni_recv::<VoiceControlKind>(recv, stream_id)
+
+    fn voice_control_from_uni(recv: Self::Recv, stream_id: StreamId) -> VoiceControlReader<Self> {
+        StreamReader::new(stream_id, recv)
     }
 }

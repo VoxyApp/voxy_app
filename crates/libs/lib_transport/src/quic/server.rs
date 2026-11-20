@@ -1,4 +1,5 @@
-use super::Result;
+use crate::Result;
+use crate::quic::transport::QuicTransport;
 use crate::tls::TlsLoader;
 use lib_utils::time::Duration;
 use std::net::SocketAddr;
@@ -6,7 +7,7 @@ use std::path::Path;
 use tokio::task;
 use tracing::{debug, error, info};
 use webtrans::quinn::quinn::{TransportConfig, VarInt};
-use webtrans::quinn::{Server, ServerBuilder, Session};
+use webtrans::quinn::{Server, ServerBuilder};
 
 pub struct QuicServer {
     server: Server,
@@ -41,7 +42,7 @@ impl QuicServer {
 
     pub async fn run<H, F, S>(mut self, handler: H, state: S) -> Result<()>
     where
-        H: Fn(Session, S) -> F + Send + Sync + 'static + Clone,
+        H: Fn(QuicTransport, S) -> F + Send + Sync + 'static + Clone,
         F: std::future::Future<Output = Result<()>> + Send,
         S: Clone + Send + Sync + 'static,
     {
@@ -65,7 +66,8 @@ impl QuicServer {
                 match request.ok().await {
                     Ok(session) => {
                         debug!("✅ Session established");
-                        if let Err(e) = handler(session, state).await {
+                        let transport = QuicTransport::new(session);
+                        if let Err(e) = handler(transport, state).await {
                             error!("Session error: {}", e);
                         }
                     }

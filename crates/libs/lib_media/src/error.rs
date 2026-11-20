@@ -9,7 +9,7 @@ pub enum Error {
     #[error("Vibraudio error: {0}")]
     Vibraudio(#[from] vibraudio::core::Error),
     #[error("QUIC error: {0}")]
-    Quic(#[from] lib_quic::Error),
+    Quic(#[from] lib_transport::Error),
     #[error("Bus error: {0}")]
     Bus(#[from] lib_bus::Error),
     #[error("Opus error: {0}")]

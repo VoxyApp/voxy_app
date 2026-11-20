@@ -6,16 +6,15 @@
 use lib_models::chat::{ChatCommand, ChatEvent, ChatMessage};
 use lib_protocol::Message;
 use lib_protocol::handler::{Handler, Role, ServerRole};
-use lib_protocol::identifiers::{IdUuid, StreamId, UserId};
-use lib_protocol::{Envelope, identifiers::MessageId};
-use lib_quic::stream::{
-    Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter, reset_code,
-};
-use lib_quic::tls::TlsLoader;
-use lib_quic::{Error, Result};
+use lib_protocol::identifiers::{MessageId, StreamId, UserId};
+use lib_protocol::{Envelope, identifiers::IdUuid};
+use lib_transport::quic::transport::QuicTransport;
+use lib_transport::stream::{Kind, StreamKind, StreamReader, StreamWriter, reset_code};
+use lib_transport::tls::TlsLoader;
+use lib_transport::{Error, Result, StreamSend, StreamTransport};
 use std::path::Path;
 use tracing::{info, warn};
-use webtrans::Session;
+use tracing_subscriber::EnvFilter;
 
 #[cfg(all(
     target_family = "wasm",
@@ -41,43 +40,52 @@ pub const KIND_CHAT: Kind = Kind(1);
 pub struct ControlKind;
 pub struct ChatKind;
 
-impl QuicStreamKind for ControlKind {
+impl StreamKind for ControlKind {
     const KIND: Kind = KIND_CONTROL;
     const SIZE: usize = 4096;
 }
-impl QuicStreamKind for ChatKind {
+impl StreamKind for ChatKind {
     const KIND: Kind = KIND_CHAT;
     const SIZE: usize = 8192;
 }
 
-pub type ControlReader = QuicStreamReader<ControlKind>;
-pub type ControlWriter = QuicStreamWriter<ControlKind>;
-pub type ChatReader = QuicStreamReader<ChatKind>;
-pub type ChatWriter = QuicStreamWriter<ChatKind>;
+/// Типизированные reader/writer над любым транспортом.
+pub type ControlReader<T> = StreamReader<ControlKind, <T as StreamTransport>::Recv>;
+pub type ControlWriter<T> = StreamWriter<ControlKind, <T as StreamTransport>::Send>;
+pub type ChatReader<T> = StreamReader<ChatKind, <T as StreamTransport>::Recv>;
+pub type ChatWriter<T> = StreamWriter<ChatKind, <T as StreamTransport>::Send>;
 
 // ============================================================================
 // Connection handler
 // ============================================================================
 
-async fn handle_connection(session: Session, _state: DummyState) -> Result<()> {
-    info!("New client connected: {}", session.remote_address());
+/// Диспетчер входящих стримов. Пример — QUIC-сервер, поэтому транспорт
+/// конкретный; функцию можно сделать дженериком по `StreamTransport`,
+/// если понадобится общий диспетчер для QUIC и WS.
+async fn handle_connection(transport: QuicTransport, _state: DummyState) -> Result<()> {
+    info!(
+        "New client connected: {:?}",
+        transport.session().remote_address()
+    );
 
-    while let Ok((prefix, mut send, recv)) = QuicStream::accept_bi_raw(&session).await {
+    while let Ok((prefix, mut send, recv)) = transport.accept_bi_raw().await {
         tracing::debug!("Processing stream {:?} kind={}", prefix.id, prefix.kind);
 
         match prefix.kind {
             KIND_CONTROL => {
                 info!("Control stream {:?}", prefix.id);
-                let (_reader, _writer) =
-                    QuicStream::from_bi_parts::<ControlKind>(send, recv, prefix.id, true);
+                let (_reader, _writer) = (
+                    StreamReader::<ControlKind, _>::new(prefix.id, recv),
+                    StreamWriter::<ControlKind, _>::new(prefix.id, send, true),
+                );
                 // TODO: spawn ControlHandler
             }
             KIND_CHAT => {
                 info!("Chat stream {:?}", prefix.id);
-                let (reader, writer) =
-                    QuicStream::from_bi_parts::<ChatKind>(send, recv, prefix.id, true);
+                let reader = StreamReader::<ChatKind, _>::new(prefix.id, recv);
+                let writer = StreamWriter::<ChatKind, _>::new(prefix.id, send, true);
                 tokio::spawn(async move {
-                    ChatStreamHandler::<ServerRole>::new(reader, writer)
+                    ChatStreamHandler::<QuicTransport, ServerRole>::new(reader, writer)
                         .run_loop()
                         .await;
                 });
@@ -107,9 +115,13 @@ async fn main() -> Result<()> {
 #[tokio::main]
 #[cfg(feature = "server")]
 async fn main() -> Result<()> {
-    use lib_quic::server::QuicServer;
+    use lib_transport::quic::QuicServer;
 
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug")),
+        )
+        .init();
 
     TlsLoader::init_provider();
     TlsLoader::debug_cipher_info();
@@ -127,17 +139,24 @@ async fn main() -> Result<()> {
 }
 
 // ============================================================================
-// Chat handler
+// Chat handler — generic по транспорту: один и тот же код работает и на QUIC,
+// и на WS (и на mock в тестах).
 // ============================================================================
 
-pub struct ChatStreamHandler<R: Role> {
-    reader: ChatReader,
-    writer: ChatWriter,
-    _role: std::marker::PhantomData<R>,
+pub struct ChatStreamHandler<T, R>
+where
+    T: StreamTransport + 'static,
+    R: Role + 'static,
+{
+    reader: ChatReader<T>,
+    writer: ChatWriter<T>,
+    // fn() -> R — Send + Sync независимо от R, поэтому `R: Role` не обязан
+    // быть Send. Без этого PhantomData<R> тянет Send от роли в tokio::spawn.
+    _role: std::marker::PhantomData<fn() -> R>,
 }
 
-impl ChatStreamHandler<ServerRole> {
-    pub fn new(reader: ChatReader, writer: ChatWriter) -> Self {
+impl<T: StreamTransport + 'static, R: Role + 'static> ChatStreamHandler<T, R> {
+    pub fn new(reader: ChatReader<T>, writer: ChatWriter<T>) -> Self {
         Self {
             reader,
             writer,
@@ -146,7 +165,7 @@ impl ChatStreamHandler<ServerRole> {
     }
 }
 
-impl Handler for ChatStreamHandler<ServerRole> {
+impl<T: StreamTransport + 'static, R: Role + 'static> Handler for ChatStreamHandler<T, R> {
     type Message = Message<ChatCommand>;
     type Error = Error;
 

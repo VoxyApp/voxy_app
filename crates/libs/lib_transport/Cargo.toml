@@ -1,5 +1,5 @@
 [package]
-name = "lib_quic"
+name = "lib_transport"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,12 +14,14 @@ harness = false
 
 [[example]]
 name = "datagram_test"
-required-features = ["server"]
+required-features = ["server", "quic"]
 
 [features]
-default = []
+default = ["ws", "quic"]
 # Серверная часть доступна только на нативных платформах
 server = []
+quic = []
+ws = []
 bus = ["dep:lib_bus"]
 
 [lints]
@@ -40,7 +42,6 @@ lib_utils = { workspace = true, features = ["runtime"] }
 
 # -- TLS
 rustls-pemfile = { workspace = true }
-rmpv = { workspace = true }
 
 # -- Tracing
 tracing = { workspace = true }

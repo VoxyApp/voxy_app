@@ -1,10 +1,10 @@
 use std::net::SocketAddr;
 
-use lib_protocol::PermMask;
-use lib_protocol::ResumeHash;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
-use lib_quic::stream::Kind;
+use lib_protocol::PermMask;
+use lib_protocol::ResumeHash;
+use lib_transport::stream::Kind;
 use tokio::sync::oneshot;
 
 use crate::channel::ConnCmdTx;

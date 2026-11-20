@@ -7,7 +7,7 @@
 //! streams the server actually opened, with the `stream_id` that will appear
 //! in the wire prefix.
 //!
-//! Both carry only `Kind` — `lib_quic`'s wire discriminant. No service-specific
+//! Both carry only `Kind` — `lib_transport`'s wire discriminant. No service-specific
 //! enum here: each service declares its own `Kind` constants locally, callers
 //! pass them in as plain `Kind` values.
 

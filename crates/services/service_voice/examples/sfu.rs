@@ -1,8 +1,9 @@
 use lib_common::runtime::tokio;
 use lib_protocol::{Identity, Ssrc};
-use lib_quic::{
+use lib_transport::{
+    StreamTransport,
     datagram::{Datagram, DatagramType},
-    server::QuicServer,
+    quic::QuicServer,
     tls::TlsLoader,
 };
 use service_voice::Result;
@@ -50,7 +51,7 @@ async fn server(address: String) -> Result<()> {
     server
         .run(
             |conn, _state| async move {
-                info!("📡 Client connected from {}", conn.remote_address());
+                info!("📡 Client connected from {:?}", conn.remote_address());
 
                 let mut datagram = Datagram::new(conn);
 

@@ -27,7 +27,7 @@ lib_protocol = { workspace = true, features = [
     "state",
     "handler",
 ] }
-lib_quic = { workspace = true, features = ["server", "bus"] }
+lib_transport = { workspace = true, features = ["server", "bus"] }
 lib_bus = { workspace = true }
 lib_auth = { workspace = true, features = ["file"] }
 service_framework = { workspace = true }

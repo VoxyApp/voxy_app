@@ -22,8 +22,8 @@ use lib_media::vibraudio::devices::{Mic, Speakers};
 use lib_media::vibraudio::ringbuffer as audio_rb;
 use lib_media::vibraudio::thread::Priority;
 use lib_protocol::{Identity, Slot, Ssrc};
-use lib_quic::Session;
-use lib_quic::datagram::Datagram;
+use lib_transport::datagram::Datagram;
+use lib_transport::{DatagramTransport, StreamTransport};
 use lib_utils::time::Duration;
 
 const AUDIO_RING: usize = 4096;
@@ -41,7 +41,9 @@ pub struct AudioRig {
     _audio_logger_mic: AudioLoggerHandle,
 }
 
-pub async fn run_audio(session: Session) -> Result<AudioRig> {
+pub async fn run_audio<T: StreamTransport + DatagramTransport + Clone>(
+    transport: T,
+) -> Result<AudioRig> {
     let audio_timer = MediaClock::new(
         Duration::from_millis(20),
         lib_media::thread::Priority::Critical,
@@ -107,7 +109,7 @@ pub async fn run_audio(session: Session) -> Result<AudioRig> {
 
     let net_sender = NetworkSender::new(
         net_out_identity,
-        Datagram::new(session.clone()).with_opus(net_out_identity.slot()),
+        Datagram::new(transport.clone()).with_opus(net_out_identity.slot()),
         OpusEncoder::music_optimized()?,
         net_sender_subscriber,
         Channels::Stereo,
@@ -118,7 +120,7 @@ pub async fn run_audio(session: Session) -> Result<AudioRig> {
     let net_publisher = audio_bus.add_publisher(net_identity)?;
     let net_receiver = NetReceiver::<1920>::spawn(net_identity, net_publisher);
 
-    let net_source = NetSource::new(Datagram::new(session.clone()))
+    let net_source = NetSource::new(Datagram::new(transport.clone()))
         .with_receiver(net_identity, net_receiver)
         .spawn();
 

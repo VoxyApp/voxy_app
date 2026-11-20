@@ -9,7 +9,7 @@ pub type Result<T> = core::result::Result<T, Error>;
 pub enum Error {
     // ==================== ДОМЕННЫЕ ====================
     #[from]
-    Quic(lib_quic::Error),
+    Transport(lib_transport::Error),
 
     #[from]
     Bus(lib_media::bus::Error),

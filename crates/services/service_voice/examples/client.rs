@@ -9,8 +9,10 @@ use lib_media::audio::new::speakers::SpeakersSink;
 use lib_media::bus::Bus;
 use lib_media::clock::MediaClock;
 use lib_protocol::{Identity, Slot, Ssrc};
-use lib_quic::datagram::Datagram;
-use lib_quic::{client::QuicClient, tls::TlsLoader};
+use lib_transport::datagram::Datagram;
+#[cfg(not(target_arch = "wasm32"))]
+use lib_transport::quic::QuicClient;
+use lib_transport::tls::TlsLoader;
 use std::{env, time::Duration};
 use tracing::info;
 use vibraudio::ringbuffer;

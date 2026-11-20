@@ -1,10 +1,10 @@
-# lib_quic
+# lib_transport
 
-`lib_quic` is a library for...
+`lib_transport` is a library for...
 
 ## Table of contents
 
-- [lib_quic](#lib_quic)
+- [lib_transport](#lib_transport)
 - [Description](#description)
 - [Features](#features)
 - [Installation](#installation)
@@ -24,12 +24,12 @@
 
 ## Installation
 
-To include `lib_quic` in your project, add it to your dependencies. For example:
+To include `lib_transport` in your project, add it to your dependencies. For example:
 
 ```toml
 # Example for Cargo.toml (Rust)
 [dependencies]
-lib_quic = { version = "*", features = ["scylla", "redis"] }
+lib_transport = { version = "*", features = ["scylla", "redis"] }
 ```
 
 ## Examples

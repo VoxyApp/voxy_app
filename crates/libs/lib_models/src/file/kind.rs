@@ -1,69 +1,75 @@
 use lib_protocol::identifiers::StreamId;
-use lib_quic::{
-    RecvStream, Result, SendStream, Session,
-    stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
+use lib_transport::{
+    Result, StreamTransport,
+    stream::{Kind, StreamKind, StreamReader, StreamWriter},
 };
 
-use crate::StreamType;
+use crate::stream_type::StreamType;
 
-pub type FileReader = QuicStreamReader<FileKind>;
-pub type FileWriter = QuicStreamWriter<FileKind>;
-pub type FileStreamsPair = (FileReader, FileWriter);
+pub type FileReader<T> = StreamReader<FileKind, <T as StreamTransport>::Recv>;
+pub type FileWriter<T> = StreamWriter<FileKind, <T as StreamTransport>::Send>;
+pub type FileStreamsPair<T> = (FileReader<T>, FileWriter<T>);
 
 pub const FILE_MESSAGE_SIZE: usize = 65536;
 
 pub struct FileKind;
 
-impl QuicStreamKind for FileKind {
+impl StreamKind for FileKind {
     const KIND: Kind = StreamType::File.kind();
     const SIZE: usize = FILE_MESSAGE_SIZE;
 }
 
 #[allow(async_fn_in_trait)]
-pub trait FileStreamExt {
+pub trait FileStreamExt: StreamTransport {
     async fn open_file(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<FileStreamsPair>;
+    ) -> Result<FileStreamsPair<Self>>;
     async fn open_file_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<FileWriter>;
+    ) -> Result<FileWriter<Self>>;
     fn file_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> FileStreamsPair;
-    fn file_from_uni(recv: RecvStream, stream_id: StreamId) -> FileReader;
+    ) -> FileStreamsPair<Self>;
+    fn file_from_uni(recv: Self::Recv, stream_id: StreamId) -> FileReader<Self>;
 }
 
-impl FileStreamExt for QuicStream {
+impl<T: StreamTransport> FileStreamExt for T {
     async fn open_file(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<FileStreamsPair> {
-        Self::open_bi::<FileKind>(session, stream_id, auto_flush).await
+    ) -> Result<FileStreamsPair<Self>> {
+        self.open_bi::<FileKind>(stream_id, auto_flush).await
     }
+
     async fn open_file_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<FileWriter> {
-        Self::open_uni::<FileKind>(session, stream_id, auto_flush).await
+    ) -> Result<FileWriter<Self>> {
+        self.open_uni::<FileKind>(stream_id, auto_flush).await
     }
+
     fn file_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> FileStreamsPair {
-        Self::from_bi_parts::<FileKind>(send, recv, stream_id, auto_flush)
+    ) -> FileStreamsPair<Self> {
+        (
+            StreamReader::new(stream_id, recv),
+            StreamWriter::new(stream_id, send, auto_flush),
+        )
     }
-    fn file_from_uni(recv: RecvStream, stream_id: StreamId) -> FileReader {
-        Self::from_uni_recv::<FileKind>(recv, stream_id)
+
+    fn file_from_uni(recv: Self::Recv, stream_id: StreamId) -> FileReader<Self> {
+        StreamReader::new(stream_id, recv)
     }
 }

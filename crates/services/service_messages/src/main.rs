@@ -1,8 +1,9 @@
 use lib_common::runtime::tokio;
 use lib_protocol::crypto::StateCrypto;
-use lib_quic::Session;
-use lib_quic::server::QuicServer;
-use lib_quic::tls::TlsLoader;
+use lib_transport::StreamTransport;
+use lib_transport::quic::QuicServer;
+use lib_transport::quic::transport::QuicTransport;
+use lib_transport::tls::TlsLoader;
 use lib_utils::time::Duration;
 use service_messages::Result;
 use service_messages::{init, service_config};
@@ -58,8 +59,8 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn handle_connection(session: Session, _state: ()) -> lib_quic::Result<()> {
-    info!("📡 Client connected from {}", session.remote_address());
+async fn handle_connection(transport: QuicTransport, _state: ()) -> lib_transport::Result<()> {
+    info!("📡 Client connected from {:?}", transport.remote_address());
 
     // create control stream
 

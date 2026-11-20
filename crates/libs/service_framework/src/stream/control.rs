@@ -4,8 +4,9 @@ use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
-use lib_quic::Result as QuicResult;
-use lib_quic::stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter};
+use lib_transport::Result as QuicResult;
+use lib_transport::StreamTransport;
+use lib_transport::stream::{Kind, StreamKind, StreamReader, StreamWriter};
 use tracing::{debug, error, warn};
 
 use crate::channel::StreamEventRx;
@@ -16,46 +17,41 @@ use crate::role::ServiceRole;
 use crate::stream::CONTROL_KIND;
 
 pub struct ControlKind;
-impl QuicStreamKind for ControlKind {
+impl StreamKind for ControlKind {
     const KIND: Kind = CONTROL_KIND;
     const SIZE: usize = 4096;
 }
 
-pub type ControlReader = QuicStreamReader<ControlKind>;
-pub type ControlWriter = QuicStreamWriter<ControlKind>;
-pub type ControlStreamsPair = (ControlReader, ControlWriter);
+pub type ControlReader<T> = StreamReader<ControlKind, <T as StreamTransport>::Recv>;
+pub type ControlWriter<T> = StreamWriter<ControlKind, <T as StreamTransport>::Send>;
+pub type ControlStreamsPair<T> = (ControlReader<T>, ControlWriter<T>);
 
-pub trait ControlStreamExt {
-    fn open_control(
-        session: &lib_quic::Session,
-        stream_id: StreamId,
-        auto_flush: bool,
-    ) -> impl std::future::Future<Output = QuicResult<ControlStreamsPair>> + Send;
+#[allow(async_fn_in_trait)]
+pub trait ControlStreamExt: StreamTransport {
+    /// Собирает typed-пару из уже принятых частей стрима (после raw-accept).
     fn control_from_parts(
-        send: lib_quic::SendStream,
-        recv: lib_quic::RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> ControlStreamsPair;
-}
+    ) -> ControlStreamsPair<Self> {
+        (
+            StreamReader::<ControlKind, _>::new(stream_id, recv),
+            StreamWriter::<ControlKind, _>::new(stream_id, send, auto_flush),
+        )
+    }
 
-impl ControlStreamExt for QuicStream {
+    /// Открывает control-стрим к пиру.
     async fn open_control(
-        session: &lib_quic::Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> QuicResult<ControlStreamsPair> {
-        QuicStream::open_bi::<ControlKind>(session, stream_id, auto_flush).await
-    }
-    fn control_from_parts(
-        send: lib_quic::SendStream,
-        recv: lib_quic::RecvStream,
-        stream_id: StreamId,
-        auto_flush: bool,
-    ) -> ControlStreamsPair {
-        QuicStream::from_bi_parts::<ControlKind>(send, recv, stream_id, auto_flush)
+    ) -> QuicResult<ControlStreamsPair<Self>> {
+        self.open_bi::<ControlKind>(stream_id, auto_flush).await
     }
 }
+
+impl<T: StreamTransport> ControlStreamExt for T {}
 
 pub enum ControlMsg<S: ServiceRole> {
     Inbound(S::ControlIn),
@@ -63,30 +59,35 @@ pub enum ControlMsg<S: ServiceRole> {
 }
 
 /// Framework-owned handler for the master (control) stream. Parses wire
-/// bytes through `reader.receive_message::<S::ControlIn>()`, forwards
-/// decoded commands to the orchestrator, and writes `S::ControlOut` back
-/// through `writer.send_message(&Envelope::new(event))`. `ChildClosed`
-/// events are routed here by `Connection` so the master can observe its
-/// children.
-pub struct ControlHandler<S: ServiceRole> {
+/// bytes through `reader.receive_message()`, forwards decoded commands to
+/// the orchestrator, and writes `S::ControlOut` back through
+/// `writer.send_message(&Envelope::new(event))`. `ChildClosed` events are
+/// routed here by `Connection` so the master can observe its children.
+pub struct ControlHandler<T, S>
+where
+    T: StreamTransport + 'static,
+    S: ServiceRole + 'static,
+{
     conn: ConnectionId,
     stream_id: StreamId,
     orchestrator: OrchestratorClient<S>,
     events: StreamEventRx<S>,
-    reader: ControlReader,
-    writer: ControlWriter,
+    reader: ControlReader<T>,
+    writer: ControlWriter<T>,
     state: StateReader<S::State>,
-    _role: PhantomData<S>,
+    // fn() -> S — Send + Sync независимо от S, поэтому роль не обязана быть
+    // Send (PhantomData<S> тянул бы Send от роли в tokio::spawn).
+    _role: PhantomData<fn() -> S>,
 }
 
-impl<S: ServiceRole> ControlHandler<S> {
+impl<T: StreamTransport + 'static, S: ServiceRole + 'static> ControlHandler<T, S> {
     pub fn new(
         conn: ConnectionId,
         stream_id: StreamId,
         orchestrator: OrchestratorClient<S>,
         events: StreamEventRx<S>,
-        reader: ControlReader,
-        writer: ControlWriter,
+        reader: ControlReader<T>,
+        writer: ControlWriter<T>,
         state: StateReader<S::State>,
     ) -> Self {
         Self {
@@ -102,16 +103,16 @@ impl<S: ServiceRole> ControlHandler<S> {
     }
 }
 
-impl<S: ServiceRole> Handler for ControlHandler<S> {
+impl<T: StreamTransport + 'static, S: ServiceRole + 'static> Handler for ControlHandler<T, S> {
     type Error = Error;
     type Message = ControlMsg<S>;
 
     async fn receive(&mut self) -> Result<Option<ControlMsg<S>>> {
         let Self { events, reader, .. } = self;
         tokio::select! {
-            msg = reader.receive_message::<S::ControlIn>() => match msg {
+            msg = reader.receive_message() => match msg {
                 Ok(Some(m)) => Ok(Some(ControlMsg::Inbound(m.envelope.payload))),
-                Ok(None) | Err(lib_quic::Error::Eof) => {
+                Ok(None) | Err(lib_transport::Error::Eof) => {
                     debug!(conn = %self.conn, "control closed by peer");
                     Ok(None)
                 }

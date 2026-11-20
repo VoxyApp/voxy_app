@@ -21,9 +21,9 @@ use lib_protocol::crypto::random::{Random, TryRandom};
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
 use lib_protocol::{Message, ResumeHash, ResumeSecret};
-use lib_quic::Session;
-use lib_quic::stream::opened::{OpenedStream, OpenedStreams, WantedStream};
-use lib_quic::stream::{Kind, QuicStream, QuicStreamKind};
+use lib_transport::StreamTransport;
+use lib_transport::stream::opened::{OpenedStream, OpenedStreams, WantedStream};
+use lib_transport::stream::{Kind, StreamKind};
 use service_framework::stream::CONTROL_KIND;
 use service_framework::{
     AuthContext, Error, HandshakeOutcome, Result, ServiceRole, StreamBudget, StreamContext,
@@ -46,11 +46,11 @@ impl ServiceRole for VoiceService {
     type StreamEvent = VoiceControlEvent;
     type InternalEvent = std::convert::Infallible;
 
-    fn handshake<'a>(
+    fn handshake<'a, T: StreamTransport>(
         client_hello: lib_protocol::bytes::Bytes,
         addr: SocketAddr,
         ks: &'a Arc<KeyStore>,
-        _session: &'a Session,
+        _transport: &'a T,
     ) -> impl Future<Output = Result<HandshakeOutcome<Self>>> + Send + 'a {
         async move {
             // 1. Decode Connect
@@ -141,12 +141,15 @@ impl ServiceRole for VoiceService {
         crate::orchestrator::VoiceOrchestratorState::default()
     }
 
-    fn build_handler(ctx: StreamContext<Self>) -> impl Future<Output = ()> + Send + 'static {
+    fn build_handler<T: StreamTransport>(
+        ctx: StreamContext<T, Self>,
+    ) -> impl Future<Output = ()> + Send + 'static {
         async move {
             if ctx.kind == VoiceControlKind::KIND {
                 let (reader, writer) =
-                    QuicStream::voice_control_from_parts(ctx.send, ctx.recv, ctx.stream_id, true);
-                let handler = VoiceControlHandler::new(
+                    T::voice_control_from_parts(ctx.send, ctx.recv, ctx.stream_id, true);
+
+                let handler = VoiceControlHandler::<T>::new(
                     ctx.conn,
                     ctx.stream_id,
                     ctx.orchestrator.clone(),
@@ -206,7 +209,7 @@ mod tests {
     #[test]
     fn other_kinds_do_not_count() {
         let mut wanted = wanted_n(StreamType::Chat.kind(), 3);
-        wanted.push(WantedStream::new(StreamType::File.kind()));
+        wanted.push(WantedStream::new(StreamType::Chat.kind()));
         assert_eq!(voice_control_from_wanted(&wanted), 0);
     }
 
@@ -214,7 +217,7 @@ mod tests {
     fn mixed_counts_only_voice_control() {
         let mut wanted = wanted_n(StreamType::Chat.kind(), 2);
         wanted.extend(wanted_n(VoiceControlKind::KIND, 1));
-        wanted.push(WantedStream::new(StreamType::File.kind()));
+        wanted.push(WantedStream::new(StreamType::Chat.kind()));
         assert_eq!(voice_control_from_wanted(&wanted), 1);
     }
 }

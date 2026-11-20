@@ -20,7 +20,7 @@ use std::ops::{Deref, DerefMut};
 
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
-use lib_quic::Session;
+use lib_transport::quic::transport::QuicTransport;
 
 use crate::role::ServiceRole;
 use crate::stream::{ControlReader, ControlWriter};
@@ -31,14 +31,14 @@ pub use slots::{Slot, Slots};
 /// Control stream halves handed over from the handshake, consumed in
 /// `on_open` via `spawn_control`.
 pub struct ControlParts {
-    pub reader: ControlReader,
-    pub writer: ControlWriter,
+    pub reader: ControlReader<QuicTransport>,
+    pub writer: ControlWriter<QuicTransport>,
     pub stream_id: StreamId,
 }
 
 pub struct Connection<S: ServiceRole> {
     pub(crate) core: ConnectionCore<S>,
-    pub(crate) session: Session,
+    pub(crate) transport: QuicTransport,
     pub(crate) control_parts: Option<ControlParts>,
 }
 
@@ -46,17 +46,17 @@ impl<S: ServiceRole> Connection<S> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: ConnectionId,
-        session: Session,
+        transport: QuicTransport,
         orchestrator: crate::client::OrchestratorClient<S>,
         cmd_rx: crate::channel::ConnCmdRx<S>,
         budget: crate::role::StreamBudget,
         state: lib_protocol::state::StateWriter<S::State>,
-        opened_streams: lib_quic::stream::opened::OpenedStreams,
+        opened_streams: lib_transport::stream::opened::OpenedStreams,
         control: ControlParts,
     ) -> Self {
         Self {
             core: ConnectionCore::new(id, orchestrator, cmd_rx, budget, state, opened_streams),
-            session,
+            transport,
             control_parts: Some(control),
         }
     }

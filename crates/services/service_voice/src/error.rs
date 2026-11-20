@@ -11,7 +11,7 @@ pub enum Error {
     Vibraudio(#[from] vibraudio::core::Error),
 
     #[error("QUIC error: {0}")]
-    Quic(#[from] lib_quic::Error),
+    Quic(#[from] lib_transport::Error),
 
     #[error("Crypto error: {0}")]
     Crypto(#[from] lib_protocol::crypto::Error),

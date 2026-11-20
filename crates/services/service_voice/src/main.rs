@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use lib_quic::tls::TlsLoader;
+use lib_transport::tls::TlsLoader;
 use service_framework::Runtime;
 use service_voice::{Result, VoiceService, init, orchestrator::VoiceOrchestrator, service_config};
 use tracing::info;

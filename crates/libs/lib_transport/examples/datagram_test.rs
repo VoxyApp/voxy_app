@@ -1,3 +1,4 @@
+use lib_transport::quic::QuicServer;
 use tokio::time;
 #[cfg(all(
     target_family = "wasm",
@@ -7,11 +8,11 @@ use tokio::time;
 use tokio_with_wasm as tokio;
 
 use lib_protocol::{Identity, Slot, Ssrc};
-use lib_quic::{
+use lib_transport::quic::transport::QuicTransport;
+use lib_transport::{
     Result,
-    client::QuicClient,
     datagram::{Datagram, DatagramFlags, DatagramType},
-    server::QuicServer,
+    quic::QuicClient,
     tls::TlsLoader,
 };
 use lib_utils::time::Duration;
@@ -30,7 +31,7 @@ const SSRC_SERVER: Ssrc = Ssrc(2001);
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter("info,lib_quic=debug")
+        .with_env_filter("info,lib_transport=debug")
         .init();
 
     TlsLoader::init_provider();
@@ -75,11 +76,14 @@ async fn server() -> Result<()> {
 
     server
         .run(
-            |conn, _state| async move {
-                info!("📡 Client connected from {}", conn.remote_address());
+            |transport, _state| async move {
+                info!(
+                    "📡 Client connected from {:?}",
+                    transport.session().remote_address()
+                );
 
                 let slot = Slot(1);
-                let mut datagram = Datagram::new(conn.clone());
+                let mut datagram = Datagram::new(transport);
 
                 let mut packet_count = 0u64;
 
@@ -125,14 +129,14 @@ async fn client() -> Result<()> {
     info!("🎤 Client starting");
 
     let client = QuicClient::new(Path::new(".certs/cert.pem"))?;
-    let conn = client
+    let transport = client
         .connect("https://127.0.0.1:54321".parse().unwrap())
         .await?;
 
     info!("✅ Connected to server");
 
     let slot = Slot(1);
-    let mut datagram = Datagram::new(conn)
+    let mut datagram = Datagram::new(transport)
         .with_opus(slot)
         .with_codec(Slot(0), 10, 10);
 
@@ -159,7 +163,7 @@ async fn client() -> Result<()> {
                 .send(
                     heartbeat_data.as_bytes(),
                     DatagramFlags::empty(),
-                    lib_quic::datagram::DatagramType::Heartbeat,
+                    lib_transport::datagram::DatagramType::Heartbeat,
                     Identity(SSRC_CLIENT, Slot(0)),
                 )
                 .await

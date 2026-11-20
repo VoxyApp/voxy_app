@@ -1,68 +1,77 @@
-use crate::StreamType;
 use lib_protocol::identifiers::StreamId;
-use lib_quic::{
-    RecvStream, Result, SendStream, Session,
-    stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
+use lib_transport::{
+    Result, StreamTransport,
+    stream::{Kind, StreamKind, StreamReader, StreamWriter},
 };
 
-pub type NotificationReader = QuicStreamReader<NotificationKind>;
-pub type NotificationWriter = QuicStreamWriter<NotificationKind>;
-pub type NotificationStreamsPair = (NotificationReader, NotificationWriter);
+use crate::stream_type::StreamType;
+
+pub type NotificationReader<T> = StreamReader<NotificationKind, <T as StreamTransport>::Recv>;
+pub type NotificationWriter<T> = StreamWriter<NotificationKind, <T as StreamTransport>::Send>;
+pub type NotificationStreamsPair<T> = (NotificationReader<T>, NotificationWriter<T>);
 
 pub const NOTIFICATION_MESSAGE_SIZE: usize = 4096;
 
 pub struct NotificationKind;
 
-impl QuicStreamKind for NotificationKind {
+impl StreamKind for NotificationKind {
     const KIND: Kind = StreamType::Notification.kind();
     const SIZE: usize = NOTIFICATION_MESSAGE_SIZE;
 }
 
 #[allow(async_fn_in_trait)]
-pub trait NotificationStreamExt {
+pub trait NotificationStreamExt: StreamTransport {
     async fn open_notification(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<NotificationStreamsPair>;
+    ) -> Result<NotificationStreamsPair<Self>>;
     async fn open_notification_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<NotificationWriter>;
+    ) -> Result<NotificationWriter<Self>>;
     fn notification_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> NotificationStreamsPair;
-    fn notification_from_uni(recv: RecvStream, stream_id: StreamId) -> NotificationReader;
+    ) -> NotificationStreamsPair<Self>;
+    fn notification_from_uni(recv: Self::Recv, stream_id: StreamId) -> NotificationReader<Self>;
 }
 
-impl NotificationStreamExt for QuicStream {
+impl<T: StreamTransport> NotificationStreamExt for T {
     async fn open_notification(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<NotificationStreamsPair> {
-        Self::open_bi::<NotificationKind>(session, stream_id, auto_flush).await
+    ) -> Result<NotificationStreamsPair<Self>> {
+        self.open_bi::<NotificationKind>(stream_id, auto_flush)
+            .await
     }
+
     async fn open_notification_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<NotificationWriter> {
-        Self::open_uni::<NotificationKind>(session, stream_id, auto_flush).await
+    ) -> Result<NotificationWriter<Self>> {
+        self.open_uni::<NotificationKind>(stream_id, auto_flush)
+            .await
     }
+
     fn notification_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> NotificationStreamsPair {
-        Self::from_bi_parts::<NotificationKind>(send, recv, stream_id, auto_flush)
+    ) -> NotificationStreamsPair<Self> {
+        (
+            StreamReader::new(stream_id, recv),
+            StreamWriter::new(stream_id, send, auto_flush),
+        )
     }
-    fn notification_from_uni(recv: RecvStream, stream_id: StreamId) -> NotificationReader {
-        Self::from_uni_recv::<NotificationKind>(recv, stream_id)
+
+    fn notification_from_uni(recv: Self::Recv, stream_id: StreamId) -> NotificationReader<Self> {
+        StreamReader::new(stream_id, recv)
     }
 }

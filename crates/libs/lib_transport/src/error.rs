@@ -79,6 +79,9 @@ pub enum Error {
     #[error("Datagram send failed: {0}")]
     DatagramSendFailed(String),
 
+    #[error("Datagram recv failed: {0}")]
+    DatagramRecvFailed(String),
+
     #[error("Invalid datagram header")]
     InvalidDatagramHeader,
 

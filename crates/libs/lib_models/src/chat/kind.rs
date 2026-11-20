@@ -1,69 +1,81 @@
 use lib_protocol::identifiers::StreamId;
-use lib_quic::{
-    RecvStream, Result, SendStream, Session,
-    stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
+use lib_transport::{
+    Result, StreamTransport,
+    stream::{Kind, StreamKind, StreamReader, StreamWriter},
 };
 
 use crate::stream_type::StreamType;
 
-pub type ChatReader = QuicStreamReader<ChatKind>;
-pub type ChatWriter = QuicStreamWriter<ChatKind>;
-pub type ChatStreamsPair = (ChatReader, ChatWriter);
+/// Типизированные chat-стримы над любым `StreamTransport`.
+///
+/// `ChatReader`/`ChatWriter` параметризованы транспортом: их send/recv
+/// половины — ассоциированные типы конкретного бэкенда.
+pub type ChatReader<T> = StreamReader<ChatKind, <T as StreamTransport>::Recv>;
+pub type ChatWriter<T> = StreamWriter<ChatKind, <T as StreamTransport>::Send>;
+pub type ChatStreamsPair<T> = (ChatReader<T>, ChatWriter<T>);
 
 pub const CHAT_MESSAGE_SIZE: usize = 8192;
 
 pub struct ChatKind;
 
-impl QuicStreamKind for ChatKind {
+impl StreamKind for ChatKind {
     const KIND: Kind = StreamType::Chat.kind();
     const SIZE: usize = CHAT_MESSAGE_SIZE;
 }
 
 #[allow(async_fn_in_trait)]
-pub trait ChatStreamExt {
+pub trait ChatStreamExt: StreamTransport {
     async fn open_chat(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<ChatStreamsPair>;
+    ) -> Result<ChatStreamsPair<Self>>;
     async fn open_chat_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<ChatWriter>;
+    ) -> Result<ChatWriter<Self>>;
     fn chat_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> ChatStreamsPair;
-    fn chat_from_uni(recv: RecvStream, stream_id: StreamId) -> ChatReader;
+    ) -> ChatStreamsPair<Self>;
+    fn chat_from_uni(recv: Self::Recv, stream_id: StreamId) -> ChatReader<Self>;
 }
 
-impl ChatStreamExt for QuicStream {
+/// Blanket-impl: трейт есть у любого транспорта, отдельная реализация для
+/// QUIC не нужна — он сводится к typed-слою ядра.
+impl<T: StreamTransport> ChatStreamExt for T {
     async fn open_chat(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<ChatStreamsPair> {
-        Self::open_bi::<ChatKind>(session, stream_id, auto_flush).await
+    ) -> Result<ChatStreamsPair<Self>> {
+        self.open_bi::<ChatKind>(stream_id, auto_flush).await
     }
+
     async fn open_chat_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<ChatWriter> {
-        Self::open_uni::<ChatKind>(session, stream_id, auto_flush).await
+    ) -> Result<ChatWriter<Self>> {
+        self.open_uni::<ChatKind>(stream_id, auto_flush).await
     }
+
     fn chat_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> ChatStreamsPair {
-        Self::from_bi_parts::<ChatKind>(send, recv, stream_id, auto_flush)
+    ) -> ChatStreamsPair<Self> {
+        (
+            StreamReader::new(stream_id, recv),
+            StreamWriter::new(stream_id, send, auto_flush),
+        )
     }
-    fn chat_from_uni(recv: RecvStream, stream_id: StreamId) -> ChatReader {
-        Self::from_uni_recv::<ChatKind>(recv, stream_id)
+
+    fn chat_from_uni(recv: Self::Recv, stream_id: StreamId) -> ChatReader<Self> {
+        StreamReader::new(stream_id, recv)
     }
 }

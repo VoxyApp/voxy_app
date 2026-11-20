@@ -1,6 +1,6 @@
-use lib_protocol::PermMask;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_quic::stream::Kind;
+use lib_protocol::PermMask;
+use lib_transport::stream::Kind;
 
 use crate::command::DisconnectReason;
 use crate::role::ServiceRole;

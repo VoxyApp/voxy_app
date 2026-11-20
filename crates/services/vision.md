@@ -152,7 +152,7 @@ Voxy строится на четырех фундаментальных акс�
 
 Современный Discord держит два раздельных соединения: WebSocket (для текста и шлюза) + WebRTC SRTP/DTLS (для голоса). Это порождает сложный negotiation, падение сессий и двойной оверхед.
 
-Voxy использует **единый QUIC / WebTransport канал** ([`lib_quic`](file:///C:/Users/green/projects/voxy_app/crates/libs/lib_quic)):
+Voxy использует **единый QUIC / WebTransport канал** ([`lib_transport`](file:///C:/Users/green/projects/voxy_app/crates/libs/lib_transport)):
 
 ```text
                             ЕДИНОЕ QUIC СОЕДИНЕНИЕ
@@ -167,7 +167,7 @@ Voxy использует **единый QUIC / WebTransport канал** ([`lib
 ```
 
 * **Лимит MTU 1200 байт (RFC 9000)**: Гарантирует прохождение датаграмм через любые сетевые маршрутизаторы без фрагментации на уровне IP.
-* **Фиксированный 16-байтный заголовок датаграмм ([`DatagramHeader`](file:///C:/Users/green/projects/voxy_app/crates/libs/lib_quic/src/datagram/header.rs))**:
+* **Фиксированный 16-байтный заголовок датаграмм ([`DatagramHeader`](file:///C:/Users/green/projects/voxy_app/crates/libs/lib_transport/src/datagram/header.rs))**:
   ```text
   [ typ: 1B | flags: 1B | Identity (Ssrc + Slot): 6B | sequence: 4B | timestamp: 4B ]
   ```

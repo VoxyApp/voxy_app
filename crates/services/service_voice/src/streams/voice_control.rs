@@ -8,6 +8,7 @@ use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
+use lib_transport::StreamTransport;
 use service_framework::{
     InboundMessage, OrchestratorClient, OutboundMessage, ServiceRole, StreamEvent, StreamEventRx,
 };
@@ -21,24 +22,24 @@ pub enum VoiceControlMsg {
     Event(StreamEvent<VoiceService>),
 }
 
-pub struct VoiceControlHandler {
+pub struct VoiceControlHandler<T: StreamTransport + 'static> {
     conn: ConnectionId,
     key: StreamId,
     orchestrator: OrchestratorClient<VoiceService>,
     events: StreamEventRx<VoiceService>,
-    reader: VoiceControlReader,
-    writer: VoiceControlWriter,
+    reader: VoiceControlReader<T>,
+    writer: VoiceControlWriter<T>,
     state: StateReader<ConnectionState>,
 }
 
-impl VoiceControlHandler {
+impl<T: StreamTransport + 'static> VoiceControlHandler<T> {
     pub fn new(
         conn: ConnectionId,
         key: StreamId,
         orchestrator: OrchestratorClient<VoiceService>,
         events: StreamEventRx<VoiceService>,
-        reader: VoiceControlReader,
-        writer: VoiceControlWriter,
+        reader: VoiceControlReader<T>,
+        writer: VoiceControlWriter<T>,
         state: StateReader<ConnectionState>,
     ) -> Self {
         Self {
@@ -53,7 +54,7 @@ impl VoiceControlHandler {
     }
 }
 
-impl Handler for VoiceControlHandler {
+impl<T: StreamTransport + 'static> Handler for VoiceControlHandler<T> {
     type Error = Error;
     type Message = VoiceControlMsg;
 
@@ -63,7 +64,7 @@ impl Handler for VoiceControlHandler {
         tokio::select! {
             msg = reader.receive_message::<VoiceControlCommand>() => match msg {
                 Ok(Some(m)) => Ok(Some(VoiceControlMsg::Inbound(m.envelope.payload))),
-                Ok(None) | Err(lib_quic::Error::Eof) => {
+                Ok(None) | Err(lib_transport::Error::Eof) => {
                     debug!(conn = %self.conn, key = %self.key, "voice_control closed by peer");
                     Ok(None)
                 }

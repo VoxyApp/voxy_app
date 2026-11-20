@@ -1,5 +1,5 @@
 use lib_protocol::identifiers::StreamId;
-use lib_quic::stream::Kind;
+use lib_transport::stream::Kind;
 
 use crate::role::ServiceRole;
 

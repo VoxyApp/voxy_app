@@ -1,7 +1,7 @@
 //! Master/children topology for one connection.
 //!
 //! Tracks `StreamId` lifecycle together with each stream's wire `Kind`.
-//! `Kind` is `lib_quic`'s own wire discriminant — no dependency on upper
+//! `Kind` is `lib_transport`'s own wire discriminant — no dependency on upper
 //! layers. Callers that need a higher-level enum convert via
 //! `StreamType::from_kind` / `StreamType::kind`.
 //!

@@ -1,4 +1,5 @@
 use crate::Result;
+use crate::quic::transport::QuicTransport;
 use lib_crypto::hash::Sha256Hash;
 use tracing::info;
 use url::Url;
@@ -32,11 +33,11 @@ impl QuicClient {
         Self::with_certificate_hashes(vec![hash])
     }
 
-    pub async fn connect(&self, url: Url) -> Result<Session> {
+    pub async fn connect(&self, url: Url) -> Result<QuicTransport> {
         info!("Connecting to {}", url.as_str());
         let session = self.client.connect(url.clone()).await?;
         info!("✅ Connected to QUIC server");
 
-        Ok(session)
+        Ok(QuicTransport::new(session))
     }
 }

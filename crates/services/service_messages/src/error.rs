@@ -11,7 +11,7 @@ pub enum Error {
     Redis(grapple_db::redis::Error),
 
     #[from]
-    Quic(lib_quic::Error),
+    Quic(lib_transport::Error),
 
     // #[from]
     // Scylla(grapple_db::scylla::Error),

@@ -25,7 +25,7 @@ pub enum Error {
     ServiceJoin(#[from] tokio::task::JoinError),
 
     #[error("quic: {0}")]
-    Quic(#[from] lib_quic::Error),
+    Quic(#[from] lib_transport::Error),
 
     #[error("internal: {0}")]
     Internal(String),

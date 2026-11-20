@@ -21,7 +21,7 @@ workspace = true
 [dependencies]
 lib_auth     = { workspace = true }
 lib_protocol = { workspace = true, features = ["state"] }
-lib_quic     = { workspace = true, features = ["server"] }
+lib_transport     = { workspace = true, features = ["server"] }
 
 crossfire    = { workspace = true }
 serde        = { workspace = true }

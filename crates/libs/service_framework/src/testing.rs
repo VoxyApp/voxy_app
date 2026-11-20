@@ -23,8 +23,8 @@ use lib_protocol::PermMask;
 use lib_protocol::bytes::Bytes;
 use lib_protocol::envelope::{EnvelopeKind, EnvelopePayload, ServiceKind, ServiceTypeTrait};
 use lib_protocol::identifiers::{ConnectionId, IdUuid, StreamId, UserId};
-use lib_quic::stream::Kind;
-use lib_quic::{RecvStream, SendStream, Session};
+use lib_transport::StreamTransport;
+use lib_transport::stream::Kind;
 use serde::{Deserializer, Serialize};
 
 use crate::action::{Action, DispatchTarget};
@@ -163,16 +163,18 @@ impl ServiceRole for MockRole {
     type StreamEvent = MockStreamEvent;
     type InternalEvent = std::convert::Infallible;
 
-    fn handshake<'a>(
+    fn handshake<'a, T: StreamTransport>(
         _: Bytes,
         _: SocketAddr,
         _: &'a Arc<KeyStore>,
-        _: &'a Session,
+        _: &'a T,
     ) -> impl Future<Output = Result<HandshakeOutcome<Self>>> + Send + 'a {
         async { unimplemented!("MockRole::handshake not used in framework tests") }
     }
     fn new_orchestrator_state() {}
-    fn build_handler(_: StreamContext<Self>) -> impl Future<Output = ()> + Send + 'static {
+    fn build_handler<T: StreamTransport>(
+        _: StreamContext<T, Self>,
+    ) -> impl Future<Output = ()> + Send + 'static {
         async {}
     }
 }

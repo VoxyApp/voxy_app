@@ -14,21 +14,18 @@ use lib_models::{
     },
 };
 use lib_protocol::{
-    Encoder, Envelope, Lang, Message, ResumeSecret,
-    bytes::Bytes,
+    Envelope, Lang, Message, ResumeSecret,
     crypto::{random::Random, secret::Secret32},
     identifiers::{ClientId, ConnectionId, IdUuid, StreamId},
 };
-use lib_quic::{
-    Session,
-    client::QuicClient,
-    stream::{
-        QuicStream, StreamGroup, TopologyEffect,
-        opened::{OpenedStream, WantedStream},
-        reset_code,
-    },
-    tls::TlsLoader,
+use lib_transport::quic::transport::QuicTransport;
+use lib_transport::stream::{
+    StreamGroup, TopologyEffect,
+    opened::{OpenedStream, WantedStream},
 };
+use lib_transport::tls::TlsLoader;
+use lib_transport::{StreamSend, StreamTransport};
+use lib_transport::{quic::QuicClient, stream::reset_code};
 use rustc_hash::FxHashMap;
 use service_framework::{
     StreamEvent as FwStreamEvent, StreamEventRx as FwStreamEventRx,
@@ -46,6 +43,7 @@ use tracing::{debug, error, info, warn};
 
 // Framework types are generic over ServiceRole; pin to VoiceService so the
 // rest of this file keeps its original shape.
+type Transport = QuicTransport;
 type StreamEvent = FwStreamEvent<VoiceService>;
 type StreamEventRx = FwStreamEventRx<VoiceService>;
 type StreamEventTx = FwStreamEventTx<VoiceService>;
@@ -138,14 +136,14 @@ struct Slot {
 }
 
 struct ControlParts {
-    reader: ControlReader,
-    writer: ControlWriter,
+    reader: ControlReader<Transport>,
+    writer: ControlWriter<Transport>,
     stream_id: StreamId,
 }
 
 struct ClientConnection {
     id: ConnectionId,
-    session: Session,
+    transport: Transport,
     tasks: JoinSet<(StreamId, StreamType)>,
     slots: FxHashMap<StreamId, Slot>,
     group: StreamGroup,
@@ -156,13 +154,13 @@ struct ClientConnection {
 impl ClientConnection {
     fn new(
         id: ConnectionId,
-        session: Session,
+        transport: Transport,
         control: ControlParts,
         opened: &[OpenedStream],
     ) -> Self {
         Self {
             id,
-            session,
+            transport,
             tasks: JoinSet::new(),
             slots: FxHashMap::default(),
             group: StreamGroup::new(),
@@ -198,7 +196,7 @@ impl ClientConnection {
 
     async fn accept_children(&mut self) {
         while !self.expected_children.is_empty() {
-            let (prefix, send, recv) = match QuicStream::accept_bi_raw(&self.session).await {
+            let (prefix, send, recv) = match self.transport.accept_bi_raw().await {
                 Ok(v) => v,
                 Err(e) => {
                     warn!(conn = %self.id, "accept_bi ended: {e}");
@@ -221,7 +219,7 @@ impl ClientConnection {
             match StreamType::from_kind(prefix.kind) {
                 Ok(ty @ StreamType::VoiceControl) => {
                     let (reader, writer) =
-                        QuicStream::voice_control_from_parts(send, recv, prefix.id, true);
+                        Transport::voice_control_from_parts(send, recv, prefix.id, true);
                     let (tx, rx) = stream_channel();
 
                     let conn_id = self.id;
@@ -277,7 +275,10 @@ impl ClientConnection {
                             }
 
                             self.tasks.shutdown().await;
-                            self.session.close(reset_code::NO_ERROR, b"master closed");
+                            let _ = self
+                                .transport
+                                .close(reset_code::NO_ERROR, "master closed")
+                                .await;
                             return;
                         }
                         TopologyEffect::ChildClosed { info } => {
@@ -304,8 +305,10 @@ impl ClientConnection {
                 Err(e) => {
                     error!(conn = %self.id, "worker panicked: {e}");
                     self.tasks.shutdown().await;
-                    self.session
-                        .close(reset_code::INTERNAL_ERROR, b"worker panic");
+                    let _ = self
+                        .transport
+                        .close(reset_code::INTERNAL_ERROR, "worker panic")
+                        .await;
                     return;
                 }
             }
@@ -326,8 +329,8 @@ impl ClientConnection {
 async fn run_control_handler(
     conn: ConnectionId,
     stream_id: StreamId,
-    mut reader: ControlReader,
-    _writer: ControlWriter,
+    mut reader: ControlReader<Transport>,
+    _writer: ControlWriter<Transport>,
     mut event_rx: StreamEventRx,
 ) {
     loop {
@@ -336,7 +339,7 @@ async fn run_control_handler(
                 Ok(Some(m)) => {
                     info!(conn = %conn, %stream_id, ?m.envelope.payload, "control event");
                 }
-                Ok(None) | Err(lib_quic::Error::Eof) => {
+                Ok(None) | Err(lib_transport::Error::Eof) => {
                     info!(conn = %conn, %stream_id, "control stream closed");
                     return;
                 }
@@ -363,8 +366,8 @@ async fn run_control_handler(
 async fn run_voice_control_handler(
     conn: ConnectionId,
     stream_id: StreamId,
-    mut reader: VoiceControlReader,
-    _writer: VoiceControlWriter,
+    mut reader: VoiceControlReader<Transport>,
+    _writer: VoiceControlWriter<Transport>,
     mut event_rx: StreamEventRx,
 ) {
     info!(conn = %conn, %stream_id, "voice_control accepted");
@@ -375,7 +378,7 @@ async fn run_voice_control_handler(
                 Ok(Some(m)) => {
                     info!(conn = %conn, %stream_id, ?m.envelope.payload, "voice event");
                 }
-                Ok(None) | Err(lib_quic::Error::Eof) => {
+                Ok(None) | Err(lib_transport::Error::Eof) => {
                     info!(conn = %conn, %stream_id, "voice stream closed");
                     return;
                 }
@@ -415,7 +418,8 @@ async fn main() -> Result<()> {
     const CERT_DER: &[u8] = include_bytes!("../../../../.certs/cert.der");
     let client = QuicClient::with_cert_der(CERT_DER)?;
 
-    let session = client
+    // Единственная QUIC-специфичная точка клиента: создание сессии.
+    let transport = client
         .connect(address.parse().unwrap())
         .await
         .map_err(|e| {
@@ -426,7 +430,7 @@ async fn main() -> Result<()> {
     info!("trying to open control stream");
     let control_stream_id = StreamId::rand();
     let (mut control_reader, mut control_writer) =
-        QuicStream::open_control(&session, control_stream_id, true).await?;
+        transport.open_control(control_stream_id, true).await?;
     info!("control stream has opened");
 
     let client_hello = Envelope::new(GatewayCommand::Connect {
@@ -467,7 +471,7 @@ async fn main() -> Result<()> {
 
     let conn = ClientConnection::new(
         connection_id,
-        session.clone(),
+        transport.clone(),
         ControlParts {
             reader: control_reader,
             writer: control_writer,
@@ -491,7 +495,7 @@ async fn main() -> Result<()> {
     let _ = conn_handle.await;
 
     tokio::time::sleep(Duration::from_millis(100)).await;
-    session.close(reset_code::NO_ERROR, b"client done");
+    let _ = transport.close(reset_code::NO_ERROR, "client done").await;
     info!("client shutdown complete");
 
     Ok(())

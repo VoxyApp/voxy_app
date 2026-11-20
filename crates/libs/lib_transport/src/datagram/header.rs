@@ -1,7 +1,6 @@
-use lib_protocol::Identity;
-
 use crate::datagram::{DatagramFlags, DatagramType};
 use crate::{Error, Result};
+use lib_protocol::Identity;
 
 // Константы для флагов и минимальных размеров
 pub const DATAGRAM_HEADER_SIZE: usize = 16;

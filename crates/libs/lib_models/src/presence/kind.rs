@@ -1,68 +1,75 @@
-use crate::StreamType;
 use lib_protocol::identifiers::StreamId;
-use lib_quic::{
-    RecvStream, Result, SendStream, Session,
-    stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
+use lib_transport::{
+    Result, StreamTransport,
+    stream::{Kind, StreamKind, StreamReader, StreamWriter},
 };
 
-pub type PresenceReader = QuicStreamReader<PresenceKind>;
-pub type PresenceWriter = QuicStreamWriter<PresenceKind>;
-pub type PresenceStreamsPair = (PresenceReader, PresenceWriter);
+use crate::stream_type::StreamType;
+
+pub type PresenceReader<T> = StreamReader<PresenceKind, <T as StreamTransport>::Recv>;
+pub type PresenceWriter<T> = StreamWriter<PresenceKind, <T as StreamTransport>::Send>;
+pub type PresenceStreamsPair<T> = (PresenceReader<T>, PresenceWriter<T>);
 
 pub const PRESENCE_MESSAGE_SIZE: usize = 4096;
 
 pub struct PresenceKind;
 
-impl QuicStreamKind for PresenceKind {
+impl StreamKind for PresenceKind {
     const KIND: Kind = StreamType::Presence.kind();
     const SIZE: usize = PRESENCE_MESSAGE_SIZE;
 }
 
 #[allow(async_fn_in_trait)]
-pub trait PresenceStreamExt {
+pub trait PresenceStreamExt: StreamTransport {
     async fn open_presence(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<PresenceStreamsPair>;
+    ) -> Result<PresenceStreamsPair<Self>>;
     async fn open_presence_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<PresenceWriter>;
+    ) -> Result<PresenceWriter<Self>>;
     fn presence_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> PresenceStreamsPair;
-    fn presence_from_uni(recv: RecvStream, stream_id: StreamId) -> PresenceReader;
+    ) -> PresenceStreamsPair<Self>;
+    fn presence_from_uni(recv: Self::Recv, stream_id: StreamId) -> PresenceReader<Self>;
 }
 
-impl PresenceStreamExt for QuicStream {
+impl<T: StreamTransport> PresenceStreamExt for T {
     async fn open_presence(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<PresenceStreamsPair> {
-        Self::open_bi::<PresenceKind>(session, stream_id, auto_flush).await
+    ) -> Result<PresenceStreamsPair<Self>> {
+        self.open_bi::<PresenceKind>(stream_id, auto_flush).await
     }
+
     async fn open_presence_uni(
-        session: &Session,
+        &self,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> Result<PresenceWriter> {
-        Self::open_uni::<PresenceKind>(session, stream_id, auto_flush).await
+    ) -> Result<PresenceWriter<Self>> {
+        self.open_uni::<PresenceKind>(stream_id, auto_flush).await
     }
+
     fn presence_from_parts(
-        send: SendStream,
-        recv: RecvStream,
+        send: Self::Send,
+        recv: Self::Recv,
         stream_id: StreamId,
         auto_flush: bool,
-    ) -> PresenceStreamsPair {
-        Self::from_bi_parts::<PresenceKind>(send, recv, stream_id, auto_flush)
+    ) -> PresenceStreamsPair<Self> {
+        (
+            StreamReader::new(stream_id, recv),
+            StreamWriter::new(stream_id, send, auto_flush),
+        )
     }
-    fn presence_from_uni(recv: RecvStream, stream_id: StreamId) -> PresenceReader {
-        Self::from_uni_recv::<PresenceKind>(recv, stream_id)
+
+    fn presence_from_uni(recv: Self::Recv, stream_id: StreamId) -> PresenceReader<Self> {
+        StreamReader::new(stream_id, recv)
     }
 }

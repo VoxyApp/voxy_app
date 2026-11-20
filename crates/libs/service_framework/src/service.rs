@@ -421,7 +421,7 @@ mod tests {
     };
     use lib_protocol::state::StateHandle;
     use lib_protocol::{PermMask, ResumeSecret};
-    use lib_quic::stream::Kind;
+    use lib_transport::stream::Kind;
 
     type S = MockRole;
     type L = MockLogic;

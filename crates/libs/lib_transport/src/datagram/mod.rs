@@ -1,8 +1,8 @@
-use super::Result;
+use crate::Result;
+use crate::traits::DatagramTransport;
 use lib_protocol::{Identity, Slot};
 use lib_utils::time::Duration;
 use std::sync::Arc;
-use webtrans::Session;
 
 pub mod fragmentation;
 pub mod header;
@@ -14,6 +14,9 @@ pub mod slot;
 pub mod stats;
 pub mod types;
 
+#[cfg(feature = "bus")]
+pub mod bus;
+
 pub use fragmentation::FragmentAssembler;
 pub use header::{DATAGRAM_HEADER_SIZE, DatagramHeader, MAX_PAYLOAD_SIZE};
 pub use packet::ReceivedDatagram;
@@ -22,32 +25,32 @@ pub use sender::DatagramSender;
 pub use stats::DatagramStats;
 pub use types::{DatagramFlags, DatagramType};
 
-pub struct Datagram {
-    pub sender: DatagramSender,
-    pub receiver: DatagramReceiver,
+pub struct Datagram<T: DatagramTransport + Clone> {
+    pub sender: DatagramSender<T>,
+    pub receiver: DatagramReceiver<T>,
 }
 
-impl Datagram {
-    pub fn receiver_only(session: Session) -> DatagramReceiver {
+impl<T: DatagramTransport + Clone> Datagram<T> {
+    pub fn receiver_only(transport: T) -> DatagramReceiver<T> {
         let stats = Arc::new(DatagramStats::default());
-        DatagramReceiver::new(session, stats)
+        DatagramReceiver::new(transport, stats)
     }
 
-    pub fn sender_only(session: Session) -> DatagramSender {
+    pub fn sender_only(transport: T) -> DatagramSender<T> {
         let stats = Arc::new(DatagramStats::default());
-        DatagramSender::new(session, stats)
+        DatagramSender::new(transport, stats)
     }
 
-    pub fn new(session: Session) -> Self {
+    pub fn new(transport: T) -> Self {
         let stats = Arc::new(DatagramStats::default());
-        let sender = DatagramSender::new(session.clone(), stats.clone());
-        let receiver = DatagramReceiver::new(session, stats);
+        let sender = DatagramSender::new(transport.clone(), stats.clone());
+        let receiver = DatagramReceiver::new(transport, stats);
 
         Self { sender, receiver }
     }
 
     #[inline(always)]
-    pub fn into_split(self) -> (DatagramSender, DatagramReceiver) {
+    pub fn into_split(self) -> (DatagramSender<T>, DatagramReceiver<T>) {
         (self.sender, self.receiver)
     }
 
@@ -184,10 +187,11 @@ mod tests {
     use tracing::info;
     use url::Url;
 
-    use super::*;
-    use crate::client::QuicClient;
-    use crate::server::QuicServer;
+    use crate::quic::transport::QuicTransport;
+    use crate::quic::{QuicClient, QuicServer};
     use crate::tls::TlsLoader;
+
+    use super::*;
 
     const CERT: &str = "./.certs/cert.pem";
     const KEY: &str = "./.certs/key.pem";
@@ -237,16 +241,16 @@ mod tests {
     }
 
     /// Сервер принимает датаграммы и эхом возвращает их обратно.
-    async fn handle_test_connection(
-        session: webtrans::quinn::Session,
-        _state: (),
-    ) -> crate::Result<()> {
+    async fn handle_test_connection(transport: QuicTransport, _state: ()) -> crate::Result<()> {
         info!("Test server: client connected");
 
-        info!("SERVER max_datagram_size = {}", session.max_datagram_size());
+        info!(
+            "SERVER max_datagram_size = {}",
+            transport.session.max_datagram_size()
+        );
 
         let slot = Slot(1);
-        let datagram = Datagram::new(session).with_opus(slot);
+        let datagram = Datagram::new(transport).with_opus(slot);
         let (mut sender, receiver) = datagram.into_split();
 
         tokio::spawn(async move {
@@ -277,10 +281,10 @@ mod tests {
         let server_addr = start_test_server().await;
 
         let client = client();
-        let session = client.connect(url_for(server_addr)).await.unwrap();
+        let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(session).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
 
         let payload = b"Hello Voice!";
         datagram.send_opus(payload, identity).await.unwrap();
@@ -301,10 +305,10 @@ mod tests {
         let server_addr = start_test_server().await;
 
         let client = client();
-        let session = client.connect(url_for(server_addr)).await.unwrap();
+        let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(session).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
 
         for i in 0..5 {
             let payload = format!("Packet {}", i);
@@ -329,10 +333,10 @@ mod tests {
         let server_addr = start_test_server().await;
 
         let client = client();
-        let session = client.connect(url_for(server_addr)).await.unwrap();
+        let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(session).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
 
         let payload = vec![0xAB; 3000];
         datagram
@@ -367,10 +371,10 @@ mod tests {
         let server_addr = start_test_server().await;
 
         let client = client();
-        let session = client.connect(url_for(server_addr)).await.unwrap();
+        let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let datagram = Datagram::new(session).with_opus(identity.slot());
+        let datagram = Datagram::new(transport).with_opus(identity.slot());
 
         // Ничего не отправляем — эха быть не должно
         let result = datagram.receive_timeout(Duration::from_millis(200)).await;
@@ -385,10 +389,10 @@ mod tests {
         let server_addr = start_test_server().await;
 
         let client = client();
-        let session = client.connect(url_for(server_addr)).await.unwrap();
+        let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(session).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
 
         datagram.send_opus(b"normal", identity).await.unwrap();
         datagram
@@ -417,10 +421,10 @@ mod tests {
         let server_addr = start_test_server().await;
 
         let client = client();
-        let session = client.connect(url_for(server_addr)).await.unwrap();
+        let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(session).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
 
         datagram.set_slot_enabled(identity.slot(), false);
         let result = datagram.send_opus(b"should fail", identity).await;

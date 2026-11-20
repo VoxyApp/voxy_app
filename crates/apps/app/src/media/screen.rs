@@ -15,9 +15,8 @@ use lib_media::vibravidio::thread::Priority;
 use lib_media::video::kind::{VideoBus, VideoBusHandler, VideoStream};
 use lib_media::video::logger::{VideoLogger, VideoLoggerHandle};
 use lib_media::video::source::{VideoSource, VideoSourceHandle};
-
 use lib_protocol::{Identity, Slot, Ssrc};
-use lib_quic::Session;
+use lib_transport::{DatagramTransport, StreamTransport};
 use lib_utils::time::Duration;
 
 use tracing::info;
@@ -30,10 +29,11 @@ pub struct ScreenRig {
     _screen: VibraScreen,
     _screen_source: VideoSourceHandle,
     _video_logger: VideoLoggerHandle,
-    _session: Session,
 }
 
-pub async fn run_screen(session: Session) -> Result<(ScreenRig, VideoStream)> {
+pub async fn run_screen<T: DatagramTransport + StreamTransport + Clone>(
+    transport: T,
+) -> Result<(ScreenRig, VideoStream)> {
     let video_timer = MediaClock::new(
         Duration::from_millis(1000 / SCREEN_FPS as u64),
         lib_media::thread::Priority::Critical,
@@ -90,7 +90,6 @@ pub async fn run_screen(session: Session) -> Result<(ScreenRig, VideoStream)> {
             _screen: screen,
             _screen_source: screen_source,
             _video_logger: video_logger,
-            _session: session,
         },
         ui_stream,
     ))

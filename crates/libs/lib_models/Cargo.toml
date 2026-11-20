@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 lib_protocol = { workspace = true }
-lib_quic = { workspace = true }
+lib_transport = { workspace = true, features = ["quic"] }
 lib_nats = { workspace = true }
 lib_bus      = { workspace = true }
 lib_thread   = { workspace = true }

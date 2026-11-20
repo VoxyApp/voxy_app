@@ -16,8 +16,8 @@
 use lib_protocol::identifiers::StreamId;
 use serde::{Deserialize, Serialize};
 
-use super::{Error, Result};
-use crate::stream::kind::KIND_SIZE;
+use crate::stream::kind::{Kind, KIND_SIZE};
+use crate::{Error, Result};
 
 /// Wire size of a `StreamId` (u64 LE), in bytes.
 ///
@@ -31,73 +31,18 @@ const STREAM_ID_SIZE: usize = StreamId::SIZE;
 /// `accept_uni_raw` read exactly this many bytes.
 pub const PREFIX_SIZE: usize = KIND_SIZE + STREAM_ID_SIZE;
 
-/// Wire-level discriminant of a stream kind.
-///
-/// Newtype over the raw `u16` so the field is not interchangeable with any
-/// other `u16` in scope. The actual meaning of the value (Control, Chat,
-/// VoiceControl, …) is defined by service crates, not by `lib_quic` — this
-/// type only carries the number.
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Kind(pub u16);
-
-impl Kind {
-    pub const fn new(raw: u16) -> Self {
-        Self(raw)
-    }
-
-    pub const fn raw(self) -> u16 {
-        self.0
-    }
-
-    #[inline(always)]
-    pub const fn eq_const(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl From<u16> for Kind {
-    fn from(raw: u16) -> Self {
-        Self(raw)
-    }
-}
-
-impl From<Kind> for u16 {
-    fn from(kind: Kind) -> u16 {
-        kind.0
-    }
-}
-
-/// Lets callers compare `Kind` against raw `u16` constants without `.raw()`.
-impl PartialEq<u16> for Kind {
-    fn eq(&self, other: &u16) -> bool {
-        self.0 == *other
-    }
-}
-
-impl PartialEq<Kind> for u16 {
-    fn eq(&self, other: &Kind) -> bool {
-        *self == other.0
-    }
-}
-
-/// For logs: `kind = %prefix.kind` prints just the number (`5`), not `Kind(5)`.
-impl std::fmt::Display for Kind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
 /// Decoded stream preamble.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefix {
-    /// Wire discriminant of the stream kind. `lib_quic` treats it as opaque.
+    /// Wire discriminant of the stream kind. `lib_transport` treats it as opaque.
     pub kind: Kind,
     /// Unique stream id, agreed between opener and acceptor.
     pub id: StreamId,
 }
 
 impl Prefix {
+    pub const SIZE: usize = PREFIX_SIZE;
+
     pub const fn new(kind: Kind, id: StreamId) -> Self {
         Self { kind, id }
     }

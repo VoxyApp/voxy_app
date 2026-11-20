@@ -18,8 +18,9 @@ use crate::{
 };
 use crossfire::{Rx, Tx};
 use lib_protocol::{Identity, bytes::BytesMut};
-use lib_quic::datagram::ReceivedDatagram;
-use lib_quic::datagram::{Datagram, DatagramType};
+use lib_transport::DatagramTransport;
+use lib_transport::datagram::ReceivedDatagram;
+use lib_transport::datagram::{Datagram, DatagramType};
 use std::collections::HashMap;
 use tracing::warn;
 use vibraudio::core::Channels;
@@ -35,8 +36,8 @@ fn datagram_pair(size: usize) -> (DatagramSender, DatagramReceiver) {
 }
 
 // net -> app
-pub struct NetSource {
-    dgram: Datagram,
+pub struct NetSource<T: DatagramTransport + Clone> {
+    dgram: Datagram<T>,
     receivers: HashMap<Identity, NetReceiverHandle>,
 }
 
@@ -45,8 +46,8 @@ pub struct NetSourceHandle {
     handle: tokio::task::JoinHandle<()>,
 }
 
-impl NetSource {
-    pub fn new(dgram: Datagram) -> Self {
+impl<T: DatagramTransport + Clone> NetSource<T> {
+    pub fn new(dgram: Datagram<T>) -> Self {
         Self {
             dgram,
             receivers: HashMap::new(),
@@ -116,7 +117,7 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
                 vibraudio::thread::MmcssValue::Audio,
             );
 
-            let mut net_jitter = lib_quic::datagram::jitter::JitterBuffer::new(16);
+            let mut net_jitter = lib_transport::datagram::jitter::JitterBuffer::new(16);
             let mut decoder = OpusDecoder::new(&OpusDecoderConfig::stereo_48khz()).unwrap();
             let mut audio_jitter = processing::jitter::JitterBuffer::<FRAME_SIZE>::new();
 
@@ -161,7 +162,7 @@ impl<const FRAME_SIZE: usize> NetReceiver<FRAME_SIZE> {
         let (tx, rx) = datagram_pair(100);
 
         let handle = tokio::spawn(async move {
-            let mut net_jitter = lib_quic::datagram::jitter::JitterBuffer::new(16);
+            let mut net_jitter = lib_transport::datagram::jitter::JitterBuffer::new(16);
             let mut decoder = OpusDecoder::new(&OpusDecoderConfig::stereo_48khz()).unwrap();
             let mut audio_jitter = processing::jitter::JitterBuffer::<FRAME_SIZE>::new();
 
@@ -208,10 +209,10 @@ pub struct NetworkSenderHandle {
     handle: tokio::task::JoinHandle<()>,
 }
 
-pub struct NetworkSender {
+pub struct NetworkSender<T: DatagramTransport + Clone> {
     #[allow(unused)]
     identity: Identity,
-    dtg_send: Datagram,
+    dtg_send: Datagram<T>,
     encoder: OpusEncoder,
     one_to_two: ChannelConverter,
     two_to_one: ChannelConverter,
@@ -219,10 +220,10 @@ pub struct NetworkSender {
     receiver: AudioStreamAsync,
 }
 
-impl NetworkSender {
+impl<T: DatagramTransport + Clone> NetworkSender<T> {
     pub fn new(
         identity: Identity,
-        dtg_send: Datagram,
+        dtg_send: Datagram<T>,
         encoder: OpusEncoder,
         receiver: AudioStream,
         target_channels: Channels,

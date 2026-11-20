@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_quic::stream::Kind;
+use lib_transport::stream::Kind;
 
 use crate::action::Action;
 use crate::command::DisconnectReason;

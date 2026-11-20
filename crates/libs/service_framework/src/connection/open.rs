@@ -1,6 +1,8 @@
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::StreamId;
-use lib_quic::stream::{Kind, QuicStream};
+use lib_transport::StreamTransport;
+use lib_transport::quic::transport::QuicTransport;
+use lib_transport::stream::{Kind, Stream};
 use tracing::{info, warn};
 
 use crate::channel::stream_channel;
@@ -21,7 +23,7 @@ impl<S: ServiceRole> Connection<S> {
         let kind = crate::stream::CONTROL_KIND;
         let (tx, rx) = stream_channel::<S>();
 
-        let handler = ControlHandler::<S>::new(
+        let handler = ControlHandler::<QuicTransport, S>::new(
             self.id,
             stream_id,
             self.orchestrator.clone(),
@@ -81,7 +83,7 @@ impl<S: ServiceRole> Connection<S> {
             return;
         }
 
-        let (send, recv) = match QuicStream::open_bi_raw(&self.session, kind, stream_id).await {
+        let (send, recv) = match self.transport.open_bi_raw(kind, stream_id).await {
             Ok(v) => v,
             Err(e) => {
                 warn!(conn = %self.id, %stream_id, "open_bi: {e:?}");
@@ -94,7 +96,7 @@ impl<S: ServiceRole> Connection<S> {
         self.group.add_child(stream_id, kind);
         self.orchestrator.stream_opened(self.id, stream_id, kind);
 
-        let ctx = StreamContext::<S> {
+        let ctx = StreamContext::<QuicTransport, S> {
             conn: self.id,
             stream_id,
             kind,

@@ -11,7 +11,7 @@ members = [
     "crates/libs/lib_utils",
     "crates/libs/lib_token",
     "crates/libs/lib_auth",
-    "crates/libs/lib_quic",
+    "crates/libs/lib_transport",
     "crates/libs/lib_nats",
     "crates/libs/lib_bus",
     "crates/libs/lib_thread",
@@ -72,7 +72,7 @@ lib_protocol = { path = "crates/libs/lib_protocol", default-features = false }
 lib_utils = { path = "crates/libs/lib_utils", default-features = false }
 lib_token = { path = "crates/libs/lib_token", default-features = false }
 lib_auth = { path = "crates/libs/lib_auth", default-features = false }
-lib_quic = { path = "crates/libs/lib_quic", default-features = false }
+lib_transport = { path = "crates/libs/lib_transport", default-features = false }
 lib_nats = { path = "crates/libs/lib_nats", default-features = false }
 lib_sqlx = { path = "crates/libs/lib_sqlx", default-features = false }
 lib_crypto = { path = "crates/libs/lib_crypto", default-features = false }
@@ -122,7 +122,6 @@ serde_bytes = "0.11"
 serde_repr = "0.1"
 serde_with = "3"
 rmp-serde = "1"
-rmpv = "1"
 serde_qs = "0.15.0"
 
 # DB

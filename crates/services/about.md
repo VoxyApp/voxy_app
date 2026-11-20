@@ -45,7 +45,7 @@
 - Профили (это `service_users`)
 - Права на каналы/сервера (это `service_guilds`)
 
-**Стек:** Axum (HTTP), `lib_quic` (внутренний), Postgres, Valkey, `lib_token`, `lib_crypto`.
+**Стек:** Axum (HTTP), `lib_transport` (внутренний), Postgres, Valkey, `lib_token`, `lib_crypto`.
 
 ---
 
@@ -63,7 +63,7 @@
 - Credentials, пароли, токены (это `service_auth`)
 - Online-статус (это `service_presence`)
 
-**Стек:** QUIC (`lib_quic`), Postgres, Valkey.
+**Стек:** QUIC (`lib_transport`), Postgres, Valkey.
 
 ---
 
@@ -84,7 +84,7 @@
 - Хранение сообщений (это `service_messages`)
 - Аутентификация (это `service_auth`)
 
-**Стек:** QUIC (`lib_quic`), Postgres, Valkey, NATS.
+**Стек:** QUIC (`lib_transport`), Postgres, Valkey, NATS.
 
 ---
 
@@ -108,7 +108,7 @@
 - Хранение метаданных каналов (это `service_guilds`)
 - Поиск (это `service_search`)
 
-**Стек:** QUIC (`lib_quic`), Postgres, Scylla, Valkey, NATS.
+**Стек:** QUIC (`lib_transport`), Postgres, Scylla, Valkey, NATS.
 
 ---
 
@@ -130,7 +130,7 @@
 - Бизнес-логику (только маршрутизация)
 - Хранение чего-либо (stateless, кроме активных соединений)
 
-**Стек:** `lib_quic`, NATS, `lib_protocol`.
+**Стек:** `lib_transport`, NATS, `lib_protocol`.
 
 ---
 
@@ -150,7 +150,7 @@
 - Хранение байтов в Postgres (только метаданные; байты — в S3)
 - Логику вложений (это `service_messages`)
 
-**Стек:** QUIC (`lib_quic`), S3/MinIO, Postgres, Valkey.
+**Стек:** QUIC (`lib_transport`), S3/MinIO, Postgres, Valkey.
 
 ---
 
@@ -169,7 +169,7 @@
 - Хранение профилей (это `service_users`)
 - Историю статусов
 
-**Стек:** QUIC (`lib_quic`), Valkey (in-memory), NATS.
+**Стек:** QUIC (`lib_transport`), Valkey (in-memory), NATS.
 
 ---
 
@@ -188,7 +188,7 @@
 - UI (только доставка)
 - Presence (это `service_presence`)
 
-**Стек:** QUIC (`lib_quic`), NATS (consumer), Postgres, APNs/FCM/SMTP.
+**Стек:** QUIC (`lib_transport`), NATS (consumer), Postgres, APNs/FCM/SMTP.
 
 ---
 
@@ -208,7 +208,7 @@
 - Хранение исходных данных (только индекс)
 - CRUD сообщений/юзеров
 
-**Стек:** QUIC (`lib_quic`), Millisearch (единый кластер, индексы `messages`/`users`/`guilds`), NATS.
+**Стек:** QUIC (`lib_transport`), Millisearch (единый кластер, индексы `messages`/`users`/`guilds`), NATS.
 
 ---
 
@@ -228,7 +228,7 @@ SFU (Selective Forwarding Unit) для голосовых каналов.
 - Аудио-обработку на клиенте (это `lib_audio` в клиенте)
 - Запись/хранение голоса
 
-**Стек:** `lib_quic` (datagrams), `lib_audio`, `lib_protocol`.
+**Стек:** `lib_transport` (datagrams), `lib_audio`, `lib_protocol`.
 
 ---
 

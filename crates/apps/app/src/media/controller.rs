@@ -3,7 +3,8 @@
 //! и переиспользуется остальными.
 
 use lib_media::video::kind::VideoStream;
-use lib_quic::Session;
+use lib_transport::quic::QuicClient;
+use lib_transport::quic::transport::QuicTransport;
 use tokio::sync::mpsc;
 use tracing::{error, info};
 
@@ -12,8 +13,6 @@ use super::camera::{CameraRig, run_camera};
 use super::connection::connect;
 #[cfg(not(windows))]
 use super::screen::{ScreenRig, run_screen};
-
-use lib_quic::client::QuicClient;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AudioStatus {
@@ -216,7 +215,7 @@ impl MediaController {
 
 async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>, address: String) {
     let mut _client: Option<QuicClient> = None;
-    let mut session: Option<Session> = None;
+    let mut transport: Option<QuicTransport> = None;
     let mut audio: Option<AudioRig> = None;
     let mut camera: Option<CameraRig> = None;
     #[cfg(not(windows))]
@@ -228,15 +227,15 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 if audio.is_some() {
                     continue;
                 }
-                if session.is_none() {
-                    let conn: core::result::Result<(QuicClient, Session), String> =
+                if transport.is_none() {
+                    let conn: core::result::Result<(QuicClient, QuicTransport), String> =
                         connect(address.clone())
                             .await
                             .map_err(|e| format!("connect: {e}"));
                     match conn {
                         Ok((c, s)) => {
                             _client = Some(c);
-                            session = Some(s);
+                            transport = Some(s);
                         }
                         Err(msg) => {
                             let _ = update_tx.send(Update::AudioFailed(msg)).await;
@@ -246,7 +245,7 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 }
                 info!("audio: starting pipeline");
                 let start: core::result::Result<AudioRig, String> =
-                    run_audio(session.as_ref().unwrap().clone())
+                    run_audio(transport.as_ref().unwrap().clone())
                         .await
                         .map_err(|e| format!("{e}"));
                 match start {
@@ -269,15 +268,15 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 if camera.is_some() {
                     continue;
                 }
-                if session.is_none() {
-                    let conn: core::result::Result<(QuicClient, Session), String> =
+                if transport.is_none() {
+                    let conn: core::result::Result<(QuicClient, QuicTransport), String> =
                         connect(address.clone())
                             .await
                             .map_err(|e| format!("connect: {e}"));
                     match conn {
                         Ok((c, s)) => {
                             _client = Some(c);
-                            session = Some(s);
+                            transport = Some(s);
                         }
                         Err(msg) => {
                             let _ = update_tx.send(Update::CameraFailed(msg)).await;
@@ -287,7 +286,7 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 }
                 info!("camera: starting pipeline");
                 let start: core::result::Result<(CameraRig, VideoStream), String> =
-                    run_camera(session.as_ref().unwrap().clone())
+                    run_camera(transport.as_ref().unwrap().clone())
                         .await
                         .map_err(|e| format!("{e}"));
                 match start {
@@ -311,15 +310,15 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 if screen.is_some() {
                     continue;
                 }
-                if session.is_none() {
-                    let conn: core::result::Result<(QuicClient, Session), String> =
+                if transport.is_none() {
+                    let conn: core::result::Result<(QuicClient, QuicTransport), String> =
                         connect(address.clone())
                             .await
                             .map_err(|e| format!("connect: {e}"));
                     match conn {
                         Ok((c, s)) => {
                             _client = Some(c);
-                            session = Some(s);
+                            transport = Some(s);
                         }
                         Err(msg) => {
                             let _ = update_tx.send(Update::ScreenFailed(msg)).await;
@@ -329,7 +328,7 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 }
                 info!("screen: starting pipeline");
                 let start: core::result::Result<(ScreenRig, VideoStream), String> =
-                    run_screen(session.as_ref().unwrap().clone())
+                    run_screen(transport.as_ref().unwrap().clone())
                         .await
                         .map_err(|e| format!("{e}"));
                 match start {

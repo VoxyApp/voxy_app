@@ -1,10 +1,9 @@
+use lib_auth::token::keystore::KeyStore;
+use lib_transport::quic::QuicServer;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
-
-use lib_auth::token::keystore::KeyStore;
-use lib_quic::server::QuicServer;
 
 use crate::channel::{OrchCmdTx, orchestrator_channel};
 use crate::client::OrchestratorClient;
@@ -73,7 +72,7 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Runtime<S, L> {
 /// `QuicServer` task. Call [`shutdown`](Self::shutdown) for graceful stop.
 pub struct RunningService<S: ServiceRole> {
     pub service: ServiceHandle,
-    pub server: tokio::task::JoinHandle<lib_quic::Result<()>>,
+    pub server: tokio::task::JoinHandle<lib_transport::Result<()>>,
     anchor_tx: OrchCmdTx<S>,
 }
 

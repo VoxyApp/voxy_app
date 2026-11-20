@@ -1,5 +1,6 @@
 use lib_protocol::handler::Handler;
-use lib_quic::stream::{QuicStream, reset_code};
+use lib_transport::stream::{Stream, reset_code};
+use lib_transport::{StreamSend, StreamTransport};
 use tracing::{debug, warn};
 
 use crate::command::{ConnectionCommand, StreamFinished};
@@ -31,7 +32,9 @@ impl<S: ServiceRole> Handler for Connection<S> {
     }
 
     async fn receive(&mut self) -> Result<Option<ConnectionCommand<S>>> {
-        let Self { core, session, .. } = self;
+        let Self {
+            core, transport, ..
+        } = self;
         tokio::select! {
             biased;
             // 1. Reap finished handlers first: a `Dispatch` to a stream that
@@ -49,7 +52,7 @@ impl<S: ServiceRole> Handler for Connection<S> {
                 Err(_) => Ok(None),
             },
             // 3. Client-initiated post-handshake streams (always reset).
-            accept = QuicStream::accept_bi_raw(session) => match accept {
+            accept = transport.accept_bi_raw() => match accept {
                 Ok((prefix, mut send, _recv)) => {
                     warn!(
                         conn = %core.id,
@@ -77,6 +80,6 @@ impl<S: ServiceRole> Handler for Connection<S> {
     async fn on_shutdown(&mut self) {
         debug!(conn = %self.id, "shutdown");
         self.tasks.shutdown().await;
-        self.session.close(reset_code::NO_ERROR, b"shutdown");
+        self.transport.close(reset_code::NO_ERROR, "shutdown");
     }
 }

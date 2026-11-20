@@ -11,16 +11,19 @@ use lib_protocol::{
     handler::{ClientRole, Role},
     identifiers::{ChannelId, IdUuid, StreamId, UserId},
 };
-use lib_quic::{
+#[cfg(not(target_arch = "wasm32"))]
+use lib_transport::quic::QuicClient;
+use lib_transport::{
     Result,
-    client::QuicClient,
-    stream::{Kind, QuicStream, QuicStreamKind, QuicStreamReader, QuicStreamWriter},
+    quic::stream::{QuicStreamRecv, QuicStreamSend},
+    stream::{Kind, Stream, StreamKind, StreamReader, StreamWriter},
     tls::TlsLoader,
 };
 use lib_utils::time::Duration;
 use std::path::Path;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
+use tracing_subscriber::EnvFilter;
 
 #[cfg(all(
     target_family = "wasm",
@@ -43,13 +46,13 @@ use tokio;
 pub const KIND_CHAT: Kind = Kind(1);
 
 pub struct ChatKind;
-impl QuicStreamKind for ChatKind {
+impl StreamKind for ChatKind {
     const KIND: Kind = KIND_CHAT;
     const SIZE: usize = 8192;
 }
 
-pub type ChatReader = QuicStreamReader<ChatKind>;
-pub type ChatWriter = QuicStreamWriter<ChatKind>;
+pub type ChatReader = StreamReader<ChatKind, QuicStreamRecv>;
+pub type ChatWriter = StreamWriter<ChatKind, QuicStreamSend>;
 
 // ============================================================================
 // Main
@@ -57,7 +60,11 @@ pub type ChatWriter = QuicStreamWriter<ChatKind>;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt::init();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug")),
+        )
+        .init();
 
     TlsLoader::init_provider();
     TlsLoader::debug_cipher_info();
@@ -79,7 +86,7 @@ async fn main() -> Result<()> {
 
     // 3. Открываем Chat bi-stream
     let stream_id = StreamId::rand();
-    let (reader, writer) = QuicStream::open_bi::<ChatKind>(&session, stream_id, true).await?;
+    let (reader, writer) = Stream::open_bi(&session, stream_id, true).await?;
     info!("✅ Chat stream opened");
 
     let user_id = UserId::new_v4();

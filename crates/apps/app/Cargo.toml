@@ -23,7 +23,7 @@ lib_protocol = { workspace = true, features = [
     "handler",
 ] }
 lib_media = { workspace = true }
-lib_quic = { workspace = true }
+lib_transport = { workspace = true }
 lib_crypto = { workspace = true }
 lib_common = { workspace = true }
 lib_token = { workspace = true }

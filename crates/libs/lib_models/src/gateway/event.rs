@@ -1,13 +1,13 @@
 //! События Gateway
 
-use crate::StreamType;
 use crate::gateway::GatewayService;
+use crate::StreamType;
 use bytes::Bytes;
 use lib_protocol::{
-    HeartbeatKind, PermMask, ResumeSecret,
     identifiers::{ConnectionId, RequestId, SessionId, StreamId, UserId},
+    HeartbeatKind, PermMask, ResumeSecret,
 };
-use lib_quic::stream::opened::OpenedStream;
+use lib_transport::stream::opened::OpenedStream;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,49 +1,43 @@
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-
 use bytes::{Bytes, BytesMut};
 use lib_protocol::{Identity, Slot};
 use rustc_hash::FxHashMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tracing::info;
-use webtrans::Session;
 
 use super::{
-    header::{DATAGRAM_HEADER_SIZE, DatagramHeader},
+    DatagramReceiver,
+    header::{DATAGRAM_HEADER_SIZE, DatagramHeader, MAX_DATAGRAM_SIZE, MAX_PAYLOAD_SIZE},
     packet::ReceivedDatagram,
     slot::SlotState,
     stats::DatagramStats,
     types::{DatagramFlags, DatagramType},
 };
-use crate::{
-    Error, Result,
-    datagram::{
-        DatagramReceiver,
-        header::{MAX_DATAGRAM_SIZE, MAX_PAYLOAD_SIZE},
-    },
-};
+use crate::traits::DatagramTransport;
+use crate::{Error, Result};
 
-pub struct DatagramSender {
-    session: Session,
+pub struct DatagramSender<T: DatagramTransport> {
+    transport: T,
     buf: BytesMut,
     stats: Arc<DatagramStats>,
     slots: FxHashMap<Slot, SlotState>,
 }
 
-impl DatagramSender {
-    pub fn new(session: Session, stats: Arc<DatagramStats>) -> Self {
+impl<T: DatagramTransport + Clone> DatagramSender<T> {
+    pub fn new(transport: T, stats: Arc<DatagramStats>) -> Self {
         Self {
-            session,
+            transport,
             buf: BytesMut::with_capacity(MAX_DATAGRAM_SIZE),
             stats,
             slots: FxHashMap::default(),
         }
     }
 
-    /// Порождает связанный `DatagramReceiver`, разделяющий то же QUIC-соединение
+    /// Порождает связанный `DatagramReceiver`, разделяющий тот же транспорт
     /// и общий контекст статистики.
     #[inline(always)]
-    pub fn get_receiver(&self) -> DatagramReceiver {
-        DatagramReceiver::new(self.session.clone(), self.stats.clone())
+    pub fn get_receiver(&self) -> DatagramReceiver<T> {
+        DatagramReceiver::new(self.transport.clone(), self.stats.clone())
     }
 
     pub fn add_slot(&mut self, slot: Slot, clock_rate: u32, packet_interval_ms: u32) {
@@ -115,13 +109,7 @@ impl DatagramSender {
 
     #[inline(always)]
     async fn send_packet(&self, packet: Bytes, payload_len: usize) -> Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let send_packet = self.session.send_datagram(packet);
-
-        #[cfg(target_arch = "wasm32")]
-        let send_packet = self.session.send_datagram(packet).await;
-
-        match send_packet {
+        match self.transport.send_datagram_inner(packet).await {
             Ok(()) => {
                 self.stats.packets_sent.fetch_add(1, Ordering::Relaxed);
                 self.stats.bytes_sent.fetch_add(
@@ -132,7 +120,7 @@ impl DatagramSender {
             }
             Err(e) => {
                 self.stats.send_errors.fetch_add(1, Ordering::Relaxed);
-                Err(Error::DatagramSendFailed(e.to_string()))
+                Err(e)
             }
         }
     }

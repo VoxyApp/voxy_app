@@ -13,11 +13,9 @@ use lib_media::vibravidio::thread::Priority;
 use lib_media::video::kind::{VideoBus, VideoBusHandler, VideoStream};
 use lib_media::video::logger::{VideoLogger, VideoLoggerHandle};
 use lib_media::video::source::{VideoSource, VideoSourceHandle};
-
 use lib_protocol::{Identity, Slot, Ssrc};
-use lib_quic::Session;
+use lib_transport::{DatagramTransport, StreamTransport};
 use lib_utils::time::Duration;
-
 use tracing::info;
 
 const CAMERA_RING: usize = 4;
@@ -28,10 +26,11 @@ pub struct CameraRig {
     _camera: VibraCamera,
     _camera_source: VideoSourceHandle,
     _video_logger: VideoLoggerHandle,
-    _session: Session,
 }
 
-pub async fn run_camera(session: Session) -> Result<(CameraRig, VideoStream)> {
+pub async fn run_camera<T: StreamTransport + DatagramTransport + Clone>(
+    transport: T,
+) -> Result<(CameraRig, VideoStream)> {
     let video_timer = MediaClock::new(
         Duration::from_millis(1000 / CAMERA_FPS as u64),
         lib_media::thread::Priority::Critical,
@@ -84,7 +83,6 @@ pub async fn run_camera(session: Session) -> Result<(CameraRig, VideoStream)> {
             _camera: camera,
             _camera_source: camera_source,
             _video_logger: video_logger,
-            _session: session,
         },
         ui_stream,
     ))

@@ -1,4 +1,4 @@
-//! Typed reader over a QUIC receive stream.
+//! Typed reader over a transport receive stream.
 //!
 //! Wire format per message: `[len: u32 BE][payload: len bytes]`.
 //! `K::SIZE` bounds `len`; larger messages are rejected with
@@ -8,14 +8,13 @@
 //! from the wire is a length prefix or a payload body. `receive_bytes` drives
 //! the state machine until a full message is available or the stream ends.
 
-use super::{Error, QuicStreamKind, Result};
-use crate::stream::{HEADER_SIZE, Kind};
+use crate::stream::{HEADER_SIZE, Kind, StreamKind};
+use crate::{Error, Result, StreamRecv};
 use bytes::{Buf, Bytes, BytesMut};
 use lib_protocol::{Message, envelope::EnvelopePayload, identifiers::StreamId};
 use serde::de::DeserializeOwned;
 use std::marker::PhantomData;
 use tracing::warn;
-use webtrans::RecvStream;
 
 /// Reader state machine.
 ///
@@ -31,12 +30,12 @@ pub enum ReadState {
 ///
 /// `K::SIZE` is the maximum payload length per message. Anything larger
 /// returned by the peer is rejected before we accept it into the buffer.
-pub struct QuicStreamReader<K: QuicStreamKind> {
+pub struct StreamReader<K: StreamKind, R: StreamRecv> {
     /// Stream id, mirrored from the wire prefix. Caller-facing via [`id()`].
     pub(crate) id: StreamId,
 
-    /// Raw QUIC receive half.
-    pub(crate) recv: RecvStream,
+    /// Raw transport receive half.
+    pub(crate) recv: R,
 
     /// Accumulator: bytes read from `recv` but not yet consumed by a message.
     pub(crate) buf: BytesMut,
@@ -48,12 +47,12 @@ pub struct QuicStreamReader<K: QuicStreamKind> {
     _kind: PhantomData<K>,
 }
 
-impl<K: QuicStreamKind> QuicStreamReader<K> {
+impl<K: StreamKind, R: StreamRecv> StreamReader<K, R> {
     /// Max buffer capacity: one full payload (`K::SIZE`) plus the length
     /// prefix (`HEADER_SIZE`). Reserved once, reused across messages.
     const TOTAL_CAPACITY: usize = K::SIZE + HEADER_SIZE;
 
-    pub(crate) fn new(id: StreamId, recv: RecvStream) -> Self {
+    pub fn new(id: StreamId, recv: R) -> Self {
         Self {
             id,
             recv,
@@ -123,24 +122,15 @@ impl<K: QuicStreamKind> QuicStreamReader<K> {
     /// Returns `Error::Eof` on clean stream close. Caller (state machine)
     /// distinguishes "need more data" from "stream is gone".
     async fn read_more(&mut self) -> Result<()> {
-        #[allow(unused)]
-        use lib_utils::runtime::AsyncReadExt;
-
         // Reserve in bulk so reads do not repeatedly reallocate.
         if self.buf.capacity() < Self::TOTAL_CAPACITY {
             self.buf.reserve(Self::TOTAL_CAPACITY - self.buf.len());
         }
 
-        match self.recv.read_buf(&mut self.buf).await {
-            // wasm returns `Option<usize>`; native returns `usize`.
-            #[cfg(target_arch = "wasm32")]
-            Ok(Some(0)) => Err(Error::Eof),
-
-            #[cfg(not(target_arch = "wasm32"))]
-            Ok(0) => Err(Error::Eof),
-
-            Ok(_) => Ok(()),
-            Err(e) => Err(Error::StreamReadFailed(e.to_string())),
+        // Ok(0) = EOF/FIN — контракт трейта, одинаков для всех бэкендов.
+        match self.recv.read_buf(&mut self.buf).await? {
+            0 => Err(Error::Eof),
+            _ => Ok(()),
         }
     }
 

@@ -1,6 +1,6 @@
 # Полный гайдлайн по gateway
 
-Привязан к твоим библиотекам (`lib_quic`, `lib_protocol`, `lib_nats`, `lib_auth`, `StateHandle`). Без абстракций — что писать, где, и почему.
+Привязан к твоим библиотекам (`lib_transport`, `lib_protocol`, `lib_nats`, `lib_auth`, `StateHandle`). Без абстракций — что писать, где, и почему.
 
 ---
 
@@ -242,7 +242,7 @@ pub struct ClientConnection {
 
 ```rust
 // connection.rs
-use lib_quic::stream::QuicStream;
+use lib_transport::stream::QuicStream;
 use lib_protocol::types::StreamType;
 
 pub async fn handle_connection(
@@ -1050,7 +1050,7 @@ async fn main() -> Result<()> {
 
 ## 16. Что **не надо** делать сейчас
 
-- **Рефакторить библиотеки.** `lib_quic`, `lib_protocol`, `lib_nats`, `lib_auth`, `StateHandle` — готовы.
+- **Рефакторить библиотеки.** `lib_transport`, `lib_protocol`, `lib_nats`, `lib_auth`, `StateHandle` — готовы.
 - **Добавлять `From<StreamType> for ServiceType`** — если не нужен.
 - **Оптимизировать парсинг.** 33 ns / 59 ns — достаточно.
 - **Писать generic `Bus<T>`.** Copy-paste 5 раз быстрее и понятнее.
@@ -1065,7 +1065,7 @@ async fn main() -> Result<()> {
 
 **Что у тебя есть:**
 
-- Транспорт (`lib_quic`)
+- Транспорт (`lib_transport`)
 - Протокол (`lib_protocol`)
 - NATS (`lib_nats`)
 - Auth (`lib_auth`)

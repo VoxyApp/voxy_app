@@ -17,9 +17,9 @@
 //!
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateWriter;
-use lib_quic::stream::StreamGroup;
-use lib_quic::stream::opened::OpenedStreams;
-use lib_quic::stream::{Kind, TopologyEffect};
+use lib_transport::stream::StreamGroup;
+use lib_transport::stream::opened::OpenedStreams;
+use lib_transport::stream::{Kind, TopologyEffect};
 use tokio::task::JoinSet;
 use tracing::{debug, error, info};
 
@@ -173,7 +173,7 @@ mod tests {
     use lib_protocol::PermMask;
     use lib_protocol::handler::Handler;
     use lib_protocol::state::StateHandle;
-    use lib_quic::stream::StreamGroup;
+    use lib_transport::stream::StreamGroup;
 
     type S = MockRole;
 

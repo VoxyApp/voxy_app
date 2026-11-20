@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use lib_models::gateway::GatewayCommand;
 use lib_models::voice_control::VoiceControlCommand;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_quic::stream::Kind;
+use lib_transport::stream::Kind;
 use service_framework::{Action, AuthContext, DisconnectReason, OrchestratorLogic};
 use tracing::debug;
 

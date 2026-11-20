@@ -25,7 +25,7 @@ lib_protocol = { workspace = true, features = [
     "state",
     "handler",
 ] }
-lib_quic = { workspace = true, features = ["server"] }
+lib_transport = { workspace = true, features = ["server", "quic"] }
 lib_nats = { workspace = true }
 lib_crypto = { workspace = true }
 lib_common = { workspace = true }

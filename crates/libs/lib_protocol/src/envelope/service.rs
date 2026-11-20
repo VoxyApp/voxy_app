@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::envelope::payload::EnvelopePayload;
 
 /// Wire-service discriminant. Raw `u16` — same pattern as `Kind(u16)` in
-/// `lib_quic`. `lib_protocol` does not know which services exist; the
+/// `lib_transport`. `lib_protocol` does not know which services exist; the
 /// named `ServiceType` enum lives in `lib_models::service`.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -3,8 +3,9 @@ use std::sync::Arc;
 use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
 use lib_protocol::state::StateHandle;
-use lib_quic::Session;
-use lib_quic::stream::{QuicStream, reset_code};
+use lib_transport::StreamTransport;
+use lib_transport::quic::transport::QuicTransport;
+use lib_transport::stream::reset_code;
 use tracing::{debug, error};
 
 use crate::channel::conn_channel;
@@ -44,24 +45,25 @@ impl<S: ServiceRole> InnerState<S> {
 /// `Ok` regardless — the session is closed by QUIC either way.
 #[tracing::instrument(
     skip_all,
-    fields(peer = %session.remote_address()),
+    fields(peer = %transport.session().remote_address()),
 )]
 pub async fn handle_connection<S: ServiceRole>(
-    session: Session,
+    transport: QuicTransport,
     state: InnerState<S>,
-) -> lib_quic::Result<()> {
-    if let Err(e) = run_handshake::<S>(session, state).await {
+) -> lib_transport::Result<()> {
+    if let Err(e) = run_handshake::<S>(transport, state).await {
         error!("connection error: {e:?}");
     }
     Ok(())
 }
 
 #[tracing::instrument(skip_all, fields(conn = tracing::field::Empty))]
-async fn run_handshake<S: ServiceRole>(session: Session, state: InnerState<S>) -> Result<()> {
+async fn run_handshake<S: ServiceRole>(
+    transport: QuicTransport,
+    state: InnerState<S>,
+) -> Result<()> {
     // 1. Accept control stream
-    let (prefix, send, recv) = QuicStream::accept_bi_raw(&session)
-        .await
-        .map_err(Error::Quic)?;
+    let (prefix, send, recv) = transport.accept_bi_raw().await.map_err(Error::Quic)?;
     if prefix.kind != CONTROL_KIND {
         return Err(Error::Protocol(format!(
             "expected control kind {:?}, got {:?}",
@@ -69,7 +71,7 @@ async fn run_handshake<S: ServiceRole>(session: Session, state: InnerState<S>) -
         )));
     }
 
-    let (mut reader, mut writer) = QuicStream::control_from_parts(send, recv, prefix.id, true);
+    let (mut reader, mut writer) = QuicTransport::control_from_parts(send, recv, prefix.id, true);
 
     // 2. Read client hello (first control message)
     let client_hello = reader
@@ -79,10 +81,10 @@ async fn run_handshake<S: ServiceRole>(session: Session, state: InnerState<S>) -
         .ok_or_else(|| Error::Protocol("closed before hello".into()))?;
 
     // 3. Service handshake — bounded by S::HANDSHAKE_TIMEOUT.
-    let addr = session.remote_address();
+    let addr = transport.session().remote_address();
     let outcome = tokio::time::timeout(
         S::HANDSHAKE_TIMEOUT,
-        S::handshake(client_hello, addr, &state.ks, &session),
+        S::handshake(client_hello, addr, &state.ks, &transport),
     )
     .await
     .map_err(|_| Error::HandshakeTimeout)??;
@@ -112,7 +114,9 @@ async fn run_handshake<S: ServiceRole>(session: Session, state: InnerState<S>) -
         Ok(o) => o,
         Err(e) => {
             error!(conn = %outcome.conn_id, "register failed: {e:?}");
-            session.close(reset_code::INTERNAL_ERROR, b"register failed");
+            let _ = transport
+                .close(reset_code::NO_ERROR, "register failed")
+                .await;
             return Err(e);
         }
     };
@@ -128,7 +132,7 @@ async fn run_handshake<S: ServiceRole>(session: Session, state: InnerState<S>) -
     // 8. Spawn Connection
     let connection = Connection::<S>::new(
         outcome.conn_id,
-        session,
+        transport,
         state.orchestrator.clone(),
         conn_rx,
         outcome.budget,

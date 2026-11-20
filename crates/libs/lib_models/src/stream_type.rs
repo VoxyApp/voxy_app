@@ -1,5 +1,5 @@
 use lib_protocol::{define_enum_with_values, envelope::ServiceKind};
-use lib_quic::stream::Kind;
+use lib_transport::stream::Kind;
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
@@ -26,7 +26,7 @@ define_enum_with_values! {
 }
 
 impl StreamType {
-    /// Wire size of the discriminant (`u16`). Matches `lib_quic::stream::KIND_SIZE`.
+    /// Wire size of the discriminant (`u16`). Matches `lib_transport::stream::KIND_SIZE`.
     pub const SIZE: usize = std::mem::size_of::<Self>();
 
     /// Wire discriminant (`u16`) — raw value, for any non-`Kind` context.
@@ -39,7 +39,7 @@ impl StreamType {
         Self::try_from(v)
     }
 
-    /// Wire discriminant as `lib_quic::stream::Kind` — for `Prefix` and
+    /// Wire discriminant as `lib_transport::stream::Kind` — for `Prefix` and
     /// `QuicStreamKind::KIND`. This is the single source of truth: every
     /// `Kind` value in `stream_kinds` is derived from `StreamType` here.
     pub const fn kind(self) -> Kind {
@@ -90,7 +90,7 @@ mod tests {
         presence::{self, PRESENCE_MESSAGE_SIZE, PresenceKind},
         voice_control::{self, VOICE_CONTROL_MESSAGE_SIZE, VoiceControlKind},
     };
-    use lib_quic::stream::QuicStreamKind;
+    use lib_transport::stream::StreamKind;
 
     use super::*;
 
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn from_kind_rejects_unknown() {
-        use lib_quic::stream::Kind;
+        use lib_transport::stream::Kind;
         assert!(StreamType::from_kind(Kind::new(6)).is_err());
         assert!(StreamType::from_kind(Kind::new(255)).is_err());
         assert!(StreamType::from_kind(Kind::new(u16::MAX)).is_err());
@@ -191,8 +191,8 @@ mod tests {
             StreamType::Control,
         );
         // invalid (out of known range)
-        assert!(StreamType::from_kind(lib_quic::stream::Kind::new(6)).is_err());
-        assert!(StreamType::from_kind(lib_quic::stream::Kind::new(u16::MAX)).is_err());
+        assert!(StreamType::from_kind(lib_transport::stream::Kind::new(6)).is_err());
+        assert!(StreamType::from_kind(lib_transport::stream::Kind::new(u16::MAX)).is_err());
     }
 
     #[test]

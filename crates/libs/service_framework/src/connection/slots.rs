@@ -13,7 +13,7 @@
 //! live streams in `inner` whose `Slot::kind == k`, with no duplicates.
 
 use lib_protocol::identifiers::StreamId;
-use lib_quic::stream::Kind;
+use lib_transport::stream::Kind;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::channel::StreamEventTx;
@@ -140,7 +140,6 @@ mod tests {
     use lib_auth::token::keystore::KeyStore;
     use lib_protocol::PermMask;
     use lib_protocol::bytes::Bytes;
-    use lib_quic::{RecvStream, SendStream, Session};
     use std::future::Future;
     use std::net::SocketAddr;
     use std::sync::Arc;
