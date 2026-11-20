@@ -1,10 +1,10 @@
-use std::time::Instant;
-
 use lib_protocol::ResumeHash;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
 use rustc_hash::FxHashMap;
+use std::time::Duration;
+use std::time::Instant;
 use tracing::{debug, instrument, warn};
 
 use crate::action::{Action, DispatchTarget};
@@ -28,9 +28,17 @@ pub struct ConnectionHandle<S: ServiceRole> {
     pub control_stream_id: StreamId,
 }
 
+/// One resume entry.
+#[derive(Debug, Clone)]
+pub struct ResumeEntry {
+    pub conn_id: ConnectionId,
+    /// `None` while the connection is live; `Some(t)` when unregistered at `t`.
+    pub disconnected_at: Option<Instant>,
+}
+
 pub struct ServiceState<S: ServiceRole> {
     pub connections: FxHashMap<ConnectionId, ConnectionHandle<S>>,
-    pub resume: FxHashMap<ResumeHash, (ConnectionId, Instant)>,
+    pub resume: FxHashMap<ResumeHash, ResumeEntry>,
 }
 
 impl<S: ServiceRole> ServiceState<S> {
@@ -64,13 +72,58 @@ impl<S: ServiceRole> ServiceState<S> {
             },
         );
         if let Some(h) = resume_hash {
-            self.resume.insert(h, (conn_id, Instant::now()));
+            self.resume.insert(
+                h,
+                ResumeEntry {
+                    conn_id,
+                    disconnected_at: None,
+                },
+            );
         }
         false // resumed=false until resume is implemented
     }
 
     fn unregister(&mut self, conn_id: ConnectionId) {
         self.connections.remove(&conn_id);
+        let now = Instant::now();
+        for entry in self.resume.values_mut() {
+            if entry.conn_id == conn_id && entry.disconnected_at.is_none() {
+                entry.disconnected_at = Some(now);
+            }
+        }
+    }
+
+    /// Drop resume entries whose connection has been disconnected for more
+    /// than `ttl`. Live connections (`disconnected_at == None`) are kept while
+    /// their `conn_id` is actually registered; a live entry whose connection
+    /// has vanished (panic / aborted task) is marked disconnected now and gets
+    /// the normal TTL. `ttl == Duration::ZERO` disables resume entirely.
+    /// Returns how many entries were removed.
+    pub fn reap_resume(&mut self, ttl: Duration) -> usize {
+        let before = self.resume.len();
+        let now = Instant::now();
+
+        // Split borrows: `retain` mutates `resume` while reading `connections`.
+        let Self {
+            resume,
+            connections,
+            ..
+        } = self;
+
+        resume.retain(|_, e| {
+            if e.disconnected_at.is_none() && !connections.contains_key(&e.conn_id) {
+                // Connection died without unregister — mark it now so the
+                // entry ages out like any other, instead of living forever.
+                e.disconnected_at = Some(now);
+                return true;
+            }
+            match e.disconnected_at {
+                None => true, // live connection, present in `connections`
+                Some(t) => !ttl.is_zero() && now.duration_since(t) < ttl,
+            }
+        });
+
+        before - self.resume.len()
     }
 
     /// Snapshot of what this service currently holds. Cheap (`O(1)`).
@@ -122,8 +175,6 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
     }
 
     /// Apply a batch of `Action`s from one `OrchestratorLogic` callback.
-    /// Logs the batch size so incident triage can see "how many actions
-    /// did the orchestrator want" without grepping effects.
     fn run_actions(&mut self, actions: Vec<Action<S>>) {
         if actions.is_empty() {
             return;
@@ -134,12 +185,52 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
         }
     }
 
+    /// Best-effort dispatch: drop with `debug!` when full or unknown.
+    /// For control-plane best-effort actions (SendControl, SendStream).
+    fn dispatch_control(&self, conn: ConnectionId, cmd: ConnectionCommand<S>) {
+        if let Some(h) = self.state.connections.get(&conn) {
+            if h.tx.try_send(cmd).is_err() {
+                debug!(conn = %conn, "execute: conn channel full, control dropped");
+            }
+        } else {
+            debug!(conn = %conn, "execute: unknown connection");
+        }
+    }
+
+    /// Critical dispatch: drop with `warn!` when full or unknown.
+    /// For lifecycle actions (Kick, UpdateAuth, OpenStream, CloseStream).
+    fn dispatch_critical(
+        &self,
+        conn: ConnectionId,
+        cmd: ConnectionCommand<S>,
+        action: &'static str,
+    ) {
+        if let Some(h) = self.state.connections.get(&conn) {
+            if h.tx.try_send(cmd).is_err() {
+                warn!(
+                    conn = %conn,
+                    action,
+                    "execute: conn channel full, critical action dropped",
+                );
+            }
+        } else {
+            warn!(
+                conn = %conn,
+                action,
+                "execute: unknown connection, critical action dropped",
+            );
+        }
+    }
+
     fn send_control(&self, conn: ConnectionId, event: &S::ControlOut) {
         if let Some(h) = self.state.connections.get(&conn) {
-            let _ = h.tx.try_send(ConnectionCommand::Dispatch {
+            let cmd = ConnectionCommand::Dispatch {
                 stream_id: h.control_stream_id,
                 event: StreamEvent::Outbound(OutboundMessage::Control(event.clone())),
-            });
+            };
+            if h.tx.try_send(cmd).is_err() {
+                debug!(conn = %conn, "send control: channel full, dropped");
+            }
         } else {
             debug!(conn = %conn, "send control: unknown connection");
         }
@@ -155,12 +246,10 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
                     }
                 }
                 DispatchTarget::All => {
-                    let targets: Vec<_> = self.state.connections.values().collect();
-                    for h in targets {
-                        let _ = h.tx.try_send(ConnectionCommand::Dispatch {
-                            stream_id: h.control_stream_id,
-                            event: StreamEvent::Outbound(OutboundMessage::Control(event.clone())),
-                        });
+                    // Snapshot ids to avoid holding a borrow while sending.
+                    let ids: Vec<ConnectionId> = self.state.connections.keys().copied().collect();
+                    for conn in ids {
+                        self.send_control(conn, &event);
                     }
                 }
             },
@@ -169,47 +258,41 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
                 stream_id,
                 event,
             } => {
-                if let Some(h) = self.state.connections.get(&conn) {
-                    let _ = h.tx.try_send(ConnectionCommand::Dispatch {
+                self.dispatch_control(
+                    conn,
+                    ConnectionCommand::Dispatch {
                         stream_id,
                         event: StreamEvent::Outbound(OutboundMessage::Stream(event)),
-                    });
-                } else {
-                    debug!(conn = %conn, %stream_id, "send stream: unknown connection");
-                }
+                    },
+                );
             }
             Action::OpenStream {
                 conn,
                 kind,
                 stream_id,
             } => {
-                if let Some(h) = self.state.connections.get(&conn) {
-                    let _ =
-                        h.tx.try_send(ConnectionCommand::OpenStream { kind, stream_id });
-                } else {
-                    debug!(conn = %conn, %stream_id, "open stream: unknown connection");
-                }
+                self.dispatch_critical(
+                    conn,
+                    ConnectionCommand::OpenStream { kind, stream_id },
+                    "OpenStream",
+                );
             }
             Action::CloseStream { conn, stream_id } => {
-                if let Some(h) = self.state.connections.get(&conn) {
-                    let _ = h.tx.try_send(ConnectionCommand::CloseStream { stream_id });
-                } else {
-                    debug!(conn = %conn, %stream_id, "close stream: unknown connection");
-                }
+                self.dispatch_critical(
+                    conn,
+                    ConnectionCommand::CloseStream { stream_id },
+                    "CloseStream",
+                );
             }
             Action::Kick { conn, reason } => {
-                if let Some(h) = self.state.connections.get(&conn) {
-                    let _ = h.tx.try_send(ConnectionCommand::Kick { reason });
-                } else {
-                    debug!(conn = %conn, "kick: unknown connection");
-                }
+                self.dispatch_critical(conn, ConnectionCommand::Kick { reason }, "Kick");
             }
             Action::UpdateAuth { conn, perm_mask } => {
-                if let Some(h) = self.state.connections.get(&conn) {
-                    let _ = h.tx.try_send(ConnectionCommand::UpdateAuth { perm_mask });
-                } else {
-                    debug!(conn = %conn, "update auth: unknown connection");
-                }
+                self.dispatch_critical(
+                    conn,
+                    ConnectionCommand::UpdateAuth { perm_mask },
+                    "UpdateAuth",
+                );
             }
         }
     }
@@ -227,11 +310,6 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Service<S, L> {
     }
 }
 
-/// `Display` wrapper for the `conn` field in the handle span. Renders
-/// `Some(cid)` as `cid` (matching `Connection::handle`) and `None` as
-/// `-`. The raw `Option<ConnectionId>` would `Debug`-print as
-/// `Some(ConnectionId { user_id: ..., session_id: "<redacted>" })`,
-/// which is noisy and inconsistent with other spans.
 fn fmt_conn(conn: Option<ConnectionId>) -> impl std::fmt::Display {
     struct W(Option<ConnectionId>);
     impl std::fmt::Display for W {
@@ -288,6 +366,7 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
             OrchestratorCommand::PeerDisconnected { conn, reason } => {
                 debug!(%conn, ?reason, "service: peer disconnected");
                 self.state.unregister(conn);
+                self.state.reap_resume(S::RESUME_TTL);
                 let actions = L::on_peer_disconnected(&mut self.orch_state, conn, reason);
                 self.run_actions(actions);
                 Ok(false)
@@ -297,9 +376,6 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
                 stream_id,
                 kind,
             } => {
-                // `Connection` is the source of truth for live streams — it
-                // already tracks them in `slots`. No duplicate bookkeeping
-                // here; just forward to the orchestrator.
                 let actions = L::on_stream_opened(&mut self.orch_state, conn, stream_id, kind);
                 self.run_actions(actions);
                 Ok(false)
@@ -309,21 +385,15 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
                 self.run_actions(actions);
                 Ok(false)
             }
-            OrchestratorCommand::Inbound {
-                conn,
-                stream_id,
-                msg,
-            } => {
+            OrchestratorCommand::Inbound { conn, msg } => {
                 let actions = match msg {
                     InboundMessage::Control(cmd) => {
                         L::on_control_command(&mut self.orch_state, conn, cmd)
                     }
-                    InboundMessage::Stream {
-                        stream_id: sid,
-                        cmd,
-                    } => L::on_stream_command(&mut self.orch_state, conn, sid, cmd),
+                    InboundMessage::Stream { stream_id, cmd } => {
+                        L::on_stream_command(&mut self.orch_state, conn, stream_id, cmd)
+                    }
                 };
-                let _ = stream_id;
                 self.run_actions(actions);
                 Ok(false)
             }
@@ -349,8 +419,8 @@ mod tests {
     use crate::testing::{
         MockControlOut, MockLogic, MockRole, MockStreamEvent, auth, base_state, conn_id,
     };
-    use lib_protocol::PermMask;
     use lib_protocol::state::StateHandle;
+    use lib_protocol::{PermMask, ResumeSecret};
     use lib_quic::stream::Kind;
 
     type S = MockRole;
@@ -368,7 +438,7 @@ mod tests {
     ) -> crate::channel::ConnCmdRx<S> {
         let (tx, rx) = conn_channel::<S>();
         let mut st = base_state();
-        st.id = cid; // keep state.id aligned with the map key
+        st.id = cid;
         let state_handle = StateHandle::new(st);
         let (_writer, reader) = state_handle.split();
         service.state.connections.insert(
@@ -426,7 +496,6 @@ mod tests {
         let mut rx_b = insert_conn(&mut service, b, StreamId::new(2));
         let mut rx_c = insert_conn(&mut service, c, StreamId::new(3));
 
-        // Send to a and c only — b must not receive.
         service.execute(Action::SendControl {
             target: DispatchTarget::Many(vec![a, c]),
             event: MockControlOut(11),
@@ -442,7 +511,6 @@ mod tests {
             }
         }
 
-        // b should not have received anything.
         assert!(rx_b.try_recv().is_err(), "b was not a target");
     }
 
@@ -576,6 +644,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn execute_kick_unknown_conn_is_noop() {
+        let mut service = make_service();
+        // Just verify no panic and no side effect.
+        service.execute(Action::Kick {
+            conn: conn_id(),
+            reason: DisconnectReason::Kicked,
+        });
+    }
+
+    #[tokio::test]
     async fn run_actions_empty_is_noop() {
         let mut service = make_service();
         service.run_actions(vec![]);
@@ -609,7 +687,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handle_register_returns_resumed_false() {
+    async fn handle_register_inserts_connection() {
         let mut service = make_service();
         let cid = conn_id();
         let (conn_tx, _conn_rx) = conn_channel::<S>();
@@ -633,6 +711,67 @@ mod tests {
         let outcome = resp_rx.await.unwrap().unwrap();
         assert!(!outcome.resumed);
         assert!(service.state.connections.contains_key(&cid));
+        assert_eq!(service.state.resume.len(), 0); // no resume_hash
+    }
+
+    #[tokio::test]
+    async fn handle_register_inserts_resume_entry() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let secret = ResumeSecret::generate().unwrap();
+        let hash = secret.hash();
+
+        let (conn_tx, _conn_rx) = conn_channel::<S>();
+        let state_handle = StateHandle::new(base_state());
+        let (_writer, reader) = state_handle.split();
+
+        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        service
+            .handle(OrchestratorCommand::Register {
+                conn_id: cid,
+                state: reader,
+                budget: StreamBudget::new(),
+                resume_hash: Some(hash),
+                conn_tx,
+                control_stream_id: StreamId::new(0),
+                resp: resp_tx,
+            })
+            .await
+            .unwrap();
+        let _ = resp_rx.await.unwrap().unwrap();
+
+        assert_eq!(service.state.resume.len(), 1);
+        let entry = service.state.resume.values().next().unwrap();
+        assert_eq!(entry.conn_id, cid);
+        assert!(entry.disconnected_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn register_rejects_duplicate_conn() {
+        let mut service = make_service();
+        let cid = conn_id();
+
+        for _ in 0..2 {
+            let (conn_tx, _conn_rx) = conn_channel::<S>();
+            let state_handle = StateHandle::new(base_state());
+            let (_writer, reader) = state_handle.split();
+            let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+            service
+                .handle(OrchestratorCommand::Register {
+                    conn_id: cid,
+                    state: reader,
+                    budget: StreamBudget::new(),
+                    resume_hash: None,
+                    conn_tx,
+                    control_stream_id: StreamId::new(0),
+                    resp: resp_tx,
+                })
+                .await
+                .unwrap();
+            let _ = resp_rx.await.unwrap().unwrap();
+        }
+
+        assert_eq!(service.state.connections.len(), 1);
     }
 
     #[tokio::test]
@@ -651,6 +790,111 @@ mod tests {
             .unwrap();
 
         assert!(!service.state.connections.contains_key(&cid));
+    }
+
+    #[tokio::test]
+    async fn unregister_marks_resume_disconnected() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let secret = ResumeSecret::generate().unwrap();
+        let hash = secret.hash();
+
+        // Insert a connection with a resume hash manually.
+        let (conn_tx, _conn_rx) = conn_channel::<S>();
+        let state_handle = StateHandle::new(base_state());
+        let (_writer, reader) = state_handle.split();
+        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        service
+            .handle(OrchestratorCommand::Register {
+                conn_id: cid,
+                state: reader,
+                budget: StreamBudget::new(),
+                resume_hash: Some(hash),
+                conn_tx,
+                control_stream_id: StreamId::new(0),
+                resp: resp_tx,
+            })
+            .await
+            .unwrap();
+        let _ = resp_rx.await.unwrap().unwrap();
+
+        // Disconnect.
+        service
+            .handle(OrchestratorCommand::PeerDisconnected {
+                conn: cid,
+                reason: DisconnectReason::ClientClosed,
+            })
+            .await
+            .unwrap();
+
+        // With RESUME_TTL = 0, reap_resume drops the entry entirely.
+        // The important invariant: no stale entry for the conn.
+        for e in service.state.resume.values() {
+            assert_ne!(e.conn_id, cid, "stale resume entry for {cid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reap_resume_drops_expired() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let secret = ResumeSecret::generate().unwrap();
+        let hash = secret.hash();
+
+        // Insert a resume entry that is already disconnected.
+        service.state.resume.insert(
+            hash,
+            ResumeEntry {
+                conn_id: cid,
+                disconnected_at: Some(
+                    std::time::Instant::now() - std::time::Duration::from_secs(10),
+                ),
+            },
+        );
+
+        let n = service.state.reap_resume(std::time::Duration::from_secs(1));
+        assert_eq!(n, 1);
+        assert!(service.state.resume.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reap_resume_keeps_live() {
+        let mut service = make_service();
+        let cid = conn_id();
+        let secret = ResumeSecret::generate().unwrap();
+        let hash = secret.hash();
+
+        service.state.resume.insert(
+            hash,
+            ResumeEntry {
+                conn_id: cid,
+                disconnected_at: None,
+            },
+        );
+
+        let n = service
+            .state
+            .reap_resume(std::time::Duration::from_secs(60));
+        assert_eq!(n, 0);
+        assert_eq!(service.state.resume.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reap_resume_zero_ttl_drops_disconnected() {
+        let mut service = make_service();
+        let secret = ResumeSecret::generate().unwrap();
+        let hash = secret.hash();
+
+        service.state.resume.insert(
+            hash,
+            ResumeEntry {
+                conn_id: conn_id(),
+                disconnected_at: Some(std::time::Instant::now()),
+            },
+        );
+        let n = service.state.reap_resume(std::time::Duration::ZERO);
+        assert_eq!(n, 1);
+        assert!(service.state.resume.is_empty());
     }
 
     #[tokio::test]

@@ -139,7 +139,7 @@ impl<S: ServiceRole> Handler for ControlHandler<S> {
         match msg {
             ControlMsg::Inbound(cmd) => {
                 self.orchestrator
-                    .inbound(self.conn, self.stream_id, InboundMessage::Control(cmd))
+                    .inbound(self.conn, InboundMessage::Control(cmd))
                     .await?;
                 Ok(false)
             }
@@ -150,7 +150,15 @@ impl<S: ServiceRole> Handler for ControlHandler<S> {
                 }
                 Ok(false)
             }
-            ControlMsg::Event(StreamEvent::Outbound(_)) => Ok(false),
+            ControlMsg::Event(StreamEvent::Outbound(OutboundMessage::Stream(_))) => {
+                // Dispatch bug: Stream outbound should never reach control.
+                warn!(
+                    conn = %self.conn,
+                    stream_id = %self.stream_id,
+                    "control stream received Stream outbound — dispatch bug",
+                );
+                Ok(false)
+            }
             ControlMsg::Event(StreamEvent::ChildClosed { stream_id, kind }) => {
                 debug!(conn = %self.conn, child = %stream_id, ?kind, "child closed");
                 Ok(false)

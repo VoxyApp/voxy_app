@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 
-use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::StateReader;
 use lib_protocol::PermMask;
 use lib_protocol::ResumeHash;
+use lib_protocol::identifiers::{ConnectionId, StreamId};
+use lib_protocol::state::StateReader;
 use lib_quic::stream::Kind;
 use tokio::sync::oneshot;
 
@@ -53,7 +53,6 @@ pub enum OrchestratorCommand<S: ServiceRole> {
     },
     Inbound {
         conn: ConnectionId,
-        stream_id: StreamId,
         msg: InboundMessage<S>,
     },
     Internal(S::InternalEvent),

@@ -89,18 +89,9 @@ impl<S: ServiceRole> OrchestratorClient<S> {
             .try_send(OrchestratorCommand::StreamClosed { conn, stream_id });
     }
 
-    pub async fn inbound(
-        &self,
-        conn: ConnectionId,
-        stream_id: StreamId,
-        msg: InboundMessage<S>,
-    ) -> Result<()> {
+    pub async fn inbound(&self, conn: ConnectionId, msg: InboundMessage<S>) -> Result<()> {
         self.tx
-            .send(OrchestratorCommand::Inbound {
-                conn,
-                stream_id,
-                msg,
-            })
+            .send(OrchestratorCommand::Inbound { conn, msg })
             .await
             .map_err(|_| Error::ChannelClosed)
     }

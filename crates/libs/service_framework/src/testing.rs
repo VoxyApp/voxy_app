@@ -149,7 +149,10 @@ impl ServiceRole for MockRole {
     // and `register` timeout without spinning up a real orchestrator.
     const CONN_CHANNEL_SIZE: usize = 4;
     const STREAM_CHANNEL_SIZE: usize = 4;
+
     const REGISTER_TIMEOUT: Duration = Duration::from_millis(50);
+    const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(50);
+    const RESUME_TTL: Duration = Duration::from_secs(0);
 
     type State = BaseConnectionState;
     type OrchestratorState = ();

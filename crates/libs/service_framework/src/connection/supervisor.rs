@@ -13,13 +13,6 @@ impl<S: ServiceRole> Handler for Connection<S> {
 
     /// Intercepts `OpenStream` (the only command that needs the QUIC session)
     /// and delegates every other command to [`ConnectionCore::handle`].
-    ///
-    /// `OpenStream` is the only command that cannot be tested without a live
-    /// session — everything else lives in `ConnectionCore` and is unit-tested
-    /// there. Keeping the delegation explicit means a new `ConnectionCommand`
-    /// variant will not silently bypass the testable path: either it is added
-    /// here (and needs a session) or it goes through `core.handle` (and gets
-    /// a test).
     #[tracing::instrument(
         skip_all,
         fields(
@@ -40,6 +33,22 @@ impl<S: ServiceRole> Handler for Connection<S> {
     async fn receive(&mut self) -> Result<Option<ConnectionCommand<S>>> {
         let Self { core, session, .. } = self;
         tokio::select! {
+            biased;
+            // 1. Reap finished handlers first: a `Dispatch` to a stream that
+            //    just died must see the `slots` entry removed *before* the
+            //    dispatch is processed, not after.
+            Some(joined) = core.tasks.join_next(), if !core.tasks.is_empty() => match joined {
+                Ok((stream_id, kind)) => Ok(Some(ConnectionCommand::StreamFinished(
+                    StreamFinished { stream_id, kind },
+                ))),
+                Err(e) => Ok(Some(ConnectionCommand::WorkerPanic(e))),
+            },
+            // 2. Commands from the orchestrator.
+            cmd = core.cmd_rx.recv() => match cmd {
+                Ok(c) => Ok(Some(c)),
+                Err(_) => Ok(None),
+            },
+            // 3. Client-initiated post-handshake streams (always reset).
             accept = QuicStream::accept_bi_raw(session) => match accept {
                 Ok((prefix, mut send, _recv)) => {
                     warn!(
@@ -56,16 +65,6 @@ impl<S: ServiceRole> Handler for Connection<S> {
                     Ok(None)
                 }
             },
-            Some(joined) = core.tasks.join_next(), if !core.tasks.is_empty() => match joined {
-                Ok((stream_id, kind)) => Ok(Some(ConnectionCommand::StreamFinished(
-                    StreamFinished { stream_id, kind },
-                ))),
-                Err(e) => Ok(Some(ConnectionCommand::WorkerPanic(e))),
-            },
-            cmd = core.cmd_rx.recv() => match cmd {
-                Ok(c) => Ok(Some(c)),
-                Err(_) => Ok(None),
-            }
         }
     }
 

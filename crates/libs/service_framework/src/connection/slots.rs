@@ -83,10 +83,17 @@ impl<S: ServiceRole> Slots<S> {
 
     /// How many live streams of `kind` this connection holds.
     /// O(1) — reads `by_kind[kind].len()` directly.
+    ///
+    /// Saturates at `u8::MAX`; `debug_assert` catches the overflow in
+    /// debug builds (`StreamBudget::limit_for` is `u8`).
     pub fn count_by_kind(&self, kind: Kind) -> u8 {
-        // Streams per (connection, kind) never approach 256 in practice;
-        // `StreamBudget::limit_for` is `u8`, so this matches its domain.
-        self.by_kind.get(&kind).map_or(0, |v| v.len() as u8)
+        let n = self.by_kind.get(&kind).map_or(0, |v| v.len());
+        debug_assert!(
+            n <= u8::MAX as usize,
+            "more than {} streams of kind {kind} on one connection",
+            u8::MAX,
+        );
+        n.min(u8::MAX as usize) as u8
     }
 
     pub fn len(&self) -> usize {

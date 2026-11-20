@@ -22,11 +22,6 @@ pub struct InnerState<S: ServiceRole> {
     pub ks: Arc<lib_auth::token::keystore::KeyStore>,
 }
 
-// Hand-written `Clone` instead of `#[derive(Clone)]`: derive would generate
-// `impl<S: Clone> Clone for InnerState<S>` even though neither field needs
-// `S: Clone`. `OrchestratorClient<S>` clones without touching `S`, and
-// `Arc<KeyStore>` is `Clone` for any `T`. The extra `S: Clone` bound would
-// leak into `QuicServer::run`, forcing every service type to be `Clone`.
 impl<S: ServiceRole> Clone for InnerState<S> {
     fn clone(&self) -> Self {
         Self {
@@ -83,9 +78,14 @@ async fn run_handshake<S: ServiceRole>(session: Session, state: InnerState<S>) -
         .map_err(Error::Quic)?
         .ok_or_else(|| Error::Protocol("closed before hello".into()))?;
 
-    // 3. Service handshake
+    // 3. Service handshake — bounded by S::HANDSHAKE_TIMEOUT.
     let addr = session.remote_address();
-    let outcome = S::handshake(client_hello, addr, &state.ks, &session).await?;
+    let outcome = tokio::time::timeout(
+        S::HANDSHAKE_TIMEOUT,
+        S::handshake(client_hello, addr, &state.ks, &session),
+    )
+    .await
+    .map_err(|_| Error::HandshakeTimeout)??;
     tracing::Span::current().record("conn", tracing::field::display(outcome.conn_id));
 
     // 4. Send response (ServerHello already includes resume_secret)

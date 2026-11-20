@@ -54,18 +54,30 @@ impl<S: ServiceRole> Connection<S> {
     /// Refuses if `slots.count_by_kind(kind) >= budget.limit_for(kind)` —
     /// this is what makes `StreamBudget` more than bookkeeping. Handshake
     /// and orchestrator `Action::OpenStream` both go through here.
+    ///
+    /// `limit == 0` (kind explicitly forbidden) is `error!` — almost
+    /// certainly a misconfiguration, worth surfacing loudly.
     pub(crate) async fn open_one(&mut self, kind: Kind, stream_id: StreamId) {
         let limit = self.budget.limit_for(kind);
         let current = self.slots.count_by_kind(kind);
         if current >= limit {
-            warn!(
-                conn = %self.id,
-                %stream_id,
-                %kind,
-                limit,
-                current,
-                "open_one: budget exhausted, refusing",
-            );
+            if limit == 0 {
+                tracing::error!(
+                    conn = %self.id,
+                    %stream_id,
+                    %kind,
+                    "open_one: kind is forbidden by budget (limit=0)",
+                );
+            } else {
+                warn!(
+                    conn = %self.id,
+                    %stream_id,
+                    %kind,
+                    limit,
+                    current,
+                    "open_one: budget exhausted, refusing",
+                );
+            }
             return;
         }
 

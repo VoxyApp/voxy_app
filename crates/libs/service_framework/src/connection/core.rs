@@ -2,10 +2,19 @@
 //!
 //! Everything the supervisor touches **except** the QUIC session itself.
 //! Keeping `Session` out means `ConnectionCore::handle` is testable without
-//! spinning up a real QUIC handshake. `Connection` wraps a `ConnectionCore`
-//! and adds `session` + `control_parts`; every command except `OpenStream`
-//! (which needs the session to open a real stream) is delegated here.
-
+//! spinning up a real QUIC handshake.
+//!
+//! # Invariants
+//!
+//! - `ConnectionCore::handle` НЕ обрабатывает `OpenStream` (нужен `Session`).
+//!   `Connection::handle` перехватывает его. `unreachable!` в `core::handle` —
+//!   страховка от рефакторингов: новый `ConnectionCommand` должен либо
+//!   попасть сюда (и получить тест), либо быть перехвачен в `Connection`.
+//! - `slots` — единственный источник истины для живых стримов.
+//!   `StreamGroup` — только топология (master/children), не список.
+//! - `tasks: JoinSet<(StreamId, Kind)>` — контракт: каждый handler возвращает
+//!   `(StreamId, Kind)`, чтобы `StreamFinished` знал, что закрылось.
+//!
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateWriter;
 use lib_quic::stream::StreamGroup;

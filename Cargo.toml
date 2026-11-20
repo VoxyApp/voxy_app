@@ -179,7 +179,6 @@ charybdis = "1"
 derive_more = { version = "1", features = ["from"] }
 thiserror = "2"
 bytes = "1"
-scopeguard = "1.2.0"
 paste = "1"
 async-trait = "0.1"
 indexmap = "2"

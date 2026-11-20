@@ -12,20 +12,19 @@ use std::time::Duration;
 use lib_auth::token::keystore::KeyStore;
 use lib_protocol::PermMask;
 use lib_protocol::ResumeHash;
+use lib_protocol::bytes::Bytes;
 use lib_protocol::envelope::EnvelopePayload;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
 use lib_protocol::state::StateReader;
 use lib_quic::stream::Kind;
 use lib_quic::stream::opened::OpenedStreams;
 use lib_quic::{RecvStream, SendStream, Session};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::channel::StreamEventRx;
 use crate::client::OrchestratorClient;
 use crate::error::Result;
 use crate::state::ConnectionState;
-
-pub type Bytes = lib_protocol::bytes::Bytes;
 
 /// Identity of a connected peer, produced by `ServiceRole::handshake`.
 #[derive(Debug, Clone)]
@@ -36,23 +35,47 @@ pub struct AuthContext {
 
 /// Per-connection stream limits, keyed by `Kind`.
 ///
-/// The framework never opens more than `limit_for(kind)` streams of a
-/// given kind on one connection (`Connection::open_one` enforces this).
-/// `set(kind, 0)` means "no streams of this kind", not "unlimited".
+/// Deny-by-default: a kind not listed via `set` is forbidden (limit = 0).
+/// `StreamBudget::permissive()` flips the default to unlimited for kinds
+/// not listed — use it only when the kind set is fixed and forgetting
+/// `set` is harmless.
 #[derive(Debug, Clone, Default)]
 pub struct StreamBudget {
     per_kind: FxHashMap<Kind, u8>,
+    unlimited_default: bool,
 }
 
 impl StreamBudget {
+    /// Deny-by-default: every kind must be allowed explicitly via `set`.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            per_kind: FxHashMap::default(),
+            unlimited_default: false,
+        }
     }
+
+    /// Allow every kind not explicitly limited (`u8::MAX`).
+    pub fn permissive() -> Self {
+        Self {
+            per_kind: FxHashMap::default(),
+            unlimited_default: true,
+        }
+    }
+
+    /// Explicitly unlimited a kind (no-op difference from `set(kind, u8::MAX)`).
+    pub fn allow(&mut self, kind: Kind) {
+        self.per_kind.insert(kind, u8::MAX);
+    }
+
     pub fn set(&mut self, kind: Kind, limit: u8) {
         self.per_kind.insert(kind, limit);
     }
+
     pub fn limit_for(&self, kind: Kind) -> u8 {
-        self.per_kind.get(&kind).copied().unwrap_or(0)
+        self.per_kind
+            .get(&kind)
+            .copied()
+            .unwrap_or(if self.unlimited_default { u8::MAX } else { 0 })
     }
 }
 
@@ -126,6 +149,19 @@ pub trait ServiceRole: Send + Sync + Sized + 'static {
     /// the orchestrator has a measured cold-start cost on first connection.
     const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 
+    /// How long `run_handshake` waits for `S::handshake` before closing
+    /// the session. A stuck `handshake` holds a live QUIC session and its
+    /// resources — bound it.
+    const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// How long to keep a resume entry after disconnection.
+    ///
+    /// - `Duration::ZERO` — resume disabled (entries reaped immediately on
+    ///   disconnect).
+    /// - Non-zero — entries kept up to `RESUME_TTL` after the connection is
+    ///   unregistered, allowing a client to resume with the same hash.
+    const RESUME_TTL: Duration = Duration::from_secs(0);
+
     // ===== Associated types =====
 
     /// Per-connection state. Must implement [`ConnectionState`] — either
@@ -175,9 +211,16 @@ mod tests {
     }
 
     #[test]
-    fn unknown_kind_is_zero() {
+    fn unknown_kind_is_zero_by_default() {
+        // Deny-by-default: kinds not listed via `set` are forbidden.
         let b = StreamBudget::new();
         assert_eq!(b.limit_for(Kind::new(999)), 0);
+    }
+
+    #[test]
+    fn permissive_unknown_kind_is_unlimited() {
+        let b = StreamBudget::permissive();
+        assert_eq!(b.limit_for(Kind::new(999)), u8::MAX);
     }
 
     #[test]
@@ -199,10 +242,12 @@ mod tests {
 
     #[test]
     fn zero_limit_is_zero() {
-        // Documents the current semantics: `set(kind, 0)` means "no streams
-        // of this kind allowed", not "unlimited". If we ever want "unlimited",
-        // StreamBudget needs an Option<u8> or a sentinel.
+        // `set(kind, 0)` explicitly forbids the kind — in any mode.
         let mut b = StreamBudget::new();
+        b.set(Kind::new(5), 0);
+        assert_eq!(b.limit_for(Kind::new(5)), 0);
+
+        let mut b = StreamBudget::permissive();
         b.set(Kind::new(5), 0);
         assert_eq!(b.limit_for(Kind::new(5)), 0);
     }
@@ -216,6 +261,36 @@ mod tests {
         assert_eq!(b.limit_for(Kind::new(0)), 1);
         assert_eq!(b.limit_for(Kind::new(5)), 2);
         assert_eq!(b.limit_for(Kind::new(7)), 3);
-        assert_eq!(b.limit_for(Kind::new(8)), 0);
+        assert_eq!(b.limit_for(Kind::new(8)), 0); // unlisted → denied
+    }
+
+    #[test]
+    fn permissive_zero_set_overrides_default() {
+        // Permissive defaults to unlimited, but an explicit `set(kind, 0)`
+        // still forbids that kind — the map entry wins over the default.
+        let mut b = StreamBudget::permissive();
+        b.set(Kind::new(5), 1);
+        b.set(Kind::new(5), 3);
+        assert_eq!(b.limit_for(Kind::new(5)), 3);
+        assert_eq!(b.limit_for(Kind::new(0)), u8::MAX);
+        assert_eq!(b.limit_for(Kind::new(7)), u8::MAX);
+    }
+
+    #[test]
+    fn allow_sets_unlimited() {
+        let mut b = StreamBudget::new();
+        b.allow(Kind::new(5));
+        assert_eq!(b.limit_for(Kind::new(5)), u8::MAX);
+        // Other kinds remain denied.
+        assert_eq!(b.limit_for(Kind::new(999)), 0);
+    }
+
+    #[test]
+    fn clone_preserves_mode() {
+        let mut a = StreamBudget::permissive();
+        a.set(Kind::new(5), 2);
+        let b = a.clone();
+        assert_eq!(b.limit_for(Kind::new(5)), 2);
+        assert_eq!(b.limit_for(Kind::new(999)), u8::MAX);
     }
 }

@@ -89,7 +89,6 @@ impl Handler for VoiceControlHandler {
                 self.orchestrator
                     .inbound(
                         self.conn,
-                        self.key,
                         InboundMessage::Stream {
                             stream_id: self.key,
                             cmd,
