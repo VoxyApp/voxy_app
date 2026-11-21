@@ -33,7 +33,7 @@ name = "client_ws"
 required-features = ["ws"]
 
 [features]
-default = ["rustls_aws","ws","server"]
+default = ["rustls_aws"]
 # Серверная часть доступна только на нативных платформах
 server = []
 quic = ["webtrans"]
