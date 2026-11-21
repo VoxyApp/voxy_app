@@ -6,10 +6,9 @@ pub mod stream;
 #[cfg(feature = "quic")]
 pub mod quic; // client, server, tls, datagram
 
-// #[cfg(feature = "ws")]
-// pub mod ws; // client, session, stream
+#[cfg(feature = "ws")]
+pub mod ws; // client, session, stream
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(feature = "rustls_aws", feature = "rustls_ring")

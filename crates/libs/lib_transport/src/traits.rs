@@ -4,6 +4,7 @@ use crate::stream::{
 use crate::{Error, Result};
 use bytes::{Bytes, BytesMut};
 use lib_protocol::identifiers::StreamId;
+use tokio::io::AsyncReadExt;
 
 /// Send-половина стрима.
 #[allow(async_fn_in_trait)]

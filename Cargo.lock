@@ -4285,6 +4285,7 @@ dependencies = [
  "bytes",
  "chrono",
  "criterion",
+ "crossfire",
  "derive_more",
  "futures-util",
  "getrandom 0.2.17",
@@ -4309,6 +4310,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "webtrans",
+ "wtx",
 ]
 
 [[package]]
@@ -9589,6 +9591,36 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "wtx"
+version = "0.52.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a59ed5ccc4c93e27a1a6207d12f069c7ffbbd1217fdd630ac99a1b6caa719238"
+dependencies = [
+ "blake3",
+ "foldhash",
+ "hashbrown 0.17.1",
+ "httparse",
+ "memchr",
+ "pin-project-lite",
+ "ring",
+ "simdutf8",
+ "tokio",
+ "wtx-macros",
+ "zlib-rs",
+]
+
+[[package]]
+name = "wtx-macros"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a26f8de9392ac8f4e021bdbf9a311f2da32ef6681f4c197fd3c845f1666d189"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "x11-dl"

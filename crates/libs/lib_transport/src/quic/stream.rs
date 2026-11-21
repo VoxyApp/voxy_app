@@ -73,11 +73,11 @@ impl StreamRecv for QuicStreamRecv {
     }
 
     async fn read_exact(&mut self, dst: &mut [u8]) -> Result<()> {
-        // ext-read_exact даёт io::Error, UnexpectedEof уходит как Error::Io —
-        // так же, как в старом `utils::read_prefix` (#[from] io::Error).
-        AsyncReadExt::read_exact(&mut self.0, dst).await?;
-
-        Ok(())
+        match AsyncReadExt::read_exact(&mut self.0, dst).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Err(Error::Eof),
+            Err(e) => Err(Error::StreamReadFailed(e.to_string())),
+        }
     }
 
     fn stop(&mut self, code: u32) -> Result<()> {

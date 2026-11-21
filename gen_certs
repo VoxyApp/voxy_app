@@ -7,5 +7,17 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
   -addext "extendedKeyUsage=serverAuth" \
   -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:192.168.0.151,IP:192.168.0.152"
 
+openssl req -x509 -newkey rsa:2048 -nodes \
+  -set_serial 1 \
+  -keyout .certs/key.pem -out .certs/cert.pem \
+  -days 3650 -subj "/CN=localhost" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,digitalSignature,keyCertSign,cRLSign" \
+  -addext "extendedKeyUsage=serverAuth" \
+  -addext "subjectKeyIdentifier=hash" \
+  -addext "authorityKeyIdentifier=keyid,issuer" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:192.168.0.151,IP:192.168.0.152"
+
+
 # 2. Создаём DER-версию из PEM
 openssl x509 -in .certs/cert.pem -outform DER -out .certs/cert.der

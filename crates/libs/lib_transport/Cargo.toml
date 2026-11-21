@@ -17,19 +17,27 @@ name = "datagram_test"
 required-features = ["server", "quic"]
 
 [[example]]
-name = "server"
+name = "server_quic"
 required-features = ["server", "quic"]
 
 [[example]]
-name = "client"
+name = "client_quic"
 required-features = ["quic"]
 
+[[example]]
+name = "server_ws"
+required-features = ["server", "ws"]
+
+[[example]]
+name = "client_ws"
+required-features = ["ws"]
+
 [features]
-default = ["rustls_aws"]
+default = ["rustls_aws","ws","server"]
 # Серверная часть доступна только на нативных платформах
 server = []
 quic = ["webtrans"]
-ws = []
+ws = ["wtx/web-socket", "dep:crossfire"]
 bus = ["dep:lib_bus"]
 rustls_ring = ["rustls/ring"]
 rustls_aws = ["rustls/aws_lc_rs"]
@@ -67,6 +75,8 @@ paste = { workspace = true }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 url.workspace = true
+wtx = { version = "0.52", default-features = false, features = ["tokio", "crypto-ring"], optional = true }
+crossfire = { workspace = true, optional = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }

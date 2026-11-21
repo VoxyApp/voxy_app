@@ -101,6 +101,9 @@ pub enum Error {
     #[cfg(not(target_arch = "wasm32"))]
     Tls(#[from] rustls::Error),
 
+    #[error("Crypto error: {0}")]
+    Crypto(#[from] lib_crypto::Error),
+
     #[error("WASM error: {0}")]
     #[cfg(all(feature = "quic", target_arch = "wasm32"))]
     Wasm(#[from] webtrans::wasm::Error),

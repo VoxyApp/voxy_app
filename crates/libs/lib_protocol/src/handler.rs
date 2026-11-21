@@ -52,18 +52,27 @@ pub trait Handler: Sized + Send + 'static {
     async fn run_loop(mut self) {
         self.on_open().await;
 
-        while let Ok(Some(msg)) = self.receive().await {
-            match self.handle(msg).await {
-                Ok(true) => {
-                    self.on_shutdown().await;
-                    break;
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    if self.on_error(e).await {
+        loop {
+            match self.receive().await {
+                Ok(Some(msg)) => match self.handle(msg).await {
+                    Ok(true) => {
                         self.on_shutdown().await;
                         break;
                     }
+                    Ok(false) => {}
+                    Err(e) => {
+                        if self.on_error(e).await {
+                            self.on_shutdown().await;
+                            break;
+                        }
+                    }
+                },
+                Ok(None) => break,
+                Err(e) => {
+                    if self.on_error(e).await {
+                        self.on_shutdown().await;
+                    }
+                    break;
                 }
             }
         }
@@ -133,18 +142,27 @@ pub trait HandlerSync: Sized + Send + 'static {
     fn run_loop(mut self) {
         self.on_open();
 
-        while let Ok(Some(msg)) = self.receive() {
-            match self.handle(msg) {
-                Ok(true) => {
-                    self.on_shutdown();
-                    break;
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    if self.on_error(e) {
+        loop {
+            match self.receive() {
+                Ok(Some(msg)) => match self.handle(msg) {
+                    Ok(true) => {
                         self.on_shutdown();
                         break;
                     }
+                    Ok(false) => {}
+                    Err(e) => {
+                        if self.on_error(e) {
+                            self.on_shutdown();
+                            break;
+                        }
+                    }
+                },
+                Ok(None) => break,
+                Err(e) => {
+                    if self.on_error(e) {
+                        self.on_shutdown();
+                    }
+                    break;
                 }
             }
         }
