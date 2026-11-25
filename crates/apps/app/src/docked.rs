@@ -1,3 +1,4 @@
+use eframe::CreationContext;
 use egui_dock::{DockArea, DockState, Style, TabViewer};
 
 use crate::camera_ui::CameraUiState;
@@ -5,6 +6,7 @@ use crate::media::MediaController;
 #[cfg(not(windows))]
 use crate::screen_ui::ScreenUiState;
 use crate::voice_ui::VoiceUiState;
+use crate::voxy_ui::{VoxyTheme, VoxyUiExt};
 
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 enum Tab {
@@ -86,6 +88,7 @@ impl AppState {
 struct VoxyTabViewer<'a> {
     state: &'a mut AppState,
     media: &'a mut MediaController,
+    theme: &'a VoxyTheme,
 }
 
 impl<'a> TabViewer for VoxyTabViewer<'a> {
@@ -110,12 +113,12 @@ impl<'a> TabViewer for VoxyTabViewer<'a> {
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Self::Tab) {
         match tab {
             Tab::Explorer => self.ui_explorer(ui),
-            Tab::Editor(name) => self.ui_editor(ui, &name),
+            Tab::Editor(name) => self.ui_editor(ui, name),
             Tab::Inspector => self.ui_inspector(ui),
-            Tab::Voice => self.state.voice.ui(ui, self.media),
-            Tab::Camera => self.state.camera.ui(ui, self.media),
+            Tab::Voice => self.state.voice.ui(ui, self.media, self.theme),
+            Tab::Camera => self.state.camera.ui(ui, self.media, self.theme),
             #[cfg(not(windows))]
-            Tab::Screen => self.state.screen.ui(ui, self.media),
+            Tab::Screen => self.state.screen.ui(ui, self.media, self.theme),
         }
     }
 
@@ -129,7 +132,10 @@ impl<'a> VoxyTabViewer<'a> {
         ui.heading("Файлы / элементы");
         ui.separator();
 
-        if ui.button("➕ Добавить элемент").clicked() {
+        if ui
+            .add_voxy_button("➕ Добавить элемент", self.theme)
+            .clicked()
+        {
             let n = self.state.cards.len();
             self.state.spawn_card(Tab::Explorer, format!("Item #{n}"));
         }
@@ -137,7 +143,7 @@ impl<'a> VoxyTabViewer<'a> {
 
         let cards = self.state.cards_of(&Tab::Explorer);
         for card in cards {
-            draw_draggable_card(ui, self.state, &card, Tab::Explorer);
+            draw_draggable_card(ui, self.state, &card, Tab::Explorer, self.theme);
         }
     }
 
@@ -152,7 +158,7 @@ impl<'a> VoxyTabViewer<'a> {
             ui.weak("(пусто)");
         }
         for card in cards {
-            draw_draggable_card(ui, self.state, &card, tab.clone());
+            draw_draggable_card(ui, self.state, &card, tab.clone(), self.theme);
         }
     }
 
@@ -165,12 +171,18 @@ impl<'a> VoxyTabViewer<'a> {
         ui.label(format!("В инспекторе: {}", cards.len()));
         ui.add_space(6.0);
         for card in cards {
-            draw_draggable_card(ui, self.state, &card, Tab::Inspector);
+            draw_draggable_card(ui, self.state, &card, Tab::Inspector, self.theme);
         }
     }
 }
 
-fn draw_draggable_card(ui: &mut egui::Ui, state: &mut AppState, card: &Card, owner: Tab) {
+fn draw_draggable_card(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    card: &Card,
+    owner: Tab,
+    theme: &VoxyTheme,
+) {
     let frame = egui::Frame::group(ui.style())
         .fill(ui.visuals().extreme_bg_color)
         .inner_margin(egui::Margin::same(8));
@@ -185,7 +197,7 @@ fn draw_draggable_card(ui: &mut egui::Ui, state: &mut AppState, card: &Card, own
             ui.label(egui::RichText::new(&card.title).strong());
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("✖").clicked() {
+                if ui.add_voxy_small("✖", theme).clicked() {
                     state.cards.retain(|c| c.id != card.id);
                 }
             });
@@ -197,7 +209,7 @@ fn draw_draggable_card(ui: &mut egui::Ui, state: &mut AppState, card: &Card, own
         if dragged_id != card.id {
             let rect = ui.allocate_space(egui::vec2(ui.available_width(), 4.0)).1;
             if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.any_released()) {
-                state.move_card(dragged_id, owner.clone());
+                state.move_card(dragged_id, owner);
                 state.dragging = None;
             }
         }
@@ -208,10 +220,11 @@ pub struct VoxyApp {
     state: AppState,
     dock: DockState<Tab>,
     media: MediaController,
+    theme: VoxyTheme,
 }
 
 impl VoxyApp {
-    pub fn new(address: String) -> Self {
+    pub fn new(cc: &CreationContext, address: String) -> Self {
         let mut state = AppState::new();
         state.voice.address = address.clone();
 
@@ -235,10 +248,14 @@ impl VoxyApp {
             vec![Tab::Explorer, Tab::Inspector],
         );
 
+        let theme = VoxyTheme::brown();
+        theme.apply(&cc.egui_ctx);
+
         Self {
             state,
             dock,
             media: MediaController::spawn(address),
+            theme,
         }
     }
 }
@@ -269,14 +286,32 @@ impl eframe::App for VoxyApp {
         egui::Panel::top("top_menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("Файл", |ui| {
-                    if ui.button("Новый редактор").clicked() {
+                    if ui.add_voxy_button("Новый редактор", &self.theme).clicked() {
                         let name = format!("file_{}.rs", self.state.editor_counter);
                         self.state.editor_counter += 1;
                         let surface = self.dock.main_surface_mut();
                         surface.push_to_focused_leaf(Tab::Editor(name));
                     }
-                    if ui.button("Выход").clicked() {
+                    if ui.add_voxy_button("Выход", &self.theme).clicked() {
                         ui.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+
+                ui.menu_button("Тема", |ui| {
+                    if ui.add_voxy_button("Тёмная", &self.theme).clicked() {
+                        self.theme = VoxyTheme::dark();
+                        self.theme.apply(ui.ctx());
+                        ui.close_kind(egui::UiKind::Menu);
+                    }
+                    if ui.add_voxy_button("Светлая", &self.theme).clicked() {
+                        self.theme = VoxyTheme::light();
+                        self.theme.apply(ui.ctx());
+                        ui.close_kind(egui::UiKind::Menu);
+                    }
+                    if ui.add_voxy_button("Коричневая", &self.theme).clicked() {
+                        self.theme = VoxyTheme::brown();
+                        self.theme.apply(ui.ctx());
+                        ui.close_kind(egui::UiKind::Menu);
                     }
                 });
 
@@ -307,6 +342,7 @@ impl eframe::App for VoxyApp {
             let mut viewer = VoxyTabViewer {
                 state: &mut self.state,
                 media: &mut self.media,
+                theme: &self.theme,
             };
             DockArea::new(&mut self.dock)
                 .style(Style::from_egui(ui.style()))

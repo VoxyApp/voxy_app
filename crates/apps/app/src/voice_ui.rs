@@ -1,6 +1,7 @@
 use egui::{Color32, RichText, Ui};
 
 use crate::media::{AudioStatus, MediaController};
+use crate::voxy_ui::{VoxyTheme, VoxyUiExt};
 
 #[derive(Clone, Debug)]
 pub struct VoiceParticipant {
@@ -40,7 +41,7 @@ impl Default for VoiceUiState {
 }
 
 impl VoiceUiState {
-    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController) {
+    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
         ui.heading("🎙 Голосовой канал");
         ui.label(&self.address);
         ui.separator();
@@ -76,7 +77,7 @@ impl VoiceUiState {
                     AudioStatus::Connected => "🔌 Отключиться",
                 };
                 let enabled = status != AudioStatus::Connecting;
-                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                if ui.add_voxy_enabled(enabled, label, theme).clicked() {
                     match status {
                         AudioStatus::Disconnected => media.request_audio_connect(),
                         AudioStatus::Connected => media.disconnect_audio(),

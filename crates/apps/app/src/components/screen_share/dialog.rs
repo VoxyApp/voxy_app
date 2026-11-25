@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use egui::{AsIdSalt, Color32, RichText};
 
 use crate::components::video::VideoView;
+use crate::voxy_ui::{VoxyTheme, VoxyUiExt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quality {
@@ -341,6 +342,7 @@ impl ScreenShareDialogExp {
         ctx: &egui::Context,
         previews: &HashMap<String, VideoView>,
         audio_draft: &mut ScreenAudioSettings,
+        theme: &VoxyTheme,
     ) -> Option<DialogAction> {
         if !self.open {
             return None;
@@ -363,7 +365,7 @@ impl ScreenShareDialogExp {
                 draw_audio_controls(ui, audio_draft);
                 ui.add_space(12.0);
                 ui.separator();
-                self.draw_footer(ui, audio_draft, &mut action);
+                self.draw_footer(ui, audio_draft, &mut action, theme);
             });
 
         if !still_open && action.is_none() {
@@ -427,18 +429,19 @@ impl ScreenShareDialogExp {
         ui: &mut egui::Ui,
         audio: &ScreenAudioSettings,
         action: &mut Option<DialogAction>,
+        theme: &VoxyTheme,
     ) {
         let can_start = !self.selected.is_empty();
 
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(can_start, egui::Button::new("▶ Стримить"))
+                    .add_voxy_primary_enabled(can_start, "▶ Стримить", theme)
                     .clicked()
                 {
                     *action = Some(DialogAction::Commit(self.build_plan(audio)));
                 }
-                if ui.button("Отмена").clicked() {
+                if ui.add_voxy_button("Отмена", theme).clicked() {
                     *action = Some(DialogAction::Cancel);
                 }
             });

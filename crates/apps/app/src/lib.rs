@@ -11,6 +11,7 @@ pub mod media;
 #[cfg(not(windows))]
 pub mod screen_ui;
 pub mod voice_ui;
+pub mod voxy_ui;
 
 // -- Flatten
 pub use config::service_config;

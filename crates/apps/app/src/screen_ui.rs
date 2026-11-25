@@ -8,6 +8,7 @@ use crate::components::screen_share::{
 };
 use crate::components::video::VideoView;
 use crate::media::{MediaController, VideoStatus};
+use crate::voxy_ui::{VoxyTheme, VoxyUiExt};
 
 const GRID_GAP: f32 = 8.0;
 const MIN_COL_W: f32 = 280.0;
@@ -95,7 +96,6 @@ impl ScreenUiState {
     }
 
     pub fn tick(&mut self, ctx: &egui::Context, media: &mut MediaController) {
-        // Wayland: ждём stream от портала, потом открываем picker с live-превью.
         if matches!(self.phase, Phase::Discovering) {
             if let Some(stream) = media.take_screen_stream() {
                 let mut view = VideoView::new();
@@ -113,11 +113,9 @@ impl ScreenUiState {
                 self.phase = Phase::Picking;
                 tracing::info!("screen_ui: wayland — stream attached, picker opened");
             }
-            // Не тикаем preview/live — ещё нечего.
             return;
         }
 
-        // X11/Direct: pipeline стартовал после Commit, первый stream → live tile.
         if matches!(self.phase, Phase::Live) {
             if let Some(stream) = media.take_screen_stream() {
                 if let Some(share) = self
@@ -140,37 +138,36 @@ impl ScreenUiState {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController) {
+    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
         match self.phase {
-            Phase::Idle => self.ui_idle(ui, media),
-            Phase::Discovering => self.ui_discovering(ui, media),
+            Phase::Idle => self.ui_idle(ui, media, theme),
+            Phase::Discovering => self.ui_discovering(ui, media, theme),
             Phase::Picking => self.ui_picking(ui),
-            Phase::Live => self.ui_live(ui, media),
+            Phase::Live => self.ui_live(ui, media, theme),
         }
 
         if matches!(self.phase, Phase::Picking) {
-            if let Some(action) = self
-                .dialog
-                .show(ui.ctx(), &self.previews, &mut self.audio_draft)
+            if let Some(action) =
+                self.dialog
+                    .show(ui.ctx(), &self.previews, &mut self.audio_draft, theme)
             {
                 self.handle_action(action, media);
             }
         }
     }
 
-    fn ui_idle(&mut self, ui: &mut Ui, media: &mut MediaController) {
+    fn ui_idle(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
         ui.heading("🖥 Экран");
         ui.separator();
         ui.label("Демонстрация не запущена.");
         ui.add_space(8.0);
 
-        if ui.button("▶ Начать демонстрацию").clicked() {
+        if ui.add_voxy_button("▶ Начать демонстрацию", theme).clicked() {
             self.audio_draft = self.audio.clone();
             if is_wayland_session() {
                 media.request_screen_connect();
                 self.phase = Phase::Discovering;
             } else {
-                // Direct: picker со списком-заглушкой. Реальный enumerate — отдельный этап.
                 let sources = vec![
                     (
                         "monitor:0".into(),
@@ -204,7 +201,7 @@ impl ScreenUiState {
         }
     }
 
-    fn ui_discovering(&mut self, ui: &mut Ui, media: &mut MediaController) {
+    fn ui_discovering(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
         ui.heading("🖥 Экран");
         ui.separator();
 
@@ -213,10 +210,10 @@ impl ScreenUiState {
             VideoStatus::Disconnected => {
                 ui.colored_label(Color32::LIGHT_RED, "Не удалось открыть портал.");
                 ui.add_space(6.0);
-                if ui.button("🔄 Попробовать снова").clicked() {
+                if ui.add_voxy_button("🔄 Попробовать снова", theme).clicked() {
                     media.request_screen_connect();
                 }
-                if ui.button("Отмена").clicked() {
+                if ui.add_voxy_button("Отмена", theme).clicked() {
                     self.phase = Phase::Idle;
                 }
             }
@@ -226,7 +223,7 @@ impl ScreenUiState {
                     ui.label("Выберите экран в системном диалоге…");
                 });
                 ui.add_space(6.0);
-                if ui.button("Отмена").clicked() {
+                if ui.add_voxy_button("Отмена", theme).clicked() {
                     media.disconnect_screen();
                     self.phase = Phase::Idle;
                 }
@@ -247,7 +244,7 @@ impl ScreenUiState {
         ui.weak("Настройка демонстрации…");
     }
 
-    fn ui_live(&mut self, ui: &mut Ui, media: &mut MediaController) {
+    fn ui_live(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
         ui.heading("🖥 Экран");
         ui.separator();
 
@@ -267,7 +264,7 @@ impl ScreenUiState {
         }
 
         ui.horizontal(|ui| {
-            if ui.button("⏹ Остановить всё").clicked() {
+            if ui.add_voxy_button("⏹ Остановить всё", theme).clicked() {
                 if has_media {
                     media.disconnect_screen();
                 }
@@ -291,14 +288,14 @@ impl ScreenUiState {
                         .small(),
                 );
                 if ui
-                    .button("💾 Сохранить")
+                    .add_voxy_button("💾 Сохранить", theme)
                     .on_hover_text("Применить к стриму")
                     .clicked()
                 {
                     self.save_draft();
                 }
                 if ui
-                    .button("↺ Отменить")
+                    .add_voxy_button("↺ Отменить", theme)
                     .on_hover_text("Вернуть сохранённые настройки")
                     .clicked()
                 {
@@ -321,10 +318,10 @@ impl ScreenUiState {
             return;
         }
 
-        self.ui_live_grid(ui, media);
+        self.ui_live_grid(ui, media, theme);
     }
 
-    fn ui_live_grid(&mut self, ui: &mut Ui, media: &mut MediaController) {
+    fn ui_live_grid(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
         let avail = ui.available_width();
         let max_cols = (((avail + GRID_GAP) / (MIN_COL_W + GRID_GAP)).floor() as usize).max(1);
         let col_width = ((avail - (max_cols as f32 - 1.0) * GRID_GAP) / max_cols as f32).max(80.0);
@@ -459,7 +456,11 @@ impl ScreenUiState {
                     share.quality_draft = q;
                 }
 
-                if ui.small_button("✖").on_hover_text("Остановить").clicked() {
+                if ui
+                    .add_voxy_small("✖", theme)
+                    .on_hover_text("Остановить")
+                    .clicked()
+                {
                     to_stop = Some(idx);
                 }
             });
@@ -550,13 +551,8 @@ impl ScreenUiState {
 
     fn handle_action(&mut self, action: DialogAction, media: &mut MediaController) {
         match action {
-            DialogAction::ToggleVideo { .. } => {
-                // Wayland: единственный source зафиксирован.
-                // X11: TODO real preview per source.
-            }
+            DialogAction::ToggleVideo { .. } => {}
             DialogAction::Commit(plan) => {
-                // Wayland: preview уже связан со стримом. Переносим VideoView
-                // из previews в live. Pipeline продолжает работать.
                 if let Some(view) = self.previews.remove(PORTAL_SOURCE_ID) {
                     let vp = plan.videos.first();
                     let quality = vp.map(|v| v.quality).unwrap_or(Quality::Native30);
@@ -590,7 +586,6 @@ impl ScreenUiState {
                     });
                     tracing::info!("screen_ui: wayland — promoted preview to live");
                 } else {
-                    // X11: preview не был запущен, стартуем pipeline после Commit.
                     let was_empty = self.live.is_empty();
                     let mut iter = plan.videos.into_iter();
 
@@ -643,7 +638,6 @@ impl ScreenUiState {
                 self.phase = Phase::Live;
             }
             DialogAction::Cancel => {
-                // Если Wayland и стрим уже запущен порталом — останавливаем.
                 if is_wayland_session() && !self.previews.is_empty() {
                     media.disconnect_screen();
                 }

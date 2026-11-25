@@ -1,5 +1,6 @@
 use crate::components::video::VideoView;
 use crate::media::{MediaController, VideoStatus};
+use crate::voxy_ui::{VoxyTheme, VoxyUiExt};
 use egui::{Color32, RichText, Ui};
 use lib_media::video::kind::VideoStream;
 
@@ -26,7 +27,7 @@ impl CameraUiState {
         self.view.tick(ctx)
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController) {
+    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
         ui.heading("🎥 Камера");
         ui.separator();
 
@@ -48,7 +49,7 @@ impl CameraUiState {
                     VideoStatus::Connected => "📷 Отключить камеру",
                 };
                 let enabled = status != VideoStatus::Connecting;
-                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                if ui.add_voxy_enabled(enabled, label, theme).clicked() {
                     match status {
                         VideoStatus::Disconnected => media.request_camera_connect(),
                         VideoStatus::Connected => {

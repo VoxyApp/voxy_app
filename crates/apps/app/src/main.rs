@@ -5,7 +5,7 @@ use lib_media::runtime::*;
 use tracing::info;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_native(app: VoxyApp) -> eframe::Result<()> {
+fn run_native(address: String) -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -23,12 +23,12 @@ fn run_native(app: VoxyApp) -> eframe::Result<()> {
     eframe::run_native(
         "Voxy Dock Demo",
         native_options,
-        Box::new(|_cc| Ok(Box::new(app))),
+        Box::new(move |cc| Ok(Box::new(VoxyApp::new(cc, address)))),
     )
 }
 
 #[cfg(target_arch = "wasm32")]
-fn run_wasm(app: VoxyApp) -> eframe::Result<()> {
+fn run_wasm(address: String) -> eframe::Result<()> {
     use eframe::wasm_bindgen::JsCast;
     use web_sys::js_sys;
 
@@ -48,7 +48,7 @@ fn run_wasm(app: VoxyApp) -> eframe::Result<()> {
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|_cc| Ok(Box::new(app))),
+                Box::new(|cc| Ok(Box::new(VoxyApp::new(cc, address)))),
             )
             .await
             .expect("failed to start eframe");
@@ -57,15 +57,15 @@ fn run_wasm(app: VoxyApp) -> eframe::Result<()> {
     Ok(())
 }
 
-fn run_app(app: VoxyApp) -> eframe::Result<()> {
+fn run_app(address: String) -> eframe::Result<()> {
     #[cfg(target_arch = "wasm32")]
     {
-        return run_wasm(app);
+        return run_wasm(address);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        return run_native(app);
+        return run_native(address);
     }
 }
 
@@ -86,8 +86,7 @@ async fn main() -> Result<()> {
 
     info!("SFU on address: {}", address);
 
-    let app = VoxyApp::new(address);
-    run_app(app)?;
+    run_app(address)?;
 
     Ok(())
 }
