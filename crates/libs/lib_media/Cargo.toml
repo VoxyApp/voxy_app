@@ -22,7 +22,7 @@ vibravidio = { workspace = true }
 lib_protocol = {
     workspace = true,
 features = ["envelope", "commands", "state", "handler"]}
-lib_transport = { workspace = true, features = ["quic"] }
+lib_transport = { workspace = true, features = ["quic", "rustls_aws"] }
 lib_thread = { workspace = true }
 lib_bus = { workspace = true }
 lib_utils = { workspace = true }

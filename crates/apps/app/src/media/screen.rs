@@ -6,7 +6,8 @@ use lib_media::clock::MediaClock;
 #[cfg(target_os = "windows")]
 use lib_media::vibravidio;
 use lib_media::vibravidio::core::{
-    CaptureSource, OwnedFrame, PixelFormat, ScreenBackend, VideoConfig,
+    CaptureSource, CaptureSourceKind, OwnedFrame, PixelFormat, ScreenBackend, ScreenBackendAsync,
+    VideoConfig,
 };
 use lib_media::vibravidio::devices::Screen as VibraScreen;
 use lib_media::vibravidio::platform::DefaultScreenBackend;
@@ -47,8 +48,18 @@ pub async fn run_screen<T: DatagramTransport + StreamTransport + Clone>(
     let screen_config = VideoConfig::new(1920, 1080, SCREEN_FPS, PixelFormat::Bgra8);
     let mut screen = VibraScreen::new(screen_config)?;
 
+    let source = CaptureSource {
+        id: "x11:root".into(),
+        name: "probe".into(),
+        kind: CaptureSourceKind::Monitor,
+        thumbnail: None,
+    };
+
+    let backend = DefaultScreenBackend::open_source_async(&source).await?;
+
     #[cfg(not(target_arch = "wasm32"))]
-    screen.run(
+    screen.run_with(
+        backend,
         screen_writer,
         // screen не realtime: AboveNormal достаточно, Critical — для audio/camera.
         Priority::AboveNormal,
