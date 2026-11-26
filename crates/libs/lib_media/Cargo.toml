@@ -17,7 +17,6 @@ mp3 = ["vibraudio/mp3"]
 [dependencies]
 # -- External
 vibraudio = { workspace = true }
-vibravidio = { workspace = true }
 
 lib_protocol = {
     workspace = true,
@@ -63,6 +62,7 @@ winapi = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["sync"] }
+vibravidio = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tokio_with_wasm = { workspace = true, features = ["sync"] }

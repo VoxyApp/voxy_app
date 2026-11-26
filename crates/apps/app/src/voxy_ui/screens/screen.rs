@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 
-use egui::{Color32, Rect, RichText, Sense, Stroke, Ui};
+use egui::{Rect, RichText, Sense, Stroke, Ui};
 
-use crate::components::screen_share::{
+use crate::media::{MediaController, VideoStatus};
+use crate::voxy_ui::VoxyTheme;
+use crate::voxy_ui::components::VoxyButton;
+use crate::voxy_ui::components::screen_share::{
     DialogAction, Quality, ScreenAudioSettings, ScreenShareDialogExp, VideoSourceKind,
     draw_audio_controls, draw_editable_title, draw_placeholder,
 };
-use crate::components::video::VideoView;
-use crate::media::{MediaController, VideoStatus};
-use crate::voxy_ui::{VoxyTheme, VoxyUiExt};
+use crate::voxy_ui::components::video::VideoView;
 
 const GRID_GAP: f32 = 8.0;
 const MIN_COL_W: f32 = 280.0;
@@ -138,31 +139,34 @@ impl ScreenUiState {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
+    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController) {
         match self.phase {
-            Phase::Idle => self.ui_idle(ui, media, theme),
-            Phase::Discovering => self.ui_discovering(ui, media, theme),
+            Phase::Idle => self.ui_idle(ui, media),
+            Phase::Discovering => self.ui_discovering(ui, media),
             Phase::Picking => self.ui_picking(ui),
-            Phase::Live => self.ui_live(ui, media, theme),
+            Phase::Live => self.ui_live(ui, media),
         }
 
         if matches!(self.phase, Phase::Picking) {
-            if let Some(action) =
-                self.dialog
-                    .show(ui.ctx(), &self.previews, &mut self.audio_draft, theme)
+            if let Some(action) = self
+                .dialog
+                .show(ui.ctx(), &self.previews, &mut self.audio_draft)
             {
                 self.handle_action(action, media);
             }
         }
     }
 
-    fn ui_idle(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
-        ui.heading("🖥 Экран");
+    fn ui_idle(&mut self, ui: &mut Ui, media: &mut MediaController) {
+        ui.heading("Экран");
         ui.separator();
         ui.label("Демонстрация не запущена.");
         ui.add_space(8.0);
 
-        if ui.add_voxy_button("▶ Начать демонстрацию", theme).clicked() {
+        if ui
+            .add(VoxyButton::new("Начать демонстрацию").primary())
+            .clicked()
+        {
             self.audio_draft = self.audio.clone();
             if is_wayland_session() {
                 media.request_screen_connect();
@@ -201,19 +205,23 @@ impl ScreenUiState {
         }
     }
 
-    fn ui_discovering(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
-        ui.heading("🖥 Экран");
+    fn ui_discovering(&mut self, ui: &mut Ui, media: &mut MediaController) {
+        let theme = VoxyTheme::current(ui);
+        ui.heading("Экран");
         ui.separator();
 
         let status = media.screen_status();
         match status {
             VideoStatus::Disconnected => {
-                ui.colored_label(Color32::LIGHT_RED, "Не удалось открыть портал.");
+                ui.colored_label(theme.danger, "Не удалось открыть портал.");
                 ui.add_space(6.0);
-                if ui.add_voxy_button("🔄 Попробовать снова", theme).clicked() {
+                if ui
+                    .add(VoxyButton::new("Попробовать снова").primary())
+                    .clicked()
+                {
                     media.request_screen_connect();
                 }
-                if ui.add_voxy_button("Отмена", theme).clicked() {
+                if ui.add(VoxyButton::new("Отмена")).clicked() {
                     self.phase = Phase::Idle;
                 }
             }
@@ -223,7 +231,7 @@ impl ScreenUiState {
                     ui.label("Выберите экран в системном диалоге…");
                 });
                 ui.add_space(6.0);
-                if ui.add_voxy_button("Отмена", theme).clicked() {
+                if ui.add(VoxyButton::new("Отмена")).clicked() {
                     media.disconnect_screen();
                     self.phase = Phase::Idle;
                 }
@@ -239,13 +247,14 @@ impl ScreenUiState {
     }
 
     fn ui_picking(&mut self, ui: &mut Ui) {
-        ui.heading("🖥 Экран");
+        ui.heading("Экран");
         ui.separator();
         ui.weak("Настройка демонстрации…");
     }
 
-    fn ui_live(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
-        ui.heading("🖥 Экран");
+    fn ui_live(&mut self, ui: &mut Ui, media: &mut MediaController) {
+        let theme = VoxyTheme::current(ui);
+        ui.heading("Экран");
         ui.separator();
 
         let has_media = self.live.iter().any(|s| s.media_backed);
@@ -253,9 +262,9 @@ impl ScreenUiState {
             let status = media.screen_status();
             ui.horizontal(|ui| {
                 let (dot, text, color) = match status {
-                    VideoStatus::Disconnected => ("⚪", "Не подключено", Color32::GRAY),
-                    VideoStatus::Connecting => ("🟡", "Подключение…", Color32::YELLOW),
-                    VideoStatus::Connected => ("🟢", "Подключено", Color32::GREEN),
+                    VideoStatus::Disconnected => ("●", "Не подключено", theme.text_muted),
+                    VideoStatus::Connecting => ("●", "Подключение…", theme.warning),
+                    VideoStatus::Connected => ("●", "Подключено", theme.status_online),
                 };
                 ui.label(RichText::new(dot).color(color));
                 ui.label(RichText::new(text).color(color));
@@ -264,7 +273,7 @@ impl ScreenUiState {
         }
 
         ui.horizontal(|ui| {
-            if ui.add_voxy_button("⏹ Остановить всё", theme).clicked() {
+            if ui.add(VoxyButton::new("Остановить всё").danger()).clicked() {
                 if has_media {
                     media.disconnect_screen();
                 }
@@ -284,18 +293,18 @@ impl ScreenUiState {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("● Несохранённые изменения")
-                        .color(Color32::YELLOW)
+                        .color(theme.warning)
                         .small(),
                 );
                 if ui
-                    .add_voxy_button("💾 Сохранить", theme)
+                    .add(VoxyButton::new("Сохранить").primary())
                     .on_hover_text("Применить к стриму")
                     .clicked()
                 {
                     self.save_draft();
                 }
                 if ui
-                    .add_voxy_button("↺ Отменить", theme)
+                    .add(VoxyButton::new("Отменить"))
                     .on_hover_text("Вернуть сохранённые настройки")
                     .clicked()
                 {
@@ -305,7 +314,7 @@ impl ScreenUiState {
             ui.add_space(4.0);
         }
 
-        egui::CollapsingHeader::new("🔊 Аудио")
+        egui::CollapsingHeader::new("Аудио")
             .default_open(true)
             .show(ui, |ui| {
                 draw_audio_controls(ui, &mut self.audio_draft);
@@ -318,10 +327,10 @@ impl ScreenUiState {
             return;
         }
 
-        self.ui_live_grid(ui, media, theme);
+        self.ui_live_grid(ui, media);
     }
 
-    fn ui_live_grid(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
+    fn ui_live_grid(&mut self, ui: &mut Ui, media: &mut MediaController) {
         let avail = ui.available_width();
         let max_cols = (((avail + GRID_GAP) / (MIN_COL_W + GRID_GAP)).floor() as usize).max(1);
         let col_width = ((avail - (max_cols as f32 - 1.0) * GRID_GAP) / max_cols as f32).max(80.0);
@@ -418,7 +427,7 @@ impl ScreenUiState {
 
             child.horizontal(|ui| {
                 let handle = ui
-                    .label(egui::RichText::new("⠿").weak().size(14.0))
+                    .label(egui::RichText::new("::").weak().size(14.0))
                     .interact(Sense::drag());
                 if handle.drag_started() && drag_started.is_none() {
                     drag_started = Some(idx);
@@ -457,7 +466,7 @@ impl ScreenUiState {
                 }
 
                 if ui
-                    .add_voxy_small("✖", theme)
+                    .add(VoxyButton::new("X").ghost().small())
                     .on_hover_text("Остановить")
                     .clicked()
                 {

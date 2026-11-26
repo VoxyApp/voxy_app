@@ -1,4 +1,4 @@
-use crate::components::video::{VideoReader, VideoTexture, VideoWriter, VideoWriterHandle};
+use super::{VideoReader, VideoTexture, VideoWriter, VideoWriterHandle};
 use egui::Ui;
 use lib_media::video::kind::VideoStream;
 

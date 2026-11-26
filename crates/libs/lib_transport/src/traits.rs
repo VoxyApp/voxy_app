@@ -4,25 +4,42 @@ use crate::stream::{
 use crate::{Error, Result};
 use bytes::{Bytes, BytesMut};
 use lib_protocol::identifiers::StreamId;
-use tokio::io::AsyncReadExt;
+use lib_utils::runtime::AsyncReadExt;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send> MaybeSend for T {}
+
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+#[cfg(target_arch = "wasm32")]
+impl<T> MaybeSend for T {}
+
+// Аналогично для MaybeSync
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSync: Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Sync> MaybeSync for T {}
+
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSync {}
+#[cfg(target_arch = "wasm32")]
+impl<T> MaybeSync for T {}
 
 /// Send-половина стрима.
 #[allow(async_fn_in_trait)]
-pub trait StreamSend: Send {
-    fn write_all(&mut self, data: &[u8]) -> impl Future<Output = Result<()>> + Send;
-
-    fn flush(&mut self) -> impl Future<Output = Result<()>> + Send;
+pub trait StreamSend: MaybeSend {
+    fn write_all(&mut self, data: &[u8]) -> impl Future<Output = Result<()>> + MaybeSend;
+    fn flush(&mut self) -> impl Future<Output = Result<()>> + MaybeSend;
     fn reset(&mut self, code: u32) -> Result<()>;
 }
 
 /// Recv-половина стрима.
 #[allow(async_fn_in_trait)]
-pub trait StreamRecv: Send {
-    fn read_buf(&mut self, buf: &mut BytesMut) -> impl Future<Output = Result<usize>> + Send;
-
-    /// Ровно `dst.len()` байт или `Error::Eof`, если пир закрыл стрим раньше.
+pub trait StreamRecv: MaybeSend {
+    fn read_buf(&mut self, buf: &mut BytesMut) -> impl Future<Output = Result<usize>> + MaybeSend;
     async fn read_exact(&mut self, dst: &mut [u8]) -> Result<()>;
-
     fn stop(&mut self, code: u32) -> Result<()>;
 }
 
@@ -33,9 +50,9 @@ pub trait StreamRecv: Send {
 /// ограничивает себя нужным трейтом, компилятор не пускает датаграммную логику
 /// на WS-путь.
 #[allow(async_fn_in_trait)]
-pub trait DatagramTransport: Send + Sync + 'static {
-    fn send_datagram_inner(&self, data: Bytes) -> impl Future<Output = Result<()>> + Send;
-    fn receive_datagram_inner(&self) -> impl Future<Output = Result<Bytes>> + Send;
+pub trait DatagramTransport: MaybeSend + MaybeSync + 'static {
+    fn send_datagram_inner(&self, data: Bytes) -> impl Future<Output = Result<()>> + MaybeSend;
+    fn receive_datagram_inner(&self) -> impl Future<Output = Result<Bytes>> + MaybeSend;
 }
 
 /// Reliable, ordered streams.
@@ -46,7 +63,7 @@ pub trait DatagramTransport: Send + Sync + 'static {
 /// - typed — default поверх raw: валидация kind, сборка
 ///   `StreamReader`/`StreamWriter`.
 #[allow(async_fn_in_trait)]
-pub trait StreamTransport: Send + Sync + 'static {
+pub trait StreamTransport: MaybeSend + MaybeSync + 'static {
     type Send: StreamSend;
     type Recv: StreamRecv;
 

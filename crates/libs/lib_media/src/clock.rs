@@ -19,7 +19,7 @@ struct ClockInner {
     // Только для wasm: shared counter, который инкрементит tick-task.
     // Все waiters ждут одно и то же значение → синхронизированы как notify_all.
     #[cfg(target_arch = "wasm32")]
-    current_tick: AtomicU64,
+    current_tick: std::sync::atomic::AtomicU64,
 }
 
 impl MediaClock {
@@ -31,7 +31,7 @@ impl MediaClock {
             condvar: Condvar::new(),
             running: AtomicBool::new(true),
             #[cfg(target_arch = "wasm32")]
-            current_tick: AtomicU64::new(0),
+            current_tick: std::sync::atomic::AtomicU64::new(0),
         });
 
         #[cfg(not(target_arch = "wasm32"))]

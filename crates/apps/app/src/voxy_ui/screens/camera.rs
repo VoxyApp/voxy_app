@@ -1,7 +1,8 @@
-use crate::components::video::VideoView;
 use crate::media::{MediaController, VideoStatus};
-use crate::voxy_ui::{VoxyTheme, VoxyUiExt};
-use egui::{Color32, RichText, Ui};
+use crate::voxy_ui::VoxyTheme;
+use crate::voxy_ui::components::VoxyButton;
+use crate::voxy_ui::components::video::VideoView;
+use egui::{RichText, Ui};
 use lib_media::video::kind::VideoStream;
 
 pub struct CameraUiState {
@@ -27,29 +28,30 @@ impl CameraUiState {
         self.view.tick(ctx)
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController, theme: &VoxyTheme) {
-        ui.heading("🎥 Камера");
+    pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController) {
+        let theme = VoxyTheme::current(ui);
+
+        ui.heading("Камера");
         ui.separator();
 
         let status = media.camera_status();
 
         ui.horizontal(|ui| {
             let (dot, text, color) = match status {
-                VideoStatus::Disconnected => ("⚪", "Не подключено", Color32::GRAY),
-                VideoStatus::Connecting => ("🟡", "Подключение…", Color32::YELLOW),
-                VideoStatus::Connected => ("🟢", "Подключено", Color32::GREEN),
+                VideoStatus::Disconnected => ("●", "Не подключено", theme.text_muted),
+                VideoStatus::Connecting => ("●", "Подключение…", theme.warning),
+                VideoStatus::Connected => ("●", "Подключено", theme.status_online),
             };
             ui.label(RichText::new(dot).color(color));
             ui.label(RichText::new(text).color(color));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = match status {
-                    VideoStatus::Disconnected => "📷 Включить камеру",
-                    VideoStatus::Connecting => "⏳ Подключение…",
-                    VideoStatus::Connected => "📷 Отключить камеру",
+                let btn = match status {
+                    VideoStatus::Disconnected => VoxyButton::new("Включить камеру").primary(),
+                    VideoStatus::Connecting => VoxyButton::new("Подключение…").enabled(false),
+                    VideoStatus::Connected => VoxyButton::new("Отключить камеру").danger(),
                 };
-                let enabled = status != VideoStatus::Connecting;
-                if ui.add_voxy_enabled(enabled, label, theme).clicked() {
+                if ui.add(btn).clicked() {
                     match status {
                         VideoStatus::Disconnected => media.request_camera_connect(),
                         VideoStatus::Connected => {

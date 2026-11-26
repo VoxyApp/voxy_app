@@ -9,7 +9,7 @@ fn run_native(address: String) -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 700.0])
+            .with_inner_size([1480.0, 940.0])
             .with_title("Voxy Dock Demo"),
         glow_options: eframe::egui_glow::GlowConfiguration {
             vsync: true,

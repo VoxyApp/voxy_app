@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use egui::{AsIdSalt, Color32, RichText};
 
-use crate::components::video::VideoView;
-use crate::voxy_ui::{VoxyTheme, VoxyUiExt};
+use crate::voxy_ui::components::VoxyButton;
+use crate::voxy_ui::components::video::VideoView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quality {
@@ -45,8 +45,8 @@ pub enum VideoSourceKind {
 impl VideoSourceKind {
     pub fn icon(self) -> &'static str {
         match self {
-            VideoSourceKind::Monitor => "🖥",
-            VideoSourceKind::Window => "🪟",
+            VideoSourceKind::Monitor => "MON",
+            VideoSourceKind::Window => "WIN",
         }
     }
     fn default_quality(self) -> Quality {
@@ -342,7 +342,6 @@ impl ScreenShareDialogExp {
         ctx: &egui::Context,
         previews: &HashMap<String, VideoView>,
         audio_draft: &mut ScreenAudioSettings,
-        theme: &VoxyTheme,
     ) -> Option<DialogAction> {
         if !self.open {
             return None;
@@ -360,12 +359,12 @@ impl ScreenShareDialogExp {
                 self.draw_video_section(ui, previews, &mut action);
                 ui.add_space(12.0);
                 ui.separator();
-                ui.heading("🔊 Аудио");
+                ui.heading("Аудио");
                 ui.separator();
                 draw_audio_controls(ui, audio_draft);
                 ui.add_space(12.0);
                 ui.separator();
-                self.draw_footer(ui, audio_draft, &mut action, theme);
+                self.draw_footer(ui, audio_draft, &mut action);
             });
 
         if !still_open && action.is_none() {
@@ -387,7 +386,7 @@ impl ScreenShareDialogExp {
         previews: &HashMap<String, VideoView>,
         action: &mut Option<DialogAction>,
     ) {
-        ui.heading("📺 Видео");
+        ui.heading("Видео");
         ui.separator();
 
         let Self {
@@ -429,19 +428,18 @@ impl ScreenShareDialogExp {
         ui: &mut egui::Ui,
         audio: &ScreenAudioSettings,
         action: &mut Option<DialogAction>,
-        theme: &VoxyTheme,
     ) {
         let can_start = !self.selected.is_empty();
 
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_voxy_primary_enabled(can_start, "▶ Стримить", theme)
+                    .add(VoxyButton::new("Стримить").primary().enabled(can_start))
                     .clicked()
                 {
                     *action = Some(DialogAction::Commit(self.build_plan(audio)));
                 }
-                if ui.add_voxy_button("Отмена", theme).clicked() {
+                if ui.add(VoxyButton::new("Отмена")).clicked() {
                     *action = Some(DialogAction::Cancel);
                 }
             });

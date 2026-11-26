@@ -37,7 +37,17 @@ impl StreamSend for QuicStreamSend {
     }
 
     fn reset(&mut self, code: u32) -> Result<()> {
-        SendStream::reset(&mut self.0, code).map_err(|e| Error::StreamWriteFailed(e.to_string()))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            SendStream::reset(&mut self.0, code)
+                .map_err(|e| Error::StreamWriteFailed(e.to_string()))
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            SendStream::reset(&mut self.0, &code.to_string());
+            Ok(())
+        }
     }
 }
 
@@ -81,6 +91,15 @@ impl StreamRecv for QuicStreamRecv {
     }
 
     fn stop(&mut self, code: u32) -> Result<()> {
-        RecvStream::stop(&mut self.0, code).map_err(|e| Error::StreamReadFailed(e.to_string()))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            RecvStream::stop(&mut self.0, code).map_err(|e| Error::StreamReadFailed(e.to_string()))
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            RecvStream::stop(&mut self.0, &code.to_string());
+            Ok(())
+        }
     }
 }

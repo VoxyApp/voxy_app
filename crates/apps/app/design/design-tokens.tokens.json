@@ -1,0 +1,647 @@
+{
+  "design system | base tokens": {
+    "colors": {
+      "espresso": {
+        "500": {
+          "description": "Avatar placeholder background",
+          "type": "color",
+          "value": "#35312dff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4259",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "600": {
+          "description": "Secondary dark element fill",
+          "type": "color",
+          "value": "#2e2a27ff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4260",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "700": {
+          "description": "Card background elements",
+          "type": "color",
+          "value": "#242120ff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4261",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "800": {
+          "description": "Bottom navigation and floating surface",
+          "type": "color",
+          "value": "#1e1b19ff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS",
+                "STROKE_COLOR"
+              ],
+              "variableId": "VariableID:2019:4262",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "900": {
+          "description": "Deep dark espresso canvas background",
+          "type": "color",
+          "value": "#141210ff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS",
+                "STROKE_COLOR"
+              ],
+              "variableId": "VariableID:2019:4263",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "950": {
+          "description": "Call banner background",
+          "type": "color",
+          "value": "#1a1a1aff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4264",
+              "exportKey": "variables"
+            }
+          }
+        }
+      },
+      "green": {
+        "300": {
+          "description": "Light accent green for inner elements",
+          "type": "color",
+          "value": "#8fcfafff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4265",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "400": {
+          "description": "Muted green variation",
+          "type": "color",
+          "value": "#7fb89aff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4266",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "500": {
+          "description": "Warm matte green accent",
+          "type": "color",
+          "value": "#38a169ff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS",
+                "STROKE_COLOR"
+              ],
+              "variableId": "VariableID:2019:4267",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "600": {
+          "description": "Online status green indicator",
+          "type": "color",
+          "value": "#22c55eff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4268",
+              "exportKey": "variables"
+            }
+          }
+        }
+      },
+      "neutral": {
+        "white": {
+          "description": "Warm Espresso primary typography",
+          "type": "color",
+          "value": "#f2f0ebff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4269",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "light": {
+          "description": "Light highlighted text",
+          "type": "color",
+          "value": "#f5f5f5ff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4270",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "gray-500": {
+          "description": "Secondary muted text and icons",
+          "type": "color",
+          "value": "#807a75ff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4271",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "gray-700": {
+          "description": "Borders and control strokes",
+          "type": "color",
+          "value": "#5a5550ff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4272",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "gray-800": {
+          "description": "Additional neutral shade",
+          "type": "color",
+          "value": "#8a8a8aff",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4273",
+              "exportKey": "variables"
+            }
+          }
+        }
+      },
+      "utility": {
+        "white-alpha-03": {
+          "type": "color",
+          "value": "#ffffff08",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS",
+                "STROKE_COLOR"
+              ],
+              "variableId": "VariableID:2019:4274",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "white-alpha-05": {
+          "type": "color",
+          "value": "#ffffff0d",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS",
+                "STROKE_COLOR"
+              ],
+              "variableId": "VariableID:2019:4275",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "white-alpha-07": {
+          "type": "color",
+          "value": "#ffffff12",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS",
+                "STROKE_COLOR"
+              ],
+              "variableId": "VariableID:2019:4276",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "white-alpha-08": {
+          "type": "color",
+          "value": "#ffffff14",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS",
+                "STROKE_COLOR"
+              ],
+              "variableId": "VariableID:2019:4277",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "white-alpha-12": {
+          "type": "color",
+          "value": "#ffffff21",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4278",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "green-alpha-20": {
+          "type": "color",
+          "value": "#38a16933",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4279",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "green-alpha-35": {
+          "type": "color",
+          "value": "#38a16959",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS"
+              ],
+              "variableId": "VariableID:2019:4280",
+              "exportKey": "variables"
+            }
+          }
+        },
+        "green-alpha-75": {
+          "type": "color",
+          "value": "#22c55ebf",
+          "blendMode": "normal",
+          "extensions": {
+            "org.lukasoppermann.figmaDesignTokens": {
+              "collection": "Design System | Base Tokens",
+              "scopes": [
+                "ALL_FILLS",
+                "STROKE_COLOR"
+              ],
+              "variableId": "VariableID:2019:4281",
+              "exportKey": "variables"
+            }
+          }
+        }
+      }
+    }
+  },
+  "component library | aliases & external references": {
+    "background": {
+      "canvas": {
+        "description": "Main screen backdrop",
+        "type": "color",
+        "value": "{design system | base tokens.colors.espresso.900}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4283",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "surface": {
+        "description": "Panels and navigation bars",
+        "type": "color",
+        "value": "{design system | base tokens.colors.espresso.800}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4284",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "card": {
+        "description": "Standard card block background",
+        "type": "color",
+        "value": "{design system | base tokens.colors.espresso.700}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4285",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "element": {
+        "description": "Nested element container background",
+        "type": "color",
+        "value": "{design system | base tokens.colors.espresso.600}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4286",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "avatar": {
+        "description": "Avatar placeholder fill",
+        "type": "color",
+        "value": "{design system | base tokens.colors.espresso.500}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4287",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "banner": {
+        "description": "Top call banner background",
+        "type": "color",
+        "value": "{design system | base tokens.colors.espresso.950}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4288",
+            "exportKey": "variables"
+          }
+        }
+      }
+    },
+    "text": {
+      "primary": {
+        "description": "Main titles and high-emphasis text",
+        "type": "color",
+        "value": "{design system | base tokens.colors.neutral.white}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4289",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "highlight": {
+        "description": "Highlighted header text",
+        "type": "color",
+        "value": "{design system | base tokens.colors.neutral.light}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4290",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "muted": {
+        "description": "Secondary descriptions and inactive icons",
+        "type": "color",
+        "value": "{design system | base tokens.colors.neutral.gray-500}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4291",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "subtle": {
+        "description": "Subtle captions or placeholder text",
+        "type": "color",
+        "value": "{design system | base tokens.colors.neutral.gray-800}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4292",
+            "exportKey": "variables"
+          }
+        }
+      }
+    },
+    "border": {
+      "default": {
+        "description": "Standard structural borders",
+        "type": "color",
+        "value": "{design system | base tokens.colors.neutral.gray-700}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "STROKE_COLOR"
+            ],
+            "variableId": "VariableID:2019:4293",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "subtle": {
+        "description": "Subtle outer canvas border",
+        "type": "color",
+        "value": "{design system | base tokens.colors.utility.white-alpha-08}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "STROKE_COLOR"
+            ],
+            "variableId": "VariableID:2019:4294",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "card-stroke": {
+        "description": "Card thin stroke outline",
+        "type": "color",
+        "value": "{design system | base tokens.colors.utility.white-alpha-03}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "STROKE_COLOR"
+            ],
+            "variableId": "VariableID:2019:4295",
+            "exportKey": "variables"
+          }
+        }
+      }
+    },
+    "action": {
+      "primary": {
+        "description": "Main interactive accent color",
+        "type": "color",
+        "value": "{design system | base tokens.colors.green.500}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4296",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "success": {
+        "description": "Status active indicator",
+        "type": "color",
+        "value": "{design system | base tokens.colors.green.600}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4297",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "success-light": {
+        "description": "Inner green elements",
+        "type": "color",
+        "value": "{design system | base tokens.colors.green.300}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4298",
+            "exportKey": "variables"
+          }
+        }
+      },
+      "success-muted": {
+        "description": "Muted green graphic elements",
+        "type": "color",
+        "value": "{design system | base tokens.colors.green.400}",
+        "extensions": {
+          "org.lukasoppermann.figmaDesignTokens": {
+            "collection": "Component Library | Aliases & External References",
+            "scopes": [
+              "ALL_FILLS"
+            ],
+            "variableId": "VariableID:2019:4299",
+            "exportKey": "variables"
+          }
+        }
+      }
+    }
+  }
+}

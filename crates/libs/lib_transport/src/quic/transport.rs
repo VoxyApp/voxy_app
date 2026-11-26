@@ -70,7 +70,12 @@ impl StreamTransport for QuicTransport {
 
     async fn close(&self, reset_code: u32, reason: &str) -> Result<()> {
         // QUIC application error code 0 = Normal Closure.
+        #[cfg(not(target_arch = "wasm32"))]
         self.session.close(reset_code, reason.as_bytes());
+
+        #[cfg(target_arch = "wasm32")]
+        self.session.close(reset_code, reason);
+
         Ok(())
     }
 }

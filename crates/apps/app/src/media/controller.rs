@@ -2,16 +2,19 @@
 //! (audio, camera, screen). Сессия создаётся при первом `Enable*`
 //! и переиспользуется остальными.
 
+#[cfg(not(target_arch = "wasm32"))]
 use lib_media::video::kind::VideoStream;
 use lib_transport::quic::QuicClient;
 use lib_transport::quic::transport::QuicTransport;
+use lib_utils::runtime::tokio;
 use tokio::sync::mpsc;
 use tracing::{error, info};
 
 use super::audio::{AudioRig, run_audio};
+#[cfg(not(target_arch = "wasm32"))]
 use super::camera::{CameraRig, run_camera};
 use super::connection::connect;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use super::screen::{ScreenRig, run_screen};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,6 +25,7 @@ pub enum AudioStatus {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 pub enum VideoStatus {
     Disconnected,
     Connecting,
@@ -31,22 +35,26 @@ pub enum VideoStatus {
 enum Cmd {
     EnableAudio,
     DisableAudio,
+    #[cfg(not(target_arch = "wasm32"))]
     EnableCamera,
+    #[cfg(not(target_arch = "wasm32"))]
     DisableCamera,
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     EnableScreen,
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     DisableScreen,
 }
 
 enum Update {
     AudioReady,
     AudioFailed(String),
+    #[cfg(not(target_arch = "wasm32"))]
     CameraReady(VideoStream),
+    #[cfg(not(target_arch = "wasm32"))]
     CameraFailed(String),
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     ScreenReady(VideoStream),
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     ScreenFailed(String),
 }
 
@@ -55,12 +63,15 @@ pub struct MediaController {
     update_rx: mpsc::Receiver<Update>,
 
     audio_status: AudioStatus,
+    #[cfg(not(target_arch = "wasm32"))]
     camera_status: VideoStatus,
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     screen_status: VideoStatus,
 
     /// Готовые стримы, накопленные `poll()`. Забираются через `take_*`.
+    #[cfg(not(target_arch = "wasm32"))]
     camera_stream: Option<VideoStream>,
+    #[cfg(target_os = "linux")]
     screen_stream: Option<VideoStream>,
 
     #[allow(unused)]
@@ -79,10 +90,13 @@ impl MediaController {
             update_rx,
             worker_handle,
             audio_status: AudioStatus::Disconnected,
+            #[cfg(not(target_arch = "wasm32"))]
             camera_status: VideoStatus::Disconnected,
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
             screen_status: VideoStatus::Disconnected,
+            #[cfg(not(target_arch = "wasm32"))]
             camera_stream: None,
+            #[cfg(target_os = "linux")]
             screen_stream: None,
         }
     }
@@ -113,14 +127,17 @@ impl MediaController {
 
     // ---- Camera --------------------------------------------------------
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn camera_status(&self) -> VideoStatus {
         self.camera_status
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn camera_is_connected(&self) -> bool {
         matches!(self.camera_status, VideoStatus::Connected)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn request_camera_connect(&mut self) {
         if matches!(self.camera_status, VideoStatus::Disconnected) {
             self.camera_status = VideoStatus::Connecting;
@@ -128,6 +145,7 @@ impl MediaController {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn disconnect_camera(&mut self) {
         if !matches!(self.camera_status, VideoStatus::Disconnected) {
             self.camera_status = VideoStatus::Disconnected;
@@ -137,17 +155,17 @@ impl MediaController {
 
     // ---- Screen --------------------------------------------------------
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pub fn screen_status(&self) -> VideoStatus {
         self.screen_status
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pub fn screen_is_connected(&self) -> bool {
         matches!(self.screen_status, VideoStatus::Connected)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pub fn request_screen_connect(&mut self) {
         if matches!(self.screen_status, VideoStatus::Disconnected) {
             self.screen_status = VideoStatus::Connecting;
@@ -155,7 +173,7 @@ impl MediaController {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     pub fn disconnect_screen(&mut self) {
         if !matches!(self.screen_status, VideoStatus::Disconnected) {
             self.screen_status = VideoStatus::Disconnected;
@@ -178,20 +196,22 @@ impl MediaController {
                     error!("audio failed: {reason}");
                     self.audio_status = AudioStatus::Disconnected;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 Update::CameraReady(stream) => {
                     self.camera_status = VideoStatus::Connected;
                     self.camera_stream = Some(stream);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 Update::CameraFailed(reason) => {
                     error!("camera failed: {reason}");
                     self.camera_status = VideoStatus::Disconnected;
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "linux")]
                 Update::ScreenReady(stream) => {
                     self.screen_status = VideoStatus::Connected;
                     self.screen_stream = Some(stream);
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "linux")]
                 Update::ScreenFailed(reason) => {
                     error!("screen failed: {reason}");
                     self.screen_status = VideoStatus::Disconnected;
@@ -200,10 +220,12 @@ impl MediaController {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn take_camera_stream(&mut self) -> Option<VideoStream> {
         self.camera_stream.take()
     }
 
+    #[cfg(target_os = "linux")]
     pub fn take_screen_stream(&mut self) -> Option<VideoStream> {
         self.screen_stream.take()
     }
@@ -217,8 +239,9 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
     let mut _client: Option<QuicClient> = None;
     let mut transport: Option<QuicTransport> = None;
     let mut audio: Option<AudioRig> = None;
+    #[cfg(not(target_arch = "wasm32"))]
     let mut camera: Option<CameraRig> = None;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let mut screen: Option<ScreenRig> = None;
 
     while let Some(cmd) = cmd_rx.recv().await {
@@ -264,6 +287,7 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 info!("audio: stopped");
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             Cmd::EnableCamera => {
                 if camera.is_some() {
                     continue;
@@ -300,12 +324,13 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             Cmd::DisableCamera => {
                 camera.take();
                 info!("camera: stopped");
             }
 
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
             Cmd::EnableScreen => {
                 if screen.is_some() {
                     continue;
@@ -342,7 +367,7 @@ async fn worker(mut cmd_rx: mpsc::Receiver<Cmd>, update_tx: mpsc::Sender<Update>
                 }
             }
 
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
             Cmd::DisableScreen => {
                 screen.take();
                 info!("screen: stopped");
