@@ -14,6 +14,7 @@ pub struct VoxyTextInput<'a> {
     clearable: bool,
     password: bool,
     width: Option<f32>,
+    id_salt: Option<egui::Id>,
 }
 
 impl<'a> VoxyTextInput<'a> {
@@ -27,6 +28,7 @@ impl<'a> VoxyTextInput<'a> {
             clearable: false,
             password: false,
             width: None,
+            id_salt: None,
         }
     }
 
@@ -61,6 +63,11 @@ impl<'a> VoxyTextInput<'a> {
         self
     }
 
+    pub fn id_salt(mut self, id: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        self.id_salt = Some(egui::Id::new(id));
+        self
+    }
+
     pub fn show(self, ui: &mut Ui) -> Response {
         let theme = VoxyTheme::current(ui);
         let mut inner_resp = None;
@@ -92,7 +99,7 @@ impl<'a> VoxyTextInput<'a> {
                 .inner_margin(Margin::symmetric(10, 6));
 
             frame.show(ui, |ui| {
-                ui.set_width((target_w - 22.0).max(40.0));
+                ui.set_width((target_w - 20.0).max(40.0));
                 ui.horizontal(|ui| {
                     if let Some(icon) = self.leading_icon {
                         let (ic_rect, _) =
@@ -107,8 +114,12 @@ impl<'a> VoxyTextInput<'a> {
                     };
                     let edit_w = (ui.available_width() - clear_w).max(20.0);
 
+                    let mut te = TextEdit::singleline(self.value);
+                    if let Some(id) = self.id_salt {
+                        te = te.id(id);
+                    }
                     let resp = ui.add(
-                        TextEdit::singleline(self.value)
+                        te
                             .frame(Frame::NONE)
                             .password(self.password)
                             .hint_text(

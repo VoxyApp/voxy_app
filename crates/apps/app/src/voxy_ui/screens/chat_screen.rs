@@ -1,9 +1,11 @@
-use std::collections::HashMap;
-
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{
-    PresenceStatus, VoxyButton, VoxyTextInput, WaveformStyle, voxy_audio_waveform,
+    PresenceStatus, TransferState, VoxyButton, VoxyTextInput, WaveformStyle, voxy_audio_waveform,
     voxy_presence_avatar, voxy_status_tag,
+};
+use crate::voxy_ui::data_manager::{
+    BottomNavTab, ChatMessageItem, ChatPreview, ChatTab, DataManager, MessageAttachment,
+    PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind,
 };
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::{
@@ -11,325 +13,52 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ChatTab {
-    All,
-    Personal,
-    Work,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BottomNavTab {
-    Chats,
-    Servers,
-    Settings,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ReadReceipt {
-    None,
-    Sent,
-    Read,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum ReactionKind {
-    Like,
-    Fire,
-    Heart,
-    Rocket,
-}
-
-impl ReactionKind {
-    pub const ALL: [ReactionKind; 4] = [
-        ReactionKind::Like,
-        ReactionKind::Fire,
-        ReactionKind::Heart,
-        ReactionKind::Rocket,
-    ];
-
-    pub fn icon(self) -> VoxyIcon {
-        match self {
-            ReactionKind::Like => VoxyIcon::ThumbUp,
-            ReactionKind::Fire => VoxyIcon::Flame,
-            ReactionKind::Heart => VoxyIcon::Heart,
-            ReactionKind::Rocket => VoxyIcon::Rocket,
-        }
-    }
-
-    pub fn accent(self, theme: &VoxyTheme) -> Color32 {
-        match self {
-            ReactionKind::Like => theme.accent,
-            ReactionKind::Fire => theme.warning,
-            ReactionKind::Heart => theme.danger,
-            ReactionKind::Rocket => theme.info,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum MessageAttachment {
-    VoiceNote {
-        duration_secs: u32,
-        samples: Vec<f32>,
-    },
-    File {
-        name: String,
-        size_label: String,
-    },
-}
-
-#[derive(Clone, Debug)]
-pub struct ChatMessageItem {
-    pub id: u64,
-    pub author: String,
-    pub is_own: bool,
-    pub text: String,
-    pub timestamp: String,
-    pub attachment: Option<MessageAttachment>,
-    /// (kind, count, is_selected_by_me)
-    pub reactions: Vec<(ReactionKind, u32, bool)>,
-}
-
-pub struct ChatPreview {
-    pub id: u64,
-    pub title: String,
-    pub initials: Option<String>,
-    pub sender_prefix: Option<String>,
-    pub preview_text: String,
-    pub is_typing: bool,
-    pub timestamp: String,
-    pub online: bool,
-    pub pinned: bool,
-    pub muted: bool,
-    pub unread_count: u32,
-    pub receipt: ReadReceipt,
-    pub category: ChatTab,
-}
-
 pub struct ChatsScreenState {
     pub active_filter: ChatTab,
     pub active_nav: BottomNavTab,
-    pub selected_chat_id: u64,
-    pub chats: Vec<ChatPreview>,
-    pub messages_by_chat: HashMap<u64, Vec<ChatMessageItem>>,
-    pub next_msg_id: u64,
+    pub selected_chat_id: Option<u64>,
+    pub main_chats_selected_id: Option<u64>,
+    pub narrow_dialog_open: bool,
+    pub attach_menu_open: bool,
+    pub attach_menu_chat_id: Option<u64>,
+    pub staged_files: Vec<(String, String)>,
     pub draft_message: String,
     pub playing_voice_msg_id: Option<u64>,
-    pub open_reaction_picker_for_msg: Option<u64>,
     pub open_settings_requested: bool,
+    pub requested_search_context: Option<SearchContext>,
+    pub open_group_profile_id: Option<u64>,
+    pub start_call_for_chat: Option<(u64, String)>,
+    pub start_server_call: Option<(u64, String)>,
+    pub open_call_screen_requested: bool,
+    pub open_chat_from_mention: Option<u64>,
+    pub reset_call_requested: bool,
 }
 
 impl Default for ChatsScreenState {
     fn default() -> Self {
-        let mut messages_by_chat = HashMap::new();
-        messages_by_chat.insert(
-            1,
-            vec![
-                ChatMessageItem {
-                    id: 1,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Привет! Ты уже видел новый макет интерфейса Voxy?".into(),
-                    timestamp: "14:30".into(),
-                    attachment: None,
-                    reactions: vec![
-                        (ReactionKind::Like, 2, true),
-                        (ReactionKind::Fire, 1, false),
-                    ],
-                },
-                ChatMessageItem {
-                    id: 2,
-                    author: "Вы".into(),
-                    is_own: true,
-                    text: "Да, палитра Espresso с мягкими акцентами #38A169 смотрится отлично."
-                        .into(),
-                    timestamp: "14:31".into(),
-                    attachment: None,
-                    reactions: vec![],
-                },
-                ChatMessageItem {
-                    id: 3,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Записала голосовое по поводу компоновки панелей:".into(),
-                    timestamp: "14:32".into(),
-                    attachment: Some(MessageAttachment::VoiceNote {
-                        duration_secs: 14,
-                        samples: vec![
-                            0.25, 0.45, 0.72, 0.50, 0.88, 0.64, 0.35, 0.92, 0.76, 0.44, 0.82, 0.58,
-                            0.32, 0.68, 0.52, 0.28,
-                        ],
-                    }),
-                    reactions: vec![(ReactionKind::Rocket, 1, false)],
-                },
-            ],
-        );
-        messages_by_chat.insert(
-            2,
-            vec![ChatMessageItem {
-                id: 10,
-                author: "Кирилл".into(),
-                is_own: false,
-                text: "Скинул обновлённые токены дизайн-системы, обсудим завтра утром.".into(),
-                timestamp: "11:20".into(),
-                attachment: Some(MessageAttachment::File {
-                    name: "design-tokens.tokens.json".into(),
-                    size_label: "20.5 KB".into(),
-                }),
-                reactions: vec![(ReactionKind::Like, 4, true)],
-            }],
-        );
-        messages_by_chat.insert(
-            4,
-            vec![ChatMessageItem {
-                id: 20,
-                author: "Аня Соколова".into(),
-                is_own: false,
-                text: "Сейчас скину финальные правки по анимации карточек...".into(),
-                timestamp: "12:02".into(),
-                attachment: None,
-                reactions: vec![(ReactionKind::Heart, 1, true)],
-            }],
-        );
-
         Self {
             active_filter: ChatTab::All,
             active_nav: BottomNavTab::Chats,
-            selected_chat_id: 1,
-            messages_by_chat,
-            next_msg_id: 100,
+            selected_chat_id: None,
+            main_chats_selected_id: None,
+            narrow_dialog_open: false,
+            attach_menu_open: false,
+            attach_menu_chat_id: None,
+            staged_files: Vec::new(),
             draft_message: String::new(),
             playing_voice_msg_id: None,
-            open_reaction_picker_for_msg: None,
             open_settings_requested: false,
-            chats: vec![
-                ChatPreview {
-                    id: 1,
-                    title: "Аня Соколова".into(),
-                    initials: None,
-                    sender_prefix: None,
-                    preview_text: "Записала голосовое по поводу компоновки".into(),
-                    is_typing: false,
-                    timestamp: "14:32".into(),
-                    online: true,
-                    pinned: true,
-                    muted: false,
-                    unread_count: 2,
-                    receipt: ReadReceipt::Sent,
-                    category: ChatTab::Personal,
-                },
-                ChatPreview {
-                    id: 2,
-                    title: "Команда дизайна".into(),
-                    initials: Some("К".into()),
-                    sender_prefix: Some("Кирилл:".into()),
-                    preview_text: "обсудим завтра утром".into(),
-                    is_typing: false,
-                    timestamp: "11:20".into(),
-                    online: false,
-                    pinned: true,
-                    muted: false,
-                    unread_count: 0,
-                    receipt: ReadReceipt::None,
-                    category: ChatTab::Work,
-                },
-                ChatPreview {
-                    id: 3,
-                    title: "Кирилл Петров".into(),
-                    initials: None,
-                    sender_prefix: None,
-                    preview_text: "Ок, договорились".into(),
-                    is_typing: false,
-                    timestamp: "13:10".into(),
-                    online: true,
-                    pinned: false,
-                    muted: false,
-                    unread_count: 0,
-                    receipt: ReadReceipt::Sent,
-                    category: ChatTab::Work,
-                },
-                ChatPreview {
-                    id: 4,
-                    title: "Аня Соколова (Live)".into(),
-                    initials: None,
-                    sender_prefix: None,
-                    preview_text: "печатает".into(),
-                    is_typing: true,
-                    timestamp: "12:03".into(),
-                    online: true,
-                    pinned: false,
-                    muted: false,
-                    unread_count: 0,
-                    receipt: ReadReceipt::Sent,
-                    category: ChatTab::Personal,
-                },
-                ChatPreview {
-                    id: 5,
-                    title: "Максим Лебедев".into(),
-                    initials: None,
-                    sender_prefix: None,
-                    preview_text: "Отправил файл, посмотри пожалуйста".into(),
-                    is_typing: false,
-                    timestamp: "Ср".into(),
-                    online: false,
-                    pinned: false,
-                    muted: false,
-                    unread_count: 0,
-                    receipt: ReadReceipt::Read,
-                    category: ChatTab::Work,
-                },
-                ChatPreview {
-                    id: 6,
-                    title: "Мама".into(),
-                    initials: None,
-                    sender_prefix: None,
-                    preview_text: "Позвони, как сможешь".into(),
-                    is_typing: false,
-                    timestamp: "Сб".into(),
-                    online: false,
-                    pinned: false,
-                    muted: false,
-                    unread_count: 0,
-                    receipt: ReadReceipt::Read,
-                    category: ChatTab::Personal,
-                },
-                ChatPreview {
-                    id: 7,
-                    title: "Дмитрий Волков".into(),
-                    initials: None,
-                    sender_prefix: None,
-                    preview_text: "Скинул документы в облако".into(),
-                    is_typing: false,
-                    timestamp: "Пт".into(),
-                    online: false,
-                    pinned: false,
-                    muted: false,
-                    unread_count: 0,
-                    receipt: ReadReceipt::Read,
-                    category: ChatTab::Work,
-                },
-                ChatPreview {
-                    id: 8,
-                    title: "Лена Орлова".into(),
-                    initials: None,
-                    sender_prefix: None,
-                    preview_text: "Спасибо за вчера!".into(),
-                    is_typing: false,
-                    timestamp: "Sep 13".into(),
-                    online: true,
-                    pinned: false,
-                    muted: true,
-                    unread_count: 1,
-                    receipt: ReadReceipt::None,
-                    category: ChatTab::Personal,
-                },
-            ],
+            requested_search_context: None,
+            open_group_profile_id: None,
+            start_call_for_chat: None,
+            start_server_call: None,
+            open_call_screen_requested: false,
+            open_chat_from_mention: None,
+            reset_call_requested: false,
         }
     }
 }
 
-/// Плавная анимация 3 прыгающих точек для статуса «печатает»
 fn paint_typing_dots(ui: &mut Ui, color: Color32) {
     let t = ui.input(|i| i.time) as f32;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 14.0), Sense::hover());
@@ -342,91 +71,733 @@ fn paint_typing_dots(ui: &mut Ui, color: Color32) {
         let y = rect.center().y + 1.5 - bounce * 3.5;
         painter.circle_filled(Pos2::new(x, y), 2.1, color.linear_multiply(alpha));
     }
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(40));
 }
 
-pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState) {
+pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut DataManager) {
     let theme = VoxyTheme::current(ui);
+    state.selected_chat_id = state.main_chats_selected_id;
 
+    let has_inline_preview = dm
+        .file_preview
+        .as_ref()
+        .map(|p| matches!(p.kind, PreviewMediaKind::Text))
+        .unwrap_or(false);
+
+    ui.set_clip_rect(ui.max_rect());
     Frame::new()
         .fill(theme.bg_canvas)
-        .inner_margin(Margin::same(12))
+        .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             let total_w = ui.available_width();
             let total_h = ui.available_height();
-            let show_split = total_w >= 680.0;
-            let list_w = if show_split { 330.0 } else { total_w };
+
+            let avail_h = ui.available_height().max(120.0);
+            let _ = has_inline_preview;
+            let preview_w = 0.0;
+            let main_w = if preview_w > 0.0 {
+                (total_w - preview_w - 12.0).max(320.0)
+            } else {
+                total_w
+            };
+
+            let show_split = main_w >= 480.0;
 
             ui.allocate_ui_with_layout(
-                Vec2::new(total_w, total_h),
+                Vec2::new(total_w, avail_h),
                 Layout::left_to_right(Align::TOP),
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.spacing_mut().item_spacing.x = 10.0;
 
                     ui.allocate_ui_with_layout(
-                        Vec2::new(list_w, total_h),
-                        Layout::top_down(Align::Min),
+                        Vec2::new(main_w, avail_h),
+                        Layout::left_to_right(Align::TOP),
                         |ui| {
-                            show_chat_list_column(ui, state, &theme);
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if show_split {
+                                let list_w = if state.active_nav == BottomNavTab::Servers {
+                                    if dm.server_list_collapsed {
+                                        230.0
+                                    } else if main_w < 860.0 {
+                                        250.0
+                                    } else {
+                                        310.0
+                                    }
+                                } else if main_w < 820.0 {
+                                    270.0
+                                } else {
+                                    320.0
+                                };
+                                let dialog_w = (main_w - list_w - 10.0).max(240.0);
+
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(list_w, avail_h),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        if state.active_nav == BottomNavTab::Servers {
+                                            show_servers_list_column(ui, state, dm, &theme, false);
+                                        } else {
+                                            show_chat_list_column(ui, state, dm, &theme, false);
+                                        }
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(dialog_w, avail_h),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        if state.active_nav == BottomNavTab::Servers {
+                                            show_server_channel_dialog_column(
+                                                ui, state, dm, &theme, false,
+                                            );
+                                        } else {
+                                            show_active_dialog_column(
+                                                ui, state, dm, &theme, false,
+                                            );
+                                        }
+                                    },
+                                );
+                            } else if state.narrow_dialog_open {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(main_w, avail_h),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        if state.active_nav == BottomNavTab::Servers {
+                                            show_server_channel_dialog_column(
+                                                ui, state, dm, &theme, true,
+                                            );
+                                        } else {
+                                            show_active_dialog_column(
+                                                ui, state, dm, &theme, true,
+                                            );
+                                        }
+                                    },
+                                );
+                            } else {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(main_w, avail_h),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        if state.active_nav == BottomNavTab::Servers {
+                                            show_servers_list_column(ui, state, dm, &theme, true);
+                                        } else {
+                                            show_chat_list_column(ui, state, dm, &theme, true);
+                                        }
+                                    },
+                                );
+                            }
                         },
                     );
 
-                    if show_split {
-                        let dialog_w = (total_w - list_w - 12.0).max(260.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(dialog_w, total_h),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                show_active_dialog_column(ui, state, &theme);
-                            },
-                        );
-                    }
+                    let _ = preview_w;
                 },
             );
+            let _ = total_h;
         });
 }
 
-fn show_chat_list_column(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyTheme) {
-    let full_rect = ui.available_rect_before_wrap();
+pub fn show_single_chat_thread_screen(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    chat_id: u64,
+) {
+    let _pane_r = ui.max_rect();
+    let _surf_key = format!("chat_thread_{chat_id}");
+    dm.register_embedded_surface(&_surf_key, _pane_r, None);
+    let theme = VoxyTheme::current(ui);
+    let _ = dm.green_outline_chat_id;
+    let prev_selected_chat_id = state.selected_chat_id;
+    state.selected_chat_id = Some(chat_id);
 
-    let handle_rect = Rect::from_center_size(
-        Pos2::new(full_rect.center().x, full_rect.top() + 2.0),
-        Vec2::new(32.0, 3.0),
-    );
-    ui.painter()
-        .rect_filled(handle_rect, 1.5, theme.border_default);
-    ui.add_space(10.0);
+    let has_inline_preview = dm
+        .file_preview
+        .as_ref()
+        .map(|p| matches!(p.kind, PreviewMediaKind::Text))
+        .unwrap_or(false);
+
+    ui.set_clip_rect(ui.max_rect());
+    Frame::new()
+        .fill(theme.bg_canvas)
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            let total_w = ui.available_width();
+
+            let avail_h = ui.available_height().max(120.0);
+            let _ = has_inline_preview;
+            let preview_w = 0.0;
+            let dialog_w = if preview_w > 0.0 {
+                (total_w - preview_w - 12.0).max(240.0)
+            } else {
+                total_w
+            };
+
+            ui.allocate_ui_with_layout(
+                Vec2::new(total_w, avail_h),
+                Layout::left_to_right(Align::TOP),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(dialog_w, avail_h),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            show_active_dialog_column(ui, state, dm, &theme, false);
+                        },
+                    );
+                    let _ = preview_w;
+                },
+            );
+        });
+    state.selected_chat_id = prev_selected_chat_id;
+}
+
+fn show_in_screen_user_popup(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+) {
+    let Some(mut popup) = dm.inspected_user.clone() else {
+        return;
+    };
+
+    let mut close_popup = false;
+    let mut jump_to_chat_id: Option<u64> = None;
+
+    // Выравниваем карточку рядом с позицией клика (anchor_pos), если она задана
+    let left_pad = popup
+        .anchor_pos
+        .map(|[ax, _]| (ax - ui.min_rect().left() - 120.0).clamp(0.0, (ui.available_width() - 320.0).max(0.0)))
+        .unwrap_or(0.0);
+
+    ui.horizontal(|ui| {
+        if left_pad > 0.0 {
+            ui.add_space(left_pad);
+        }
+        Frame::new()
+            .fill(theme.bg_surface)
+            .stroke(Stroke::new(1.5, theme.accent))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_max_width(320.0);
+
+                ui.horizontal(|ui| {
+                    voxy_presence_avatar(ui, &popup.initials, 38.0, PresenceStatus::Online);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&popup.name)
+                                .strong()
+                                .size(14.0)
+                                .color(theme.text_highlight),
+                        );
+                        ui.label(
+                            RichText::new(&popup.username)
+                                .size(11.5)
+                                .color(theme.accent_light),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked() {
+                            close_popup = true;
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let target_cid = dm.open_or_create_chat_for_user(&popup.name);
+                    let already_in_chat = dm.selected_chat_id == Some(target_cid);
+                    if ui
+                        .add(
+                            VoxyButton::new("Открыть чат")
+                                .primary()
+                                .small()
+                                .enabled(!already_in_chat),
+                        )
+                        .clicked()
+                        && !already_in_chat
+                    {
+                        jump_to_chat_id = Some(target_cid);
+                    }
+                    let det_lbl = if popup.detailed_open {
+                        "Скрыть детали"
+                    } else {
+                        "О человеке"
+                    };
+                    if ui.add(VoxyButton::new(det_lbl).small()).clicked() {
+                        popup.detailed_open = !popup.detailed_open;
+                    }
+                });
+
+                ui.add_space(6.0);
+                let note_entry = dm.user_notes.entry(popup.name.clone()).or_default();
+                ui.add(
+                    egui::TextEdit::multiline(note_entry)
+                        .desired_rows(2)
+                        .desired_width(ui.available_width())
+                        .hint_text("Заметка о пользователе..."),
+                );
+
+                if popup.detailed_open {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Роль: {} • Статус: {}",
+                            popup.role, popup.status_text
+                        ))
+                        .size(11.5)
+                        .color(theme.text_muted),
+                    );
+                }
+            });
+    });
+
+    if let Some(cid) = jump_to_chat_id {
+        dm.inspected_user = None;
+        state.open_chat_from_mention = Some(cid);
+    } else if close_popup {
+        dm.inspected_user = None;
+    } else {
+        dm.inspected_user = Some(popup);
+    }
+}
+
+pub fn show_embedded_file_preview_pane(_ui: &mut Ui, _dm: &mut DataManager, _theme: &VoxyTheme) {}
+
+
+/// Попап-предпросмотр фото и видео поверх текущего экрана (без блокировок контекста)
+fn show_video_overlay_in_screen(
+    ui: &mut Ui,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+) {
+    let mut close_media = false;
+    if let Some(preview) = dm.file_preview.as_mut() {
+        match preview.kind {
+            PreviewMediaKind::Video => {
+                if preview.video_playing {
+                    let dt = ui.input(|i| i.unstable_dt).clamp(0.005, 0.05);
+                    preview.video_progress = (preview.video_progress + dt * 0.08) % 1.0;
+                }
+
+                Frame::new()
+                    .fill(theme.bg_surface)
+                    .stroke(Stroke::new(1.5, theme.accent))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_max_height(96.0);
+
+                        ui.horizontal(|ui| {
+                            voxy_status_tag(ui, "VIDEO", theme.accent);
+                            ui.label(
+                                RichText::new(&preview.file_name)
+                                    .strong()
+                                    .size(12.5)
+                                    .color(theme.text_highlight),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked() {
+                                    close_media = true;
+                                }
+                            });
+                        });
+
+                        ui.add_space(6.0);
+                        let (vid_r, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 110.0),
+                            Sense::hover(),
+                        );
+                        let p = ui.painter();
+                        p.rect_filled(vid_r, CornerRadius::same(8), theme.bg_canvas);
+                        let scan_x = vid_r.left() + vid_r.width() * preview.video_progress;
+                        p.line_segment(
+                            [
+                                Pos2::new(scan_x, vid_r.top() + 8.0),
+                                Pos2::new(scan_x, vid_r.bottom() - 8.0),
+                            ],
+                            Stroke::new(2.0, Palette::GREEN_ALPHA_35),
+                        );
+                        p.text(
+                            vid_r.center(),
+                            Align2::CENTER_CENTER,
+                            &preview.text_body,
+                            FontId::proportional(12.0),
+                            theme.text_primary,
+                        );
+
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let play_lbl = if preview.video_playing {
+                                "Пауза"
+                            } else {
+                                "Играть"
+                            };
+                            if ui.add(VoxyButton::new(play_lbl).primary().small()).clicked() {
+                                preview.video_playing = !preview.video_playing;
+                            }
+                            let (bar_r, _) = ui.allocate_exact_size(
+                                Vec2::new((ui.available_width() - 64.0).max(60.0), 6.0),
+                                Sense::hover(),
+                            );
+                            ui.painter()
+                                .rect_filled(bar_r, CornerRadius::same(3), theme.bg_element);
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    bar_r.min,
+                                    Vec2::new(
+                                        bar_r.width() * preview.video_progress,
+                                        bar_r.height(),
+                                    ),
+                                ),
+                                CornerRadius::same(3),
+                                theme.accent,
+                            );
+                        });
+                    });
+            }
+            PreviewMediaKind::Image => {
+                Frame::new()
+                    .fill(theme.bg_surface)
+                    .stroke(Stroke::new(1.5, theme.accent))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+
+                        ui.horizontal(|ui| {
+                            voxy_status_tag(ui, "IMAGE", theme.accent);
+                            ui.label(
+                                RichText::new(&preview.file_name)
+                                    .strong()
+                                    .size(12.5)
+                                    .color(theme.text_highlight),
+                            );
+                            if ui.add(VoxyButton::new("-").small()).clicked() {
+                                preview.image_zoom = (preview.image_zoom - 0.25).max(0.5);
+                            }
+                            ui.label(
+                                RichText::new(format!("{:.0}%", preview.image_zoom * 100.0))
+                                    .monospace()
+                                    .size(11.0),
+                            );
+                            if ui.add(VoxyButton::new("+").small()).clicked() {
+                                preview.image_zoom = (preview.image_zoom + 0.25).min(2.5);
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked() {
+                                    close_media = true;
+                                }
+                            });
+                        });
+
+                        ui.add_space(6.0);
+                        ScrollArea::horizontal()
+                            .id_salt(("popup_image_scroll", ui.id()))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let w = (ui.available_width() - 8.0).max(200.0) * preview.image_zoom;
+                                let h = (w * 0.42).clamp(110.0, 220.0);
+                                let (img_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+                                let p = ui.painter();
+                                p.rect_filled(img_r, CornerRadius::same(8), theme.bg_canvas);
+                                p.rect_stroke(
+                                    img_r,
+                                    CornerRadius::same(8),
+                                    Stroke::new(1.0, theme.accent),
+                                    StrokeKind::Inside,
+                                );
+                                p.text(
+                                    img_r.center(),
+                                    Align2::CENTER_CENTER,
+                                    &preview.text_body,
+                                    FontId::proportional(12.0),
+                                    theme.text_highlight,
+                                );
+                            });
+                    });
+            }
+            PreviewMediaKind::Text => {}
+        }
+    }
+
+    if close_media {
+        dm.file_preview = None;
+    }
+}
+
+/// Попап «О группе» поверх текущего экрана (без перестроения сетки окон)
+fn show_group_profile_overlay_in_screen(
+    ui: &mut Ui,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+) {
+    let Some(gid) = dm.group_profile_overlay_chat_id else {
+        return;
+    };
+    let Some(chat) = dm.chats.iter().find(|c| c.id == gid).cloned() else {
+        dm.group_profile_overlay_chat_id = None;
+        return;
+    };
+
+    let mut close_group = false;
+    Frame::new()
+        .fill(theme.bg_surface)
+        .stroke(Stroke::new(1.5, theme.accent))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                voxy_status_tag(ui, "ГРУППА", theme.accent);
+                ui.label(
+                    RichText::new(&chat.title)
+                        .strong()
+                        .size(14.5)
+                        .color(theme.text_highlight),
+                );
+                ui.label(
+                    RichText::new(format!("• {} участников", chat.members.len()))
+                        .size(11.5)
+                        .color(theme.text_muted),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked() {
+                        close_group = true;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(&chat.description)
+                    .size(12.0)
+                    .color(theme.text_primary),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                for m in &chat.members {
+                    voxy_status_tag(
+                        ui,
+                        &format!("{} ({})", m.name, m.role),
+                        if m.online {
+                            theme.status_online
+                        } else {
+                            theme.text_muted
+                        },
+                    );
+                }
+            });
+        });
+
+    if close_group {
+        dm.group_profile_overlay_chat_id = None;
+    }
+}
+
+/// Попап звонка поверх чата с кнопкой «Свернуть звонок» для возврата в чат
+fn show_call_popup_over_chat(
+    ui: &mut Ui,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+) {
+    if !dm.call.active || !dm.call.overlay_over_chat {
+        return;
+    }
+
+    let now = ui.input(|i| i.time);
+    let elapsed = (now - dm.call.started_at).max(0.0) as u64;
+    let mins = elapsed / 60;
+    let secs = elapsed % 60;
+    let speaker_now = dm.current_speaker_name(now);
+
+    let mut minimize_call = false;
+    let mut hangup_call = false;
+
+    Frame::new()
+        .fill(theme.bg_surface)
+        .stroke(Stroke::new(1.5, theme.accent))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), ic_r, VoxyIcon::Phone, theme.status_online);
+                ui.label(
+                    RichText::new(format!("Звонок: {}", dm.call.peer_name))
+                        .strong()
+                        .size(14.0)
+                        .color(theme.text_highlight),
+                );
+                voxy_status_tag(ui, &format!("{mins:02}:{secs:02}"), theme.status_online);
+                if let Some(spk) = &speaker_now {
+                    ui.label(
+                        RichText::new(format!("говорит: {spk}"))
+                            .size(11.5)
+                            .color(theme.accent_light),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(VoxyButton::new("Завершить").danger().small()).clicked() {
+                        hangup_call = true;
+                    }
+                    if ui.add(VoxyButton::new("Свернуть звонок").small()).clicked() {
+                        minimize_call = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                for (idx, p) in dm.call.participants.iter().enumerate() {
+                    let is_spk = speaker_now.as_deref() == Some(p.as_str());
+                    let init: String = p
+                        .split_whitespace()
+                        .filter_map(|w| w.chars().next())
+                        .take(2)
+                        .collect::<String>()
+                        .to_uppercase();
+                    ui.horizontal(|ui| {
+                        voxy_presence_avatar(
+                            ui,
+                            &init,
+                            24.0,
+                            if is_spk {
+                                PresenceStatus::Speaking
+                            } else {
+                                PresenceStatus::Online
+                            },
+                        );
+                        ui.label(
+                            RichText::new(p)
+                                .size(11.5)
+                                .strong()
+                                .color(if is_spk {
+                                    theme.accent_light
+                                } else {
+                                    theme.text_primary
+                                }),
+                        );
+                        let _ = idx;
+                    });
+                }
+            });
+        });
+
+    if minimize_call {
+        dm.call.overlay_over_chat = false;
+    } else if hangup_call {
+        dm.end_call();
+    }
+}
+
+fn show_active_call_top_pill(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+) {
+    if !dm.call.active {
+        return;
+    }
+
+    let now = ui.input(|i| i.time);
+    let elapsed = (now - dm.call.started_at).max(0.0) as u64;
+    let mins = elapsed / 60;
+    let secs = elapsed % 60;
+    let speaker_now = dm.current_speaker_name(now);
+
+    let pill_resp = Frame::new()
+        .fill(Color32::from_rgb(0x1b, 0x33, 0x26))
+        .stroke(Stroke::new(1.0, theme.accent))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), ic_r, VoxyIcon::Phone, theme.status_online);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(format!("Звонок: {}", dm.call.peer_name))
+                            .strong()
+                            .size(12.5)
+                            .color(theme.text_highlight),
+                    );
+                    if let Some(spk) = &speaker_now {
+                        ui.label(
+                            RichText::new(format!("{mins:02}:{secs:02} • говорит: {spk}"))
+                                .size(10.5)
+                                .color(theme.accent_light),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{mins:02}:{secs:02}"))
+                                .size(10.5)
+                                .color(theme.accent_light),
+                        );
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(VoxyButton::new("Сброс").danger().small()).clicked() {
+                        dm.end_call();
+                        state.reset_call_requested = true;
+                    }
+                });
+            });
+        })
+        .response
+        .interact(Sense::click());
+
+    if pill_resp.clicked() {
+        state.open_call_screen_requested = true;
+    }
+    ui.add_space(8.0);
+}
+
+fn show_chat_list_column(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+    is_narrow: bool,
+) {
+    show_active_call_top_pill(ui, state, dm, theme);
 
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Чаты")
-                .size(22.0)
+                .size(21.0)
                 .strong()
                 .color(theme.text_highlight),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (m_rect, m_resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-            let m_col = if m_resp.hovered() {
-                theme.text_highlight
-            } else {
-                theme.text_primary
-            };
-            for dy in [-5.0, 0.0, 5.0] {
+            let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+            if s_resp.hovered() {
                 ui.painter()
-                    .circle_filled(m_rect.center() + Vec2::new(0.0, dy), 1.6, m_col);
+                    .rect_filled(s_rect, CornerRadius::same(6), theme.bg_hover);
             }
-            if m_resp.clicked() {
-                state.open_settings_requested = true;
+            paint_icon(
+                ui.painter(),
+                s_rect.shrink(5.0),
+                VoxyIcon::Search,
+                theme.text_primary,
+            );
+            if s_resp.clicked() {
+                state.requested_search_context = Some(SearchContext::ChatList);
+                                let cr = ui.clip_rect();
+                                dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
             }
         });
     });
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     show_filter_tabs(ui, state, theme);
     ui.add_space(8.0);
 
-    let nav_bar_height = 68.0;
+    let nav_bar_height = 66.0;
     let list_height = (ui.available_height() - nav_bar_height).max(100.0);
 
     ui.allocate_ui_with_layout(
@@ -434,11 +805,12 @@ fn show_chat_list_column(ui: &mut Ui, state: &mut ChatsScreenState, theme: &Voxy
         Layout::top_down(Align::Min),
         |ui| {
             ScrollArea::vertical()
-                .id_salt("chats_sidebar_scroll")
+                .id_salt(("chats_sidebar_scroll", ui.id()))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let mut clicked_id = None;
-                    let filtered: Vec<&ChatPreview> = state
+
+                    let filtered: Vec<&ChatPreview> = dm
                         .chats
                         .iter()
                         .filter(|c| match state.active_filter {
@@ -452,7 +824,7 @@ fn show_chat_list_column(ui: &mut Ui, state: &mut ChatsScreenState, theme: &Voxy
                         filtered.iter().filter(|c| !c.pinned).collect();
 
                     for chat in &pinned {
-                        if show_chat_row(ui, chat, state.selected_chat_id == chat.id, theme)
+                        if show_chat_row(ui, chat, state.selected_chat_id == Some(chat.id), theme)
                             .clicked()
                         {
                             clicked_id = Some(chat.id);
@@ -470,7 +842,7 @@ fn show_chat_list_column(ui: &mut Ui, state: &mut ChatsScreenState, theme: &Voxy
                     }
 
                     for chat in regular {
-                        if show_chat_row(ui, chat, state.selected_chat_id == chat.id, theme)
+                        if show_chat_row(ui, chat, state.selected_chat_id == Some(chat.id), theme)
                             .clicked()
                         {
                             clicked_id = Some(chat.id);
@@ -478,9 +850,14 @@ fn show_chat_list_column(ui: &mut Ui, state: &mut ChatsScreenState, theme: &Voxy
                     }
 
                     if let Some(id) = clicked_id {
-                        state.selected_chat_id = id;
-                        state.open_reaction_picker_for_msg = None;
-                        if let Some(c) = state.chats.iter_mut().find(|c| c.id == id) {
+                        state.main_chats_selected_id = Some(id);
+                        state.selected_chat_id = Some(id);
+                        dm.selected_chat_id = Some(id);
+                        dm.green_outline_chat_id = Some(id);
+                        if is_narrow {
+                            state.narrow_dialog_open = true;
+                        }
+                        if let Some(c) = dm.chats.iter_mut().find(|c| c.id == id) {
                             c.unread_count = 0;
                         }
                     }
@@ -492,158 +869,717 @@ fn show_chat_list_column(ui: &mut Ui, state: &mut ChatsScreenState, theme: &Voxy
     show_floating_bottom_nav(ui, state, theme);
 }
 
-fn show_active_dialog_column(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyTheme) {
-    let active_chat = state.chats.iter().find(|c| c.id == state.selected_chat_id);
-    let title = active_chat
-        .map(|c| c.title.clone())
-        .unwrap_or_else(|| "Диалог".into());
-    let is_online = active_chat.map(|c| c.online).unwrap_or(false);
-    let is_typing = active_chat.map(|c| c.is_typing).unwrap_or(false);
+fn show_servers_list_column(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+    is_narrow: bool,
+) {
+    show_active_call_top_pill(ui, state, dm, theme);
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Сервера")
+                .size(21.0)
+                .strong()
+                .color(theme.text_highlight),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if dm.server_list_collapsed {
+                if ui.add(VoxyButton::new("Список").ghost().small()).clicked() {
+                    dm.server_list_collapsed = false;
+                }
+            }
+            let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+            if s_resp.hovered() {
+                ui.painter()
+                    .rect_filled(s_rect, CornerRadius::same(6), theme.bg_hover);
+            }
+            paint_icon(
+                ui.painter(),
+                s_rect.shrink(5.0),
+                VoxyIcon::Search,
+                theme.text_primary,
+            );
+            if s_resp.clicked() {
+                state.requested_search_context = Some(SearchContext::Servers);
+                                            let cr = ui.clip_rect();
+                                            dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+            }
+        });
+    });
+
+    ui.add_space(8.0);
+    let nav_bar_height = 66.0;
+    let body_h = (ui.available_height() - nav_bar_height).max(100.0);
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), body_h),
+        Layout::top_down(Align::Min),
+        |ui| {
+            if !dm.server_list_collapsed {
+                ScrollArea::vertical()
+                    .id_salt(("servers_full_list_scroll", ui.id()))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut pick_srv: Option<(u64, u64)> = None;
+                        for srv in &dm.servers {
+                            let selected = dm.selected_server_id == Some(srv.id);
+                            let (row_r, resp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 64.0),
+                                Sense::click(),
+                            );
+                            if selected {
+                                ui.painter().rect_filled(row_r, theme.radius, theme.bg_card);
+                            } else if resp.hovered() {
+                                ui.painter()
+                                    .rect_filled(row_r, theme.radius, Palette::WHITE_ALPHA_03);
+                            }
+
+                            let av_c = Pos2::new(row_r.left() + 26.0, row_r.center().y);
+                            ui.painter().circle_filled(av_c, 21.0, theme.bg_avatar);
+                            ui.painter().text(
+                                av_c,
+                                Align2::CENTER_CENTER,
+                                &srv.badge,
+                                FontId::proportional(14.0),
+                                theme.text_highlight,
+                            );
+
+                            ui.painter().text(
+                                Pos2::new(row_r.left() + 58.0, row_r.top() + 14.0),
+                                Align2::LEFT_TOP,
+                                &srv.name,
+                                FontId::proportional(14.5),
+                                theme.text_highlight,
+                            );
+                            ui.painter().text(
+                                Pos2::new(row_r.left() + 58.0, row_r.top() + 34.0),
+                                Align2::LEFT_TOP,
+                                format!(
+                                    "{} участников • {} каналов",
+                                    srv.members_online,
+                                    srv.channels.len()
+                                ),
+                                FontId::proportional(12.0),
+                                theme.text_muted,
+                            );
+
+                            if resp.clicked() {
+                                let first_ch = srv
+                                    .channels
+                                    .iter()
+                                    .find(|c| c.kind == ServerChannelKind::Text)
+                                    .or_else(|| srv.channels.first())
+                                    .map(|c| c.id)
+                                    .unwrap_or(101);
+                                pick_srv = Some((srv.id, first_ch));
+                            }
+                            ui.add_space(4.0);
+                        }
+
+                        if let Some((sid, cid)) = pick_srv {
+                            dm.selected_server_id = Some(sid);
+                            dm.selected_server_channel_id = Some(cid);
+                            dm.server_list_collapsed = true;
+                        }
+                    });
+            } else {
+                let rail_w = 48.0;
+                let ch_col_w = (ui.available_width() - rail_w - 8.0).max(120.0);
+
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                    Frame::new()
+                        .fill(theme.bg_surface)
+                        .stroke(Stroke::new(1.0, theme.border_subtle))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(4))
+                        .show(ui, |ui| {
+                            ui.set_width(rail_w - 8.0);
+                            ui.set_height((body_h - 10.0).max(80.0));
+                            ui.vertical_centered(|ui| {
+                                for srv in &dm.servers {
+                                    let active = dm.selected_server_id == Some(srv.id);
+                                    let (c_r, c_resp) =
+                                        ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                                    let bg = if active {
+                                        theme.accent
+                                    } else if c_resp.hovered() {
+                                        theme.bg_hover
+                                    } else {
+                                        theme.bg_element
+                                    };
+                                    ui.painter().circle_filled(c_r.center(), 16.0, bg);
+                                    if active {
+                                        ui.painter().circle_stroke(
+                                            c_r.center(),
+                                            16.0,
+                                            Stroke::new(1.5, theme.accent_light),
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        c_r.center(),
+                                        Align2::CENTER_CENTER,
+                                        &srv.badge,
+                                        FontId::proportional(11.5),
+                                        theme.text_highlight,
+                                    );
+                                    if c_resp.clicked() {
+                                        dm.selected_server_id = Some(srv.id);
+                                        if let Some(first_ch) = srv
+                                            .channels
+                                            .iter()
+                                            .find(|c| c.kind == ServerChannelKind::Text)
+                                            .or_else(|| srv.channels.first())
+                                        {
+                                            dm.selected_server_channel_id = Some(first_ch.id);
+                                        }
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                            });
+                        });
+
+                    let srv_idx = dm
+                        .selected_server_id
+                        .and_then(|id| dm.servers.iter().position(|s| s.id == id))
+                        .unwrap_or(0);
+                    let srv_name = dm.servers[srv_idx].name.clone();
+                    let channels = dm.servers[srv_idx].channels.clone();
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ch_col_w, body_h),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ScrollArea::vertical()
+                                .id_salt(("server_collapsed_channels_scroll", srv_idx, ui.id()))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(&srv_name)
+                                            .strong()
+                                            .size(14.0)
+                                            .color(theme.text_highlight),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("ЧАТЫ И ТЕКСТОВЫЕ КАНАЛЫ")
+                                            .size(10.0)
+                                            .strong()
+                                            .color(theme.text_muted),
+                                    );
+                                    ui.add_space(4.0);
+
+                                    for ch in channels
+                                        .iter()
+                                        .filter(|c| c.kind == ServerChannelKind::Text)
+                                    {
+                                        let active = dm.selected_server_channel_id == Some(ch.id);
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 34.0),
+                                            Sense::click(),
+                                        );
+                                        if active {
+                                            ui.painter().rect_filled(r, theme.radius, theme.bg_card);
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                r,
+                                                theme.radius,
+                                                Palette::WHITE_ALPHA_03,
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            Pos2::new(r.left() + 10.0, r.center().y),
+                                            Align2::LEFT_CENTER,
+                                            format!("#  {}", ch.name),
+                                            FontId::proportional(13.0),
+                                            if active {
+                                                theme.text_highlight
+                                            } else {
+                                                theme.text_primary
+                                            },
+                                        );
+                                        if resp.clicked() {
+                                            dm.selected_server_channel_id = Some(ch.id);
+                                            if is_narrow {
+                                                state.narrow_dialog_open = true;
+                                            }
+                                        }
+                                        ui.add_space(3.0);
+                                    }
+
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new("ГОЛОСОВЫЕ КАНАЛЫ")
+                                            .size(10.0)
+                                            .strong()
+                                            .color(theme.text_muted),
+                                    );
+                                    ui.add_space(4.0);
+
+                                    let now = ui.input(|i| i.time);
+                                    let active_speaker = dm.current_speaker_name(now);
+
+                                    for ch in channels
+                                        .iter()
+                                        .filter(|c| c.kind == ServerChannelKind::Voice)
+                                    {
+                                        let active_v = dm.call.active && dm.call.chat_id == ch.id;
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 34.0),
+                                            Sense::click(),
+                                        );
+                                        if active_v {
+                                            ui.painter().rect_filled(
+                                                r,
+                                                theme.radius,
+                                                Palette::GREEN_ALPHA_15,
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                r,
+                                                theme.radius,
+                                                Palette::WHITE_ALPHA_03,
+                                            );
+                                        }
+                                        paint_icon(
+                                            ui.painter(),
+                                            Rect::from_center_size(
+                                                Pos2::new(r.left() + 14.0, r.center().y),
+                                                Vec2::splat(13.0),
+                                            ),
+                                            VoxyIcon::Speaker,
+                                            if active_v {
+                                                theme.status_online
+                                            } else {
+                                                theme.text_muted
+                                            },
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(r.left() + 28.0, r.center().y),
+                                            Align2::LEFT_CENTER,
+                                            &ch.name,
+                                            FontId::proportional(13.0),
+                                            theme.text_highlight,
+                                        );
+                                        if resp.clicked() {
+                                            state.start_server_call =
+                                                Some((ch.id, format!("{} • {}", srv_name, ch.name)));
+                                        }
+
+                                        let mut users_to_show = ch.active_users.clone();
+                                        if active_v {
+                                            for p in &dm.call.participants {
+                                                if !users_to_show.contains(p) {
+                                                    users_to_show.push(p.clone());
+                                                }
+                                            }
+                                        }
+                                        let mut picked_voice_user: Option<(String, [f32; 2])> = None;
+                                        let mut picked_voice_user: Option<(String, [f32; 2])> = None;
+                                        for u in users_to_show {
+                                            let is_spk = active_v
+                                                && active_speaker.as_deref() == Some(u.as_str());
+                                            let (row_r, u_resp) = ui.allocate_exact_size(
+                                                Vec2::new((ui.available_width() - 18.0).max(80.0), 24.0),
+                                                Sense::click(),
+                                            );
+                                            let draw_r = egui::Rect::from_min_size(
+                                                egui::Pos2::new(row_r.left() + 18.0, row_r.top()),
+                                                Vec2::new((row_r.width() - 18.0).max(60.0), row_r.height()),
+                                            );
+                                            if u_resp.hovered() {
+                                                ui.painter().rect_filled(draw_r, CornerRadius::same(7), theme.bg_hover);
+                                                ui.painter().rect_stroke(
+                                                    draw_r,
+                                                    CornerRadius::same(7),
+                                                    Stroke::new(1.0, theme.border_default),
+                                                    StrokeKind::Inside,
+                                                );
+                                            }
+                                            let av_c = egui::Pos2::new(draw_r.left() + 13.0, draw_r.center().y);
+                                            ui.painter().circle_filled(av_c, 9.0, theme.bg_avatar);
+                                            if is_spk {
+                                                ui.painter().circle_stroke(av_c, 9.5, Stroke::new(1.5, theme.status_online));
+                                            }
+                                            let init: String = u.chars().take(2).collect();
+                                            ui.painter().text(
+                                                av_c,
+                                                egui::Align2::CENTER_CENTER,
+                                                init,
+                                                egui::FontId::proportional(9.5),
+                                                theme.text_highlight,
+                                            );
+                                            ui.painter().text(
+                                                egui::Pos2::new(av_c.x + 15.0, draw_r.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                u.clone(),
+                                                egui::FontId::proportional(11.5),
+                                                if u_resp.hovered() || is_spk {
+                                                    theme.text_highlight
+                                                } else {
+                                                    theme.text_muted
+                                                },
+                                            );
+                                            if u_resp.clicked() {
+                                                let c = draw_r.center();
+                                                picked_voice_user = Some((u.clone(), [c.x, c.y]));
+                                            }
+                                            ui.add_space(2.0);
+                                        }
+                                        if let Some((uname, pos)) = picked_voice_user {
+                                            dm.inspect_user_at(&uname, Some(pos));
+                                        }
+                                        
+                                        ui.add_space(4.0);
+                                    }
+                                });
+                        },
+                    );
+                });
+            }
+        },
+    );
+
+    ui.add_space(6.0);
+    show_floating_bottom_nav(ui, state, theme);
+}
+
+fn draw_chat_conversation_pane(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+    is_narrow: bool,
+    is_server_channel: bool,
+    srv_idx: usize,
+    ch_id: u64,
+    ch_title: String,
+    srv_name: String,
+    chat_id: u64,
+    title: String,
+    is_online: bool,
+    is_typing: bool,
+    is_group: bool,
+    members_count: usize,
+) {
     let initials: String = title.chars().take(2).collect();
+    let pane_total_h = ui.available_height().max(140.0);
+    let frame_margin: f32 = 10.0;
+    let usable_h = (pane_total_h - 2.0 * frame_margin).max(100.0);
+
+    let header_h: f32 = 34.0;
+    let sep_h: f32 = 8.0;
+    let input_h: f32 = 34.0;
+    let bottom_gap: f32 = 4.0;
+    let content_h = (usable_h - header_h - sep_h - input_h - bottom_gap).max(40.0);
+
+    let pane_full_rect = ui.max_rect();
+    dm.active_dialog_rect = Some([
+        pane_full_rect.min.x,
+        pane_full_rect.min.y,
+        pane_full_rect.max.x,
+        pane_full_rect.max.y,
+    ]);
 
     Frame::new()
         .fill(theme.bg_surface)
         .stroke(Stroke::new(1.0, theme.border_subtle))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(12))
+        .inner_margin(Margin::same(frame_margin as i8))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_height(ui.available_height());
+            let inner_w = ui.available_width();
+            ui.set_width(inner_w);
+            ui.set_min_height(usable_h);
+            ui.set_max_height(usable_h);
 
-            // 1. Шапка активного диалога (приглушённый статус "в сети" и живой индикатор "печатает")
-            ui.horizontal(|ui| {
-                voxy_presence_avatar(
-                    ui,
-                    &initials,
-                    36.0,
-                    if is_online {
-                        PresenceStatus::Online
-                    } else {
-                        PresenceStatus::Offline
-                    },
-                );
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(&title)
-                            .strong()
-                            .size(15.0)
-                            .color(theme.text_highlight),
-                    );
-                    if is_typing {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.label(
-                                RichText::new("печатает")
-                                    .size(11.5)
-                                    .color(theme.accent_muted),
+            // 1. Header (exact header_h = 34.0)
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, header_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    if is_server_channel {
+                        if is_narrow {
+                            if ui.add(VoxyButton::new("< Каналы").small()).clicked() {
+                                state.narrow_dialog_open = false;
+                            }
+                        }
+                        ui.label(
+                            RichText::new(format!("# {ch_title}"))
+                                .strong()
+                                .size(15.0)
+                                .color(theme.text_highlight),
+                        );
+                        ui.label(
+                            RichText::new(format!("• {srv_name}"))
+                                .size(12.0)
+                                .color(theme.text_muted),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (sr_r, sr_resp) =
+                                ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                            ui.painter().rect_filled(
+                                sr_r,
+                                CornerRadius::same(8),
+                                if sr_resp.hovered() {
+                                    theme.bg_hover
+                                } else {
+                                    theme.bg_element
+                                },
                             );
-                            paint_typing_dots(ui, theme.accent_muted);
+                            paint_icon(
+                                ui.painter(),
+                                sr_r.shrink(6.0),
+                                VoxyIcon::Search,
+                                theme.text_primary,
+                            );
+                            if sr_resp.clicked() {
+                                state.requested_search_context = Some(SearchContext::Servers);
+                                let cr = ui.clip_rect();
+                                dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                            }
                         });
                     } else {
-                        ui.label(
-                            RichText::new(if is_online {
-                                "в сети"
+                        if is_narrow {
+                            if ui.add(VoxyButton::new("< Чаты").small()).clicked() {
+                                state.narrow_dialog_open = false;
+                            }
+                        }
+                        voxy_presence_avatar(
+                            ui,
+                            &initials,
+                            32.0,
+                            if is_online {
+                                PresenceStatus::Online
                             } else {
-                                "был(а) недавно"
-                            })
-                            .size(11.5)
-                            .color(if is_online {
-                                // Мягкий приглушённый зелёный вместо кричащего неона
-                                Color32::from_rgb(0x6b, 0x9e, 0x82)
-                            } else {
-                                theme.text_muted
-                            }),
+                                PresenceStatus::Offline
+                            },
                         );
+
+                        let header_info_resp = ui
+                            .vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    RichText::new(&title)
+                                        .strong()
+                                        .size(14.0)
+                                        .color(theme.text_highlight),
+                                );
+                                if is_typing {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.label(
+                                            RichText::new("печатает")
+                                                .size(11.0)
+                                                .color(theme.accent_muted),
+                                        );
+                                        paint_typing_dots(ui, theme.accent_muted);
+                                    });
+                                } else if is_group {
+                                    ui.label(
+                                        RichText::new(format!("{members_count} участников • профиль группы"))
+                                            .size(11.0)
+                                            .color(theme.text_muted),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new(if is_online {
+                                            "в сети"
+                                        } else {
+                                            "был(а) недавно"
+                                        })
+                                        .size(11.0)
+                                        .color(if is_online {
+                                            Color32::from_rgb(0x6b, 0x9e, 0x82)
+                                        } else {
+                                            theme.text_muted
+                                        }),
+                                    );
+                                }
+                            })
+                            .response
+                            .interact(Sense::click());
+
+                        if is_group && header_info_resp.clicked() {
+                            dm.group_profile_overlay_chat_id = Some(chat_id);
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (call_r, call_resp) =
+                                ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                            let call_bg = if dm.call.active && dm.call.chat_id == chat_id {
+                                theme.accent
+                            } else if call_resp.hovered() {
+                                theme.bg_hover
+                            } else {
+                                theme.bg_element
+                            };
+                            ui.painter()
+                                .rect_filled(call_r, CornerRadius::same(8), call_bg);
+                            paint_icon(
+                                ui.painter(),
+                                call_r.shrink(6.0),
+                                VoxyIcon::Phone,
+                                theme.text_highlight,
+                            );
+                            if call_resp.clicked() {
+                                state.start_call_for_chat = Some((chat_id, title.clone()));
+                            }
+
+                            let (sr_r, sr_resp) =
+                                ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                            ui.painter().rect_filled(
+                                sr_r,
+                                CornerRadius::same(8),
+                                if sr_resp.hovered() {
+                                    theme.bg_hover
+                                } else {
+                                    theme.bg_element
+                                },
+                            );
+                            paint_icon(
+                                ui.painter(),
+                                sr_r.shrink(6.0),
+                                VoxyIcon::Search,
+                                theme.text_primary,
+                            );
+                            if sr_resp.clicked() {
+                                state.requested_search_context = Some(SearchContext::SingleChat(chat_id));
+                                let cr = ui.clip_rect();
+                                dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                            }
+                        });
                     }
-                });
+                },
+            );
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    voxy_status_tag(ui, "E2EE", theme.accent_muted);
-                });
-            });
-
-            ui.separator();
-
-            // 2. Лента сообщений
-            let composer_h = 46.0;
-            let feed_h = (ui.available_height() - composer_h - 8.0).max(120.0);
-            let chat_id = state.selected_chat_id;
-
+            // 2. Separator (exact sep_h = 8.0)
             ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), feed_h),
+                Vec2::new(inner_w, sep_h),
+                Layout::top_down(Align::Center),
+                |ui| {
+                    ui.separator();
+                },
+            );
+
+            let ctx_num_id = if is_server_channel { ch_id } else { chat_id };
+            let picker_key = if is_server_channel {
+                ch_id.wrapping_add(1_000_000_000)
+            } else {
+                chat_id
+            };
+            let is_picker_here = state.attach_menu_chat_id == Some(picker_key);
+            let has_staged_here = if is_server_channel {
+                dm.channel_staged_files
+                    .get(&ch_id)
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false)
+            } else {
+                dm.chat_staged_files
+                    .get(&chat_id)
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false)
+            };
+
+            let staged_box_h: f32 = 28.0;
+            let staged_gap_h: f32 = 4.0;
+            let staged_total_h = if has_staged_here {
+                staged_box_h + staged_gap_h
+            } else {
+                0.0
+            };
+
+            let picker_box_h: f32 = 96.0;
+            let picker_gap_h: f32 = 4.0;
+            let picker_total_h = if is_picker_here {
+                picker_box_h + picker_gap_h
+            } else {
+                0.0
+            };
+
+            // Exact subtraction from content_h so (scroll_h + staged_total_h + picker_total_h) == content_h
+            let scroll_h = (content_h - staged_total_h - picker_total_h).max(20.0);
+
+            let mut submitted_text: Option<String> = None;
+
+            // 3. Messages scroll area (exact scroll_h)
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, scroll_h),
                 Layout::top_down(Align::Min),
                 |ui| {
                     ScrollArea::vertical()
-                        .id_salt(("chat_history_scroll", chat_id))
+                        .id_salt((
+                            "unified_chat_feed_scroll",
+                            is_server_channel,
+                            ctx_num_id,
+                            ui.id(),
+                        ))
                         .stick_to_bottom(true)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            let msgs = state
-                                .messages_by_chat
-                                .get(&chat_id)
-                                .cloned()
-                                .unwrap_or_default();
-
-                            if msgs.is_empty() && !is_typing {
-                                ui.add_space(40.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        RichText::new(
-                                            "Нет сообщений в этом чате. Напишите первым!",
-                                        )
-                                        .color(theme.text_muted),
-                                    );
-                                });
-                            } else {
-                                let mut reaction_toggle: Option<(u64, ReactionKind)> = None;
-                                for msg in &msgs {
-                                    if let Some(kind) = draw_message_bubble(ui, state, msg, theme) {
-                                        reaction_toggle = Some((msg.id, kind));
+                            if is_server_channel {
+                                if srv_idx < dm.servers.len() {
+                                    let msgs = dm.servers[srv_idx]
+                                        .messages_by_channel
+                                        .get(&ch_id)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    let mut toggle_rx: Option<(u64, ReactionKind)> = None;
+                                    for msg in &msgs {
+                                        if let Some(kind) =
+                                            draw_message_bubble(ui, state, dm, msg, theme)
+                                        {
+                                            toggle_rx = Some((msg.id, kind));
+                                        }
+                                        ui.add_space(6.0);
                                     }
-                                    ui.add_space(6.0);
-                                }
-
-                                // Если собеседник печатает — показываем аккуратное анимированное облачко внизу переписки
-                                if is_typing {
-                                    ui.add_space(2.0);
-                                    Frame::new()
-                                        .fill(theme.bg_card)
-                                        .stroke(Stroke::new(1.0, theme.border_subtle))
-                                        .corner_radius(CornerRadius {
-                                            nw: 12,
-                                            ne: 12,
-                                            se: 12,
-                                            sw: 4,
-                                        })
-                                        .inner_margin(Margin::symmetric(12, 7))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new("печатает")
-                                                        .size(11.5)
-                                                        .color(theme.text_muted),
-                                                );
-                                                paint_typing_dots(ui, theme.accent_muted);
-                                            });
-                                        });
-                                }
-
-                                if let Some((msg_id, kind)) = reaction_toggle {
-                                    if let Some(list) = state.messages_by_chat.get_mut(&chat_id) {
-                                        if let Some(m) = list.iter_mut().find(|m| m.id == msg_id) {
-                                            if let Some((_, cnt, mine)) =
-                                                m.reactions.iter_mut().find(|(k, _, _)| *k == kind)
+                                    if let Some((msg_id, kind)) = toggle_rx {
+                                        if let Some(list) = dm.servers[srv_idx]
+                                            .messages_by_channel
+                                            .get_mut(&ch_id)
+                                        {
+                                            if let Some(m) =
+                                                list.iter_mut().find(|m| m.id == msg_id)
                                             {
-                                                if *mine {
-                                                    *mine = false;
-                                                    *cnt = cnt.saturating_sub(1);
-                                                } else {
-                                                    *mine = true;
-                                                    *cnt += 1;
-                                                }
-                                                m.reactions.retain(|(_, c, _)| *c > 0);
-                                            } else {
-                                                m.reactions.push((kind, 1, true));
+                                                apply_reaction_toggle(&mut m.reactions, kind);
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                let msgs = dm
+                                    .messages_by_chat
+                                    .get(&chat_id)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                if msgs.is_empty() {
+                                    ui.add_space(24.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new("Нет сообщений в этом чате.")
+                                                .color(theme.text_muted),
+                                        );
+                                    });
+                                } else {
+                                    let mut reaction_toggle: Option<(u64, ReactionKind)> = None;
+                                    for msg in &msgs {
+                                        if let Some(kind) =
+                                            draw_message_bubble(ui, state, dm, msg, theme)
+                                        {
+                                            reaction_toggle = Some((msg.id, kind));
+                                        }
+                                        ui.add_space(6.0);
+                                    }
+                                    if let Some((msg_id, kind)) = reaction_toggle {
+                                        if let Some(list) = dm.messages_by_chat.get_mut(&chat_id)
+                                        {
+                                            if let Some(m) =
+                                                list.iter_mut().find(|m| m.id == msg_id)
+                                            {
+                                                apply_reaction_toggle(&mut m.reactions, kind);
                                             }
                                         }
                                     }
@@ -653,181 +1589,647 @@ fn show_active_dialog_column(ui: &mut Ui, state: &mut ChatsScreenState, theme: &
                 },
             );
 
-            ui.add_space(6.0);
+            // 4. Staged files strip (exact staged_gap_h + staged_box_h = 32.0 when active)
+            if has_staged_here {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, staged_gap_h),
+                    Layout::top_down(Align::Min),
+                    |_| {},
+                );
+                let staged_snapshot: Vec<(String, String)> = if is_server_channel {
+                    dm.channel_staged_files
+                        .get(&ch_id)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    dm.chat_staged_files
+                        .get(&chat_id)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let mut remove_idx: Option<usize> = None;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, staged_box_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("unified_staged_hscroll", ui.id(), ctx_num_id, is_server_channel))
+                            .max_height(staged_box_h)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for (idx, (fname, fsize)) in staged_snapshot.iter().enumerate() {
+                                        Frame::new()
+                                            .fill(theme.bg_element)
+                                            .stroke(Stroke::new(1.0, theme.border_subtle))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(Margin::symmetric(8, 2))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("{fname} ({fsize})"))
+                                                            .size(11.0)
+                                                            .color(theme.text_primary),
+                                                    );
+                                                    if ui
+                                                        .add(egui::Button::new("×").small().frame(false))
+                                                        .clicked()
+                                                    {
+                                                        remove_idx = Some(idx);
+                                                    }
+                                                });
+                                            });
+                                    }
+                                });
+                            });
+                    },
+                );
+                if let Some(idx) = remove_idx {
+                    if is_server_channel {
+                        if let Some(v) = dm.channel_staged_files.get_mut(&ch_id) {
+                            if idx < v.len() {
+                                v.remove(idx);
+                            }
+                        }
+                    } else if let Some(v) = dm.chat_staged_files.get_mut(&chat_id) {
+                        if idx < v.len() {
+                            v.remove(idx);
+                        }
+                    }
+                }
+            }
 
-            // 3. Поле ввода сообщения
-            ui.horizontal(|ui| {
-                let send_btn_w = 96.0;
-                let input_w = (ui.available_width() - send_btn_w - 8.0).max(120.0);
-                let resp = VoxyTextInput::new(&mut state.draft_message)
-                    .placeholder("Написать сообщение...")
-                    .width(input_w)
-                    .show(ui);
+            // 5. File picker box (exact picker_gap_h + picker_box_h = 100.0 when active)
+            if is_picker_here {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, picker_gap_h),
+                    Layout::top_down(Align::Min),
+                    |_| {},
+                );
+                let mut picked_file: Option<(String, String)> = None;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, picker_box_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        Frame::new()
+                            .fill(theme.bg_card)
+                            .stroke(Stroke::new(1.0, theme.border_default))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width((inner_w - 16.0).max(120.0));
+                                ui.set_max_height((picker_box_h - 16.0).max(40.0));
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Выбрать файл для отправки")
+                                            .strong()
+                                            .size(12.0)
+                                            .color(theme.text_highlight),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked() {
+                                            state.attach_menu_chat_id = None;
+                                            state.attach_menu_open = false;
+                                        }
+                                    });
+                                });
+                                ui.add_space(3.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("unified_picker_scroll", ui.id(), picker_key))
+                                    .max_height(48.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                                            for up in &dm.upload_queue {
+                                                if !matches!(up.state, TransferState::Failed) {
+                                                    let lbl = format!("{} • {}", up.name, up.size_label);
+                                                    if ui.add(VoxyButton::new(lbl).small()).clicked() {
+                                                        picked_file = Some((up.name.clone(), up.size_label.clone()));
+                                                    }
+                                                }
+                                            }
+                                            for m in &dm.media_gallery {
+                                                if !m.failed {
+                                                    let lbl = format!("{} • {}", m.name, m.size_label);
+                                                    if ui.add(VoxyButton::new(lbl).small()).clicked() {
+                                                        picked_file = Some((m.name.clone(), m.size_label.clone()));
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                            });
+                    },
+                );
+                if let Some(file_pair) = picked_file {
+                    if is_server_channel {
+                        dm.channel_staged_files
+                            .entry(ch_id)
+                            .or_default()
+                            .push(file_pair);
+                    } else {
+                        dm.chat_staged_files
+                            .entry(chat_id)
+                            .or_default()
+                            .push(file_pair);
+                    }
+                    state.attach_menu_chat_id = None;
+                    state.attach_menu_open = false;
+                }
+            }
 
-                let enter_pressed =
-                    resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let can_send = !state.draft_message.trim().is_empty();
+            // 6. Fixed bottom_gap (4.0) + input_h (34.0) — invariant bottom Y coordinate
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, bottom_gap),
+                Layout::top_down(Align::Min),
+                |_| {},
+            );
 
-                if (ui
-                    .add(VoxyButton::new("Отправить").primary().enabled(can_send))
-                    .clicked()
-                    || enter_pressed)
-                    && can_send
-                {
-                    let text = state.draft_message.trim().to_string();
-                    state.draft_message.clear();
-                    let id = state.next_msg_id;
-                    state.next_msg_id += 1;
+            let has_files_now = if is_server_channel {
+                dm.channel_staged_files
+                    .get(&ch_id)
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false)
+            } else {
+                dm.chat_staged_files
+                    .get(&chat_id)
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false)
+            };
 
-                    state
-                        .messages_by_chat
-                        .entry(chat_id)
-                        .or_default()
-                        .push(ChatMessageItem {
-                            id,
-                            author: "Вы".into(),
-                            is_own: true,
-                            text: text.clone(),
-                            timestamp: "Сейчас".into(),
-                            attachment: None,
-                            reactions: vec![],
-                        });
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, input_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    let plus_btn = if is_picker_here {
+                        VoxyButton::new("+").primary().icon()
+                    } else {
+                        VoxyButton::new("+").icon()
+                    };
+                    if ui.add(plus_btn).clicked() {
+                        if is_picker_here {
+                            state.attach_menu_chat_id = None;
+                            state.attach_menu_open = false;
+                        } else {
+                            state.attach_menu_chat_id = Some(picker_key);
+                            state.attach_menu_open = true;
+                        }
+                    }
 
-                    if let Some(chat) = state.chats.iter_mut().find(|c| c.id == chat_id) {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let send_btn_w = 86.0;
+                    let input_w = (ui.available_width() - send_btn_w - 10.0).max(40.0);
+
+                    let placeholder = if is_server_channel {
+                        format!("Написать в #{ch_title}...")
+                    } else {
+                        "Сообщение или @user для упоминания...".to_string()
+                    };
+
+                    let draft_ref = if is_server_channel {
+                        let key = format!("channel_{ch_id}");
+                        &mut dm.pane_context_mut(&key).draft
+                    } else {
+                        dm.chat_drafts.entry(chat_id).or_default()
+                    };
+
+                    let resp = VoxyTextInput::new(draft_ref)
+                        .id_salt(("unified_chat_input", ui.id(), ctx_num_id, is_server_channel))
+                        .placeholder(&placeholder)
+                        .width(input_w)
+                        .show(ui);
+
+                    let enter_pressed =
+                        resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let can_send = !draft_ref.trim().is_empty() || has_files_now;
+
+                    if (ui
+                        .add(VoxyButton::new("Отправить").primary().enabled(can_send))
+                        .clicked()
+                        || enter_pressed)
+                        && can_send
+                    {
+                        let text = if draft_ref.trim().is_empty() {
+                            "Вложение".to_string()
+                        } else {
+                            draft_ref.trim().to_string()
+                        };
+                        draft_ref.clear();
+                        submitted_text = Some(text);
+                    }
+                },
+            );
+
+            if let Some(text) = submitted_text {
+                let files = if is_server_channel {
+                    dm.channel_staged_files
+                        .get_mut(&ch_id)
+                        .map(std::mem::take)
+                        .unwrap_or_default()
+                } else {
+                    dm.chat_staged_files
+                        .get_mut(&chat_id)
+                        .map(std::mem::take)
+                        .unwrap_or_default()
+                };
+
+                if is_server_channel {
+                    if srv_idx < dm.servers.len() {
+                        if files.is_empty() {
+                            let id = dm.next_msg_id;
+                            dm.next_msg_id += 1;
+                            dm.servers[srv_idx]
+                                .messages_by_channel
+                                .entry(ch_id)
+                                .or_default()
+                                .push(ChatMessageItem {
+                                    id,
+                                    author: "Вы".into(),
+                                    is_own: true,
+                                    text,
+                                    timestamp: "Сейчас".into(),
+                                    attachment: None,
+                                    reactions: vec![],
+                                });
+                        } else {
+                            for (i, (fname, fsize)) in files.into_iter().enumerate() {
+                                let id = dm.next_msg_id;
+                                dm.next_msg_id += 1;
+                                dm.servers[srv_idx]
+                                    .messages_by_channel
+                                    .entry(ch_id)
+                                    .or_default()
+                                    .push(ChatMessageItem {
+                                        id,
+                                        author: "Вы".into(),
+                                        is_own: true,
+                                        text: if i == 0 {
+                                            text.clone()
+                                        } else {
+                                            fname.clone()
+                                        },
+                                        timestamp: "Сейчас".into(),
+                                        attachment: Some(MessageAttachment::File {
+                                            name: fname,
+                                            size_label: fsize,
+                                        }),
+                                        reactions: vec![],
+                                    });
+                            }
+                        }
+                    }
+                } else {
+                    dm.push_mention_notifications(chat_id, &dm.profile.full_name.clone(), &text);
+
+                    if files.is_empty() {
+                        let id = dm.next_msg_id;
+                        dm.next_msg_id += 1;
+                        dm.messages_by_chat
+                            .entry(chat_id)
+                            .or_default()
+                            .push(ChatMessageItem {
+                                id,
+                                author: "Вы".into(),
+                                is_own: true,
+                                text: text.clone(),
+                                timestamp: "Сейчас".into(),
+                                attachment: None,
+                                reactions: vec![],
+                            });
+                    } else {
+                        for (i, (fname, fsize)) in files.into_iter().enumerate() {
+                            let id = dm.next_msg_id;
+                            dm.next_msg_id += 1;
+                            dm.messages_by_chat
+                                .entry(chat_id)
+                                .or_default()
+                                .push(ChatMessageItem {
+                                    id,
+                                    author: "Вы".into(),
+                                    is_own: true,
+                                    text: if i == 0 {
+                                        text.clone()
+                                    } else {
+                                        fname.clone()
+                                    },
+                                    timestamp: "Сейчас".into(),
+                                    attachment: Some(MessageAttachment::File {
+                                        name: fname,
+                                        size_label: fsize,
+                                    }),
+                                    reactions: vec![],
+                                });
+                        }
+                    }
+
+                    if let Some(chat) = dm.chats.iter_mut().find(|c| c.id == chat_id) {
                         if !chat.is_typing {
                             chat.preview_text = text;
                         }
                         chat.timestamp = "Сейчас".into();
                     }
                 }
-            });
+            }
         });
 }
+fn show_server_channel_dialog_column(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+    is_narrow: bool,
+) {
+    let Some(srv_idx) = dm.selected_server_index() else {
+        Frame::new()
+            .fill(theme.bg_surface)
+            .stroke(Stroke::new(1.0, theme.border_subtle))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(ui.available_height());
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        RichText::new("Выберите сервер или перетащите вкладку/окно")
+                            .size(14.0)
+                            .color(theme.text_muted),
+                    );
+                });
+            });
+        let _ = is_narrow;
+        return;
+    };
 
-fn draw_telegram_reaction_pill(
+    let srv_name = dm.servers[srv_idx].name.clone();
+    let active_ch = dm.servers[srv_idx]
+        .channels
+        .iter()
+        .find(|c| Some(c.id) == dm.selected_server_channel_id)
+        .cloned()
+        .or_else(|| dm.servers[srv_idx].channels.first().cloned());
+
+    let Some(ch) = active_ch else {
+        Frame::new()
+            .fill(theme.bg_surface)
+            .stroke(Stroke::new(1.0, theme.border_subtle))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(ui.available_height());
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        RichText::new("В этом сервере нет каналов.")
+                            .size(14.0)
+                            .color(theme.text_muted),
+                    );
+                });
+            });
+        return;
+    };
+
+    let ch_id = ch.id;
+    let ch_title = ch.name.clone();
+
+    draw_chat_conversation_pane(
+        ui,
+        state,
+        dm,
+        theme,
+        is_narrow,
+        true,
+        srv_idx,
+        ch_id,
+        ch_title,
+        srv_name,
+        0,
+        String::new(),
+        false,
+        false,
+        false,
+        0,
+    );
+}
+
+fn show_active_dialog_column(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+    is_narrow: bool,
+) {
+    let _pane_r = ui.max_rect();
+    let _cid = state.selected_chat_id.unwrap_or(0);
+    let _surf_key = format!("dialog_col_{_cid}_{}", ui.id().value());
+    dm.register_embedded_surface(&_surf_key, _pane_r, None);
+    let Some(chat_id) = state.selected_chat_id else {
+        Frame::new()
+            .fill(theme.bg_surface)
+            .stroke(Stroke::new(1.0, theme.border_subtle))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(ui.available_height());
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        RichText::new("Выберите чат или перетащите вкладку/окно")
+                            .size(14.0)
+                            .color(theme.text_muted),
+                    );
+                });
+            });
+        let _ = is_narrow;
+        return;
+    };
+
+    let active_chat_info = dm.chats.iter().find(|c| c.id == chat_id).cloned();
+    let title = active_chat_info
+        .as_ref()
+        .map(|c| c.title.clone())
+        .unwrap_or_else(|| "Диалог".into());
+    let is_online = active_chat_info.as_ref().map(|c| c.online).unwrap_or(false);
+    let is_typing = active_chat_info.as_ref().map(|c| c.is_typing).unwrap_or(false);
+    let is_group = active_chat_info.as_ref().map(|c| c.is_group).unwrap_or(false);
+    let members_count = active_chat_info
+        .as_ref()
+        .map(|c| c.members.len())
+        .unwrap_or(0);
+
+    draw_chat_conversation_pane(
+        ui,
+        state,
+        dm,
+        theme,
+        is_narrow,
+        false,
+        0,
+        0,
+        String::new(),
+        String::new(),
+        chat_id,
+        title,
+        is_online,
+        is_typing,
+        is_group,
+        members_count,
+    );
+}
+
+fn draw_reaction_pill(
     ui: &mut Ui,
     kind: ReactionKind,
     count: u32,
     mine: bool,
-    is_own_bubble: bool,
+    is_own: bool,
     theme: &VoxyTheme,
-) -> Response {
-    let accent = kind.accent(theme);
+) -> egui::Response {
+    let accent_c = kind.accent(theme);
     let bg = if mine {
-        if is_own_bubble {
-            Color32::from_rgb(0x28, 0x47, 0x37)
-        } else {
-            accent.linear_multiply(0.22)
-        }
-    } else if is_own_bubble {
-        Color32::from_rgb(0x21, 0x38, 0x2c)
-    } else {
+        accent_c.linear_multiply(0.22)
+    } else if is_own {
         theme.bg_element
-    };
-
-    let border = if mine {
-        Stroke::new(1.0, accent.linear_multiply(0.5))
     } else {
-        Stroke::NONE
+        theme.bg_card
     };
-
-    // В стиле Telegram: при count <= 2 показываем иконку + мини-аватар(ы) отреагировавших, иначе число
-    let show_avatars = count <= 2;
-    let avatars_w = if show_avatars {
-        14.0 + (count.saturating_sub(1) as f32) * 9.0
+    let stroke_col = if mine {
+        accent_c
     } else {
-        0.0
+        theme.border_subtle
     };
-
-    let count_galley = if !show_avatars {
-        Some(ui.painter().layout_no_wrap(
-            count.to_string(),
-            FontId::proportional(11.0),
-            if mine {
-                theme.text_highlight
-            } else {
-                theme.text_primary
-            },
-        ))
-    } else {
-        None
-    };
-
-    let content_w = 13.0
-        + 5.0
-        + if show_avatars {
-            avatars_w
-        } else {
-            count_galley.as_ref().unwrap().size().x
-        };
-    let desired_size = Vec2::new(content_w + 12.0, 22.0);
-    let (rect, resp) = ui.allocate_exact_size(desired_size, Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let draw_bg = if resp.hovered() && !mine {
-            theme.bg_hover
-        } else {
-            bg
-        };
-        p.rect_filled(rect, CornerRadius::same(11), draw_bg);
-        if border != Stroke::NONE {
-            p.rect_stroke(rect, CornerRadius::same(11), border, StrokeKind::Inside);
-        }
-
-        let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.left() + 12.5, rect.center().y),
-            Vec2::splat(12.5),
-        );
-        paint_icon(
-            p,
-            icon_rect,
-            kind.icon(),
-            if mine { accent } else { theme.text_primary },
-        );
-
-        let right_x = rect.left() + 22.0;
-        if show_avatars {
-            let av_labels = if mine {
-                ["ВЫ", "АС"]
-            } else {
-                ["АС", "КП"]
-            };
-            for i in 0..(count as usize).min(2) {
-                let c = Pos2::new(right_x + 6.0 + (i as f32) * 9.0, rect.center().y);
-                p.circle_filled(c, 7.0, theme.bg_avatar);
-                p.circle_stroke(c, 7.0, Stroke::new(1.0, draw_bg));
-                p.text(
-                    c,
-                    Align2::CENTER_CENTER,
-                    av_labels[i],
-                    FontId::proportional(6.5),
-                    theme.text_highlight,
+    Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, stroke_col))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    ir,
+                    kind.icon(),
+                    if mine {
+                        accent_c
+                    } else {
+                        theme.text_primary
+                    },
                 );
-            }
-        } else if let Some(galley) = count_galley {
-            p.galley(
-                Pos2::new(right_x, rect.center().y - galley.size().y * 0.5),
-                galley,
-                if mine {
-                    theme.text_highlight
-                } else {
-                    theme.text_primary
-                },
-            );
-        }
-
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-    }
-
-    resp
+                ui.label(
+                    RichText::new(format!("{count}"))
+                        .size(11.0)
+                        .color(if mine {
+                            theme.text_highlight
+                        } else {
+                            theme.text_primary
+                        }),
+                );
+            });
+        })
+        .response
+        .interact(Sense::click())
 }
 
+fn apply_reaction_toggle(reactions: &mut Vec<(ReactionKind, u32, bool)>, kind: ReactionKind) {
+    if let Some((_, cnt, mine)) = reactions.iter_mut().find(|(k, _, _)| *k == kind) {
+        if *mine {
+            *mine = false;
+            *cnt = cnt.saturating_sub(1);
+        } else {
+            *mine = true;
+            *cnt += 1;
+        }
+        reactions.retain(|(_, c, _)| *c > 0);
+    } else {
+        reactions.push((kind, 1, true));
+    }
+}
+
+fn render_rich_message_text(
+    ui: &mut Ui,
+    dm: &mut DataManager,
+    text: &str,
+    theme: &VoxyTheme,
+) {
+    let my_handle = dm
+        .profile
+        .username
+        .trim()
+        .trim_start_matches('@')
+        .to_lowercase();
+    let mut clicked_handle: Option<(String, [f32; 2])> = None;
+    let has_mention = text.split_whitespace().any(|w| w.starts_with('@') && w.len() > 1);
+
+    if !has_mention {
+        ui.label(
+            RichText::new(text)
+                .size(13.0)
+                .color(theme.text_primary),
+        );
+        return;
+    }
+
+    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for word in text.split_whitespace() {
+                if word.starts_with('@') && word.len() > 1 {
+                    let clean = word
+                        .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '@')
+                        .to_string();
+                    let clean_low = clean.trim_start_matches('@').to_lowercase();
+                    let is_me_alias = clean_low == "me" || clean_low == my_handle;
+                    let target_lookup = if clean_low == "me" {
+                        dm.profile.username.clone()
+                    } else {
+                        clean.clone()
+                    };
+
+                    let lbl = egui::Label::new(
+                        RichText::new(word)
+                            .strong()
+                            .size(13.0)
+                            .color(if is_me_alias {
+                                theme.status_online
+                            } else {
+                                theme.accent_light
+                            }),
+                    );
+                    let resp = ui.add(lbl.sense(Sense::click()));
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        let r = resp.rect.expand2(Vec2::new(2.0, 0.0));
+                        ui.painter().rect_filled(
+                            r,
+                            CornerRadius::same(4),
+                            theme.accent.linear_multiply(0.18),
+                        );
+                    }
+                    if resp.clicked() {
+                        let p = resp.rect.center();
+                        clicked_handle = Some((target_lookup, [p.x, p.y]));
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(word)
+                            .size(13.0)
+                            .color(theme.text_primary),
+                    );
+                }
+            }
+        });
+    });
+
+    if let Some((handle, pos)) = clicked_handle {
+        dm.inspect_user_at(&handle, Some(pos));
+    }
+}
 fn draw_message_bubble(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
+    dm: &mut DataManager,
     msg: &ChatMessageItem,
     theme: &VoxyTheme,
 ) -> Option<ReactionKind> {
@@ -862,7 +2264,31 @@ fn draw_message_bubble(
             }
         };
 
-        let frame_resp = Frame::new()
+        // Полоска выбора реакций над сообщением
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for kind in ReactionKind::ALL {
+                let (r_rect, r_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                if r_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(r_rect, CornerRadius::same(10), theme.bg_hover);
+                }
+                paint_icon(
+                    ui.painter(),
+                    r_rect.shrink(4.0),
+                    kind.icon(),
+                    kind.accent(theme),
+                );
+                if r_resp.clicked() {
+                    toggled_kind = Some(kind);
+                }
+            }
+        });
+        ui.add_space(2.0);
+
+        let mut open_file_pair: Option<(String, String)> = None;
+
+        Frame::new()
             .fill(fill)
             .stroke(stroke)
             .corner_radius(rounding)
@@ -870,7 +2296,6 @@ fn draw_message_bubble(
             .show(ui, |ui| {
                 ui.set_max_width(max_bubble_w);
 
-                // Имя автора для входящих сообщений
                 if !msg.is_own {
                     ui.label(
                         RichText::new(&msg.author)
@@ -881,39 +2306,8 @@ fn draw_message_bubble(
                     ui.add_space(1.0);
                 }
 
-                // Текст сообщения (если реакций нет — время располагается аккуратно в той же строке справа, как в Telegram)
-                if msg.reactions.is_empty() && msg.attachment.is_none() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(
-                            RichText::new(&msg.text)
-                                .size(13.0)
-                                .color(theme.text_primary),
-                        );
-                        ui.label(
-                            RichText::new(if msg.is_own {
-                                format!("{}  ✓✓", msg.timestamp)
-                            } else {
-                                msg.timestamp.clone()
-                            })
-                            .size(10.0)
-                            .color(if msg.is_own {
-                                theme.accent_muted
-                            } else {
-                                theme.text_muted
-                            }),
-                        );
-                    });
-                    return;
-                }
+                render_rich_message_text(ui, dm, &msg.text, theme);
 
-                ui.label(
-                    RichText::new(&msg.text)
-                        .size(13.0)
-                        .color(theme.text_primary),
-                );
-
-                // Вложения: Голосовая заметка или Файл
                 if let Some(att) = &msg.attachment {
                     ui.add_space(5.0);
                     match att {
@@ -975,47 +2369,63 @@ fn draw_message_bubble(
                                 });
                         }
                         MessageAttachment::File { name, size_label } => {
-                            Frame::new()
-                                .fill(theme.bg_element)
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let (ic_r, _) = ui
-                                            .allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                                        paint_icon(
-                                            ui.painter(),
-                                            ic_r.shrink(2.0),
-                                            VoxyIcon::File,
-                                            theme.accent_muted,
-                                        );
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(name)
-                                                    .strong()
-                                                    .size(12.0)
-                                                    .color(theme.text_highlight),
-                                            );
-                                            ui.label(
-                                                RichText::new(size_label)
-                                                    .size(10.5)
-                                                    .color(theme.text_muted),
-                                            );
-                                        });
-                                    });
-                                });
+                            let (f_rect, f_resp) = ui.allocate_exact_size(
+                                Vec2::new((max_bubble_w - 24.0).clamp(160.0, 280.0), 40.0),
+                                Sense::click(),
+                            );
+                            if ui.is_rect_visible(f_rect) {
+                                let p = ui.painter();
+                                p.rect_filled(
+                                    f_rect,
+                                    CornerRadius::same(8),
+                                    if f_resp.hovered() {
+                                        theme.bg_hover
+                                    } else {
+                                        theme.bg_element
+                                    },
+                                );
+                                p.rect_stroke(
+                                    f_rect,
+                                    CornerRadius::same(8),
+                                    Stroke::new(1.0, theme.border_subtle),
+                                    StrokeKind::Inside,
+                                );
+                                paint_icon(
+                                    p,
+                                    Rect::from_center_size(
+                                        Pos2::new(f_rect.left() + 18.0, f_rect.center().y),
+                                        Vec2::splat(16.0),
+                                    ),
+                                    VoxyIcon::File,
+                                    theme.accent_muted,
+                                );
+                                p.text(
+                                    Pos2::new(f_rect.left() + 34.0, f_rect.top() + 8.0),
+                                    Align2::LEFT_TOP,
+                                    name,
+                                    FontId::proportional(12.0),
+                                    theme.text_highlight,
+                                );
+                                p.text(
+                                    Pos2::new(f_rect.left() + 34.0, f_rect.top() + 23.0),
+                                    Align2::LEFT_TOP,
+                                    format!("{size_label} • Открыть предпросмотр"),
+                                    FontId::proportional(10.5),
+                                    theme.accent_light,
+                                );
+                            }
+                            if f_resp.clicked() {
+                                open_file_pair = Some((name.clone(), size_label.clone()));
+                            }
                         }
                     }
                 }
 
-                // Нижняя строка: ТОЛЬКО существующие реакции (никаких лишних `+`) + время справа
-                ui.add_space(5.0);
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     for &(kind, count, mine) in &msg.reactions {
-                        if draw_telegram_reaction_pill(ui, kind, count, mine, msg.is_own, theme)
-                            .clicked()
-                        {
+                        if draw_reaction_pill(ui, kind, count, mine, msg.is_own, theme).clicked() {
                             toggled_kind = Some(kind);
                         }
                     }
@@ -1036,73 +2446,17 @@ fn draw_message_bubble(
                         );
                     });
                 });
-            })
-            .response;
+            });
 
-        let bubble_rect = frame_resp.rect;
-
-        // Двойной клик по облачку — быстрая реакция Like (как в Telegram)
-        let interact = ui.interact(
-            bubble_rect,
-            ui.id().with(("msg_bubble_interact", msg.id)),
-            Sense::click(),
-        );
-        if interact.double_clicked() {
-            toggled_kind = Some(ReactionKind::Like);
-        }
-
-        // Всплывающая мини-панель реакций ТОЛЬКО при наведении курсора на сообщение (или на саму панель)
-        let bar_w = 104.0;
-        let bar_h = 26.0;
-        let bar_x = if msg.is_own {
-            bubble_rect.left() + 4.0
-        } else {
-            (bubble_rect.right() - bar_w - 4.0).max(bubble_rect.left())
-        };
-        let bar_rect = Rect::from_min_size(
-            Pos2::new(bar_x, bubble_rect.top() - bar_h * 0.65),
-            Vec2::new(bar_w, bar_h),
-        );
-        let hover_zone = bubble_rect.union(bar_rect).expand(4.0);
-        let is_hovered = ui.rect_contains_pointer(hover_zone);
-
-        if is_hovered {
-            egui::Area::new(ui.id().with(("hover_reactions", msg.id)))
-                .order(egui::Order::Foreground)
-                .fixed_pos(bar_rect.min)
-                .show(ui.ctx(), |ui| {
-                    Frame::new()
-                        .fill(theme.bg_surface)
-                        .stroke(Stroke::new(1.0, theme.border_default))
-                        .corner_radius(CornerRadius::same(13))
-                        .inner_margin(Margin::symmetric(6, 3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                for kind in ReactionKind::ALL {
-                                    let (r_rect, r_resp) =
-                                        ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                                    if r_resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            r_rect,
-                                            CornerRadius::same(10),
-                                            theme.bg_hover,
-                                        );
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    paint_icon(
-                                        ui.painter(),
-                                        r_rect.shrink(4.0),
-                                        kind.icon(),
-                                        kind.accent(theme),
-                                    );
-                                    if r_resp.clicked() {
-                                        toggled_kind = Some(kind);
-                                    }
-                                }
-                            });
-                        });
-                });
+        if let Some((fname, fsize)) = open_file_pair {
+            let _pr = dm.active_dialog_rect.unwrap_or_else(|| {
+                let _mr = ui.clip_rect();
+                [_mr.min.x, _mr.min.y, _mr.max.x, _mr.max.y]
+            });
+            dm.open_file_preview(&fname, &fsize);
+            if let Some(_p) = dm.file_preview.as_mut() {
+                _p.context_rect = Some(_pr);
+            }
         }
     });
 
@@ -1111,9 +2465,9 @@ fn draw_message_bubble(
 
 fn show_filter_tabs(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyTheme) {
     let tabs = [
-        (ChatTab::All, "Все", 5),
+        (ChatTab::All, "Все", 4),
         (ChatTab::Personal, "Личные", 2),
-        (ChatTab::Work, "Работа", 3),
+        (ChatTab::Work, "Работа", 2),
     ];
 
     Frame::new()
@@ -1362,7 +2716,6 @@ fn show_chat_row(ui: &mut Ui, chat: &ChatPreview, selected: bool, theme: &VoxyTh
             );
         }
 
-        // Анимированный индикатор «печатает...» в строке списка чатов
         if chat.is_typing {
             let t = ui.input(|i| i.time) as f32;
             let dot_count = ((t * 2.5) as usize % 3) + 1;
@@ -1374,8 +2727,6 @@ fn show_chat_row(ui: &mut Ui, chat: &ChatPreview, selected: bool, theme: &VoxyTh
                 FontId::proportional(13.0),
                 theme.accent_muted,
             );
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(180));
         } else {
             let mut cur_x = text_x;
             if let Some(sender) = &chat.sender_prefix {
@@ -1416,14 +2767,14 @@ fn show_chat_row(ui: &mut Ui, chat: &ChatPreview, selected: bool, theme: &VoxyTh
 
 fn show_floating_bottom_nav(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyTheme) {
     let items = [
-        (BottomNavTab::Chats, VoxyIcon::Chat, "Чаты", Some(8)),
-        (BottomNavTab::Servers, VoxyIcon::Server, "Сервера", Some(3)),
+        (Some(BottomNavTab::Chats), VoxyIcon::Chat, "Чаты", Some(8)),
         (
-            BottomNavTab::Settings,
-            VoxyIcon::Settings,
-            "Настройки",
-            None,
+            Some(BottomNavTab::Servers),
+            VoxyIcon::Server,
+            "Сервера",
+            Some(2),
         ),
+        (None, VoxyIcon::Settings, "Настройки", None),
     ];
 
     let bar_width = (ui.available_width() - 16.0).min(314.0);
@@ -1440,14 +2791,16 @@ fn show_floating_bottom_nav(ui: &mut Ui, state: &mut ChatsScreenState, theme: &V
                 let item_w = (bar_width - 18.0) / 3.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    for (tab, icon, label, badge) in items {
-                        let active = state.active_nav == tab;
+                    for (tab_opt, icon, label, badge) in items {
+                        let active = tab_opt.map(|t| state.active_nav == t).unwrap_or(false);
                         let (rect, resp) =
                             ui.allocate_exact_size(Vec2::new(item_w, 46.0), Sense::click());
 
                         if resp.clicked() {
-                            state.active_nav = tab;
-                            if tab == BottomNavTab::Settings {
+                            if let Some(t) = tab_opt {
+                                state.active_nav = t;
+                                state.narrow_dialog_open = false;
+                            } else {
                                 state.open_settings_requested = true;
                             }
                         }

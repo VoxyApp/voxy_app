@@ -37,6 +37,8 @@ pub enum VoxyIcon {
     Heart,
     Rocket,
     SmilePlus,
+    Bell,
+    Phone,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, icon: VoxyIcon, color: Color32) {
@@ -283,6 +285,23 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: VoxyIcon, color: Color32)
             painter.circle_filled(c + Vec2::new(-r * 0.2, -r * 0.14), 1.3, color);
             painter.circle_filled(c + Vec2::new(r * 0.2, -r * 0.14), 1.3, color);
             painter.line_segment([c + Vec2::new(-r * 0.22, r * 0.18), c + Vec2::new(r * 0.22, r * 0.18)], stroke);
+        }
+        VoxyIcon::Bell => {
+            let dome = Rect::from_center_size(c - Vec2::new(0.0, r * 0.08), Vec2::new(r * 0.86, r * 0.92));
+            painter.rect_stroke(dome, CornerRadius::same((r * 0.35) as u8), stroke, egui::StrokeKind::Inside);
+            painter.line_segment([c + Vec2::new(-r * 0.58, r * 0.38), c + Vec2::new(r * 0.58, r * 0.38)], stroke);
+            painter.circle_filled(c + Vec2::new(0.0, r * 0.58), 1.5, color);
+        }
+        VoxyIcon::Phone => {
+            let pts = vec![
+                c + Vec2::new(-r * 0.45, -r * 0.45),
+                c + Vec2::new(-r * 0.15, -r * 0.2),
+                c + Vec2::new(-r * 0.25, 0.0),
+                c + Vec2::new(0.0, r * 0.25),
+                c + Vec2::new(r * 0.2, r * 0.15),
+                c + Vec2::new(r * 0.45, r * 0.45),
+            ];
+            painter.add(egui::Shape::line(pts, stroke));
         }
     }
 }

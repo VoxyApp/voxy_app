@@ -242,7 +242,7 @@ pub fn voxy_vu_meter(ui: &mut Ui, level: f32, segments: usize) -> Response {
     resp
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TransferState {
     InProgress,
     Completed,

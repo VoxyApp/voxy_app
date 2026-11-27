@@ -28,6 +28,14 @@ impl CameraUiState {
         self.view.tick(ctx)
     }
 
+    pub fn has_texture(&self) -> bool {
+        self.view.has_texture()
+    }
+
+    pub fn show_in_frame(&self, ui: &mut Ui) {
+        self.view.show_in_frame(ui);
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController) {
         let theme = VoxyTheme::current(ui);
 
