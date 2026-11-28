@@ -58,8 +58,7 @@ serde_bytes = { workspace = true }
 
 #Other
 crossfire = { workspace = true }
-egui_dock = "0.21.1"
-
+rustc-hash = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["sync"] }
 

@@ -59,6 +59,7 @@ pub enum ScreenNavAction {
     StartServerCall { channel_id: u64, title: String },
     OpenPreferences,
     CloseScreen(AppScreen),
+    OpenMediaPlayer(Option<u64>), // Открыть плеер (опциональный chat_id для контекста)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

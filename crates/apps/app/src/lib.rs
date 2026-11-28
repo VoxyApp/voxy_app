@@ -4,7 +4,6 @@
 mod config;
 mod error;
 
-pub mod docked;
 pub mod media;
 pub mod voxy_ui;
 
