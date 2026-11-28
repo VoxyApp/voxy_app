@@ -31,11 +31,15 @@ pub enum ComponentKind {
     Profile,
     GroupProfile(u64),
     Voice,
+    #[cfg(not(target_arch = "wasm32"))]
     Camera,
+    #[cfg(target_os = "linux")]
     Screen,
     UiKit,
     /// Встроенный плеер — может жить внутри любого Container
-    MediaPlayer { chat_id: Option<u64> },
+    MediaPlayer {
+        chat_id: Option<u64>,
+    },
     /// Ссылка на вложенную поверхность (2-3 уровень вложенности)
     Surface(SurfaceKey),
 }
@@ -105,8 +109,6 @@ impl Component {
             ComponentKind::Camera => "Камера".into(),
             #[cfg(target_os = "linux")]
             ComponentKind::Screen => "Экран".into(),
-            #[cfg(not(target_os = "linux"))]
-            ComponentKind::Screen => "Экран".into(),
             ComponentKind::UiKit => "Гайдлайн".into(),
             ComponentKind::MediaPlayer { .. } => "Плеер".into(),
             ComponentKind::Surface(key) => match key {
@@ -131,7 +133,9 @@ impl Component {
 
             // Атомарные — в них встраивать нельзя, но их можно встроить в другое
             ComponentKind::Voice => false,
+            #[cfg(not(target_arch = "wasm32"))]
             ComponentKind::Camera => false,
+            #[cfg(target_os = "linux")]
             ComponentKind::Screen => false,
             ComponentKind::MediaPlayer { .. } => false,
             ComponentKind::Notifications => false,
@@ -169,7 +173,10 @@ pub enum Node {
 
 impl Node {
     pub fn leaf(component: Component) -> Self {
-        Node::Leaf { component, ratio: 1.0 }
+        Node::Leaf {
+            component,
+            ratio: 1.0,
+        }
     }
 
     /// Разбить лист на контейнер + новый лист справа.
@@ -177,10 +184,7 @@ impl Node {
         match self {
             Node::Leaf { component, .. } => Node::Container {
                 horizontal: true,
-                children: vec![
-                    Node::Leaf { component, ratio },
-                    Node::leaf(new_component),
-                ],
+                children: vec![Node::Leaf { component, ratio }, Node::leaf(new_component)],
                 ratios: vec![ratio],
             },
             Node::Container { .. } => self,
@@ -191,7 +195,11 @@ impl Node {
     pub fn find(&self, target: &Component) -> Option<usize> {
         match self {
             Node::Leaf { component, .. } => {
-                if component.id == target.id { Some(0) } else { None }
+                if component.id == target.id {
+                    Some(0)
+                } else {
+                    None
+                }
             }
             Node::Container { children, .. } => {
                 for (i, child) in children.iter().enumerate() {

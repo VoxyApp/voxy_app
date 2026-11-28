@@ -146,7 +146,7 @@ impl TabManager {
     }
 
     pub fn start_drag(&mut self, comp: Component, _from_surface: SurfaceKey) {
-        self.drag.start(comp);
+        self.drag.start_detached(comp);
     }
 
     pub fn can_drop_on(&self, target: &Component) -> bool {

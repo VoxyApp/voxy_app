@@ -2,7 +2,7 @@
 //!
 //! Дерево не зависит от egui_dock вообще. Рендеринг — в area.rs.
 
-use super::node::{Component, ComponentKind};
+use super::node::{Component, ComponentKind, DisplayMode};
 
 /// Узел дерева.
 #[derive(Clone, Debug)]
@@ -30,10 +30,36 @@ pub enum Node {
 }
 
 impl Node {
-    pub fn leaf(component: Component) -> Self {
+    pub fn leaf(mut component: Component) -> Self {
+        component.display = DisplayMode::Embedded;
         Node::Leaf {
             component,
             ratio: 1.0,
+        }
+    }
+
+    /// Привести `display` к структуре дерева и схлопнуть Stack из одной вкладки:
+    /// Leaf → `Embedded` (тонкая шапка-ручка), дети Stack → `Page` (вкладки).
+    pub fn normalize_display(&mut self) {
+        if let Node::Stack { children, .. } = self {
+            if children.len() == 1 {
+                if let Some(only) = children.pop() {
+                    *self = Node::leaf(only);
+                }
+            }
+        }
+        match self {
+            Node::Leaf { component, .. } => component.display = DisplayMode::Embedded,
+            Node::Split { children, .. } => {
+                for child in children.iter_mut() {
+                    child.normalize_display();
+                }
+            }
+            Node::Stack { children, .. } => {
+                for child in children.iter_mut() {
+                    child.display = DisplayMode::Page;
+                }
+            }
         }
     }
 
@@ -269,14 +295,12 @@ impl Node {
     pub fn simplify(self) -> Option<Node> {
         match self {
             Node::Leaf { .. } => Some(self),
-            Node::Stack { children, active, ratio } => {
-                if children.is_empty() {
-                    None
-                } else {
-                    let active = active.min(children.len().saturating_sub(1));
-                    Some(Node::Stack { children, active, ratio })
-                }
-            }
+            Node::Stack { mut children, active, ratio } => match children.len() {
+                0 => None,
+                // Одна вкладка — шапка-таббар не нужна: превращаем в встроенный блок.
+                1 => children.pop().map(Node::leaf),
+                n => Some(Node::Stack { children, active: active.min(n - 1), ratio }),
+            },
             Node::Split { horizontal, children, mut ratios } => {
                 let mut kept: Vec<Node> = children.into_iter().filter_map(Node::simplify).collect();
                 match kept.len() {
@@ -582,6 +606,16 @@ impl DockTree {
         }
     }
 
+    /// Показать компонент отдельной панелью-сплитом справа.
+    /// Если такой kind уже открыт — просто активировать его вкладку.
+    pub fn open_as_split(&mut self, ratio: f32, comp: Component) {
+        if self.find_kind(&comp.kind).is_some() {
+            self.activate_kind(&comp.kind);
+        } else {
+            self.split_main_right(ratio, comp);
+        }
+    }
+
     pub fn split_main_right(&mut self, ratio: f32, comp: Component) {
         self.main = self.main.clone().split_right(ratio, comp);
     }
@@ -643,7 +677,15 @@ impl DockTree {
     }
 
     pub fn remove_kind(&mut self, kind: &ComponentKind) {
-        self.main.remove_kind(kind);
+        let mut ids = Vec::new();
+        self.main.for_each_leaf(&mut |c| {
+            if c.kind == *kind {
+                ids.push(c.id);
+            }
+        });
+        for id in ids {
+            self.remove_by_id(id);
+        }
     }
 
     /// Есть ли в main-дереве embeddable компонент (для решения: split или push).

@@ -85,6 +85,9 @@ impl<'a> DockArea<'a> {
     /// Показать дерево внутри `ui`.
     pub fn show_inside(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
+        // Структура дерева могла измениться (drop/закрытие) — держим display в актуальном виде
+        // и схлопываем Stack из одной вкладки в встроенный блок без таб-бара.
+        self.tree.main.normalize_display();
         let tree = &mut self.tree;
         let drag = &mut self.drag;
         let callbacks = &mut self.callbacks;
@@ -93,13 +96,15 @@ impl<'a> DockArea<'a> {
 
         // Рендер ghost-оверлея поверх всего (если есть)
         if let Some((ghost_rect, edge)) = ghost.take() {
+            // Цвета берём из темы (как у выделения текста), а не хардкодим
+            let selection = ui.visuals().selection;
+            let label_color = ui.visuals().text_color();
             let painter = ui.painter();
-            let color = Color32::from_rgba_unmultiplied(120, 180, 255, 70);
-            painter.rect_filled(ghost_rect, CornerRadius::same(4), color);
+            painter.rect_filled(ghost_rect, CornerRadius::same(4), selection.bg_fill);
             painter.rect_stroke(
                 ghost_rect,
                 CornerRadius::same(4),
-                egui::Stroke::new(1.5, Color32::from_rgba_unmultiplied(120, 180, 255, 180)),
+                egui::Stroke::new(1.5, selection.stroke.color),
                 egui::StrokeKind::Inside,
             );
             let edge_label = match edge {
@@ -114,9 +119,72 @@ impl<'a> DockArea<'a> {
                 egui::Align2::CENTER_CENTER,
                 edge_label,
                 egui::FontId::proportional(14.0),
-                Color32::from_rgba_unmultiplied(220, 240, 255, 200),
+                label_color,
             );
         }
+
+        Self::finish_drag(ui, &mut *self.drag);
+    }
+
+    /// Конец кадра: сбросить drag при отпускании/Esc, иначе нарисовать превью под курсором.
+    fn finish_drag(ui: &egui::Ui, drag: &mut DragState) {
+        if !drag.is_dragging() {
+            return;
+        }
+        let (released, escape, pointer) = ui.input(|i| {
+            (
+                i.pointer.any_released(),
+                i.key_pressed(egui::Key::Escape),
+                i.pointer.latest_pos(),
+            )
+        });
+        if released || escape {
+            drag.cancel();
+            return;
+        }
+        let (Some(pointer), Some(dragged)) = (pointer, drag.dragged.as_ref()) else {
+            return;
+        };
+
+        // Размер превью — уменьшенная копия исходной панели
+        let size = drag
+            .source_rect
+            .map(|r| r.size() * 0.5)
+            .unwrap_or(Vec2::new(200.0, 120.0))
+            .clamp(Vec2::new(140.0, 72.0), Vec2::new(320.0, 220.0));
+        let title = dragged.label();
+
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        ui.ctx().request_repaint();
+
+        // Превью центрируется на курсоре: касание края экрана совпадает с зоной split
+        egui::Area::new(egui::Id::new("voxy_dock_drag_preview"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pointer - size * 0.5)
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let visuals = ui.style().visuals.clone();
+                let painter = ui.painter();
+                painter.rect_filled(
+                    rect,
+                    CornerRadius::same(6),
+                    visuals.window_fill.gamma_multiply(0.9),
+                );
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(6),
+                    egui::Stroke::new(1.5, visuals.selection.stroke.color),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    rect.min + Vec2::new(8.0, 6.0),
+                    egui::Align2::LEFT_TOP,
+                    title,
+                    egui::FontId::proportional(13.0),
+                    visuals.text_color(),
+                );
+            });
     }
 
     fn render_tree(
@@ -147,7 +215,16 @@ impl<'a> DockArea<'a> {
                 children,
                 ratios,
             } => {
-                Self::render_split(ui, *horizontal, children, ratios, drag, callbacks, ghost, rect);
+                Self::render_split(
+                    ui,
+                    *horizontal,
+                    children,
+                    ratios,
+                    drag,
+                    callbacks,
+                    ghost,
+                    rect,
+                );
             }
             super::tree::Node::Stack {
                 children,
@@ -160,33 +237,46 @@ impl<'a> DockArea<'a> {
     }
 
     /// Определить DropEdge по позиции мыши внутри rect.
-    /// Края 30px → Left/Right/Top/Bottom, центр → Center.
+    /// Зона края — доля размера панели (не фиксированные пиксели), поэтому split
+    /// предлагается заранее, как только курсор уходит в сторону края. В углах
+    /// выигрывает ближайший край (по нормализованному расстоянию).
     fn edge_for_pointer(rect: Rect, pointer: egui::Pos2) -> DropEdge {
-        let margin = 30.0;
-        if pointer.x < rect.min.x + margin {
-            DropEdge::Left
-        } else if pointer.x > rect.max.x - margin {
-            DropEdge::Right
-        } else if pointer.y < rect.min.y + margin {
-            DropEdge::Top
-        } else if pointer.y > rect.max.y - margin {
-            DropEdge::Bottom
-        } else {
-            DropEdge::Center
-        }
+        const EDGE_FRAC: f32 = 0.3;
+        const MIN_ZONE: f32 = 30.0;
+        let zone_x = (rect.width() * EDGE_FRAC).max(MIN_ZONE);
+        let zone_y = (rect.height() * EDGE_FRAC).max(MIN_ZONE);
+
+        // (нормализованное расстояние до края, край); < 1.0 — внутри зоны
+        let candidates = [
+            ((pointer.x - rect.min.x) / zone_x, DropEdge::Left),
+            ((rect.max.x - pointer.x) / zone_x, DropEdge::Right),
+            ((pointer.y - rect.min.y) / zone_y, DropEdge::Top),
+            ((rect.max.y - pointer.y) / zone_y, DropEdge::Bottom),
+        ];
+        candidates
+            .into_iter()
+            .filter(|(d, _)| *d < 1.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(DropEdge::Center, |(_, edge)| edge)
     }
 
     /// Ghost-rect для данного rect + edge.
     fn ghost_rect(rect: Rect, edge: DropEdge) -> Rect {
         match edge {
-            DropEdge::Left => Rect::from_min_size(rect.min, Vec2::new(rect.width() * 0.5, rect.height())),
-            DropEdge::Right => {
-                Rect::from_min_size(rect.min + Vec2::new(rect.width() * 0.5, 0.0), Vec2::new(rect.width() * 0.5, rect.height()))
+            DropEdge::Left => {
+                Rect::from_min_size(rect.min, Vec2::new(rect.width() * 0.5, rect.height()))
             }
-            DropEdge::Top => Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height() * 0.5)),
-            DropEdge::Bottom => {
-                Rect::from_min_size(rect.min + Vec2::new(0.0, rect.height() * 0.5), Vec2::new(rect.width(), rect.height() * 0.5))
+            DropEdge::Right => Rect::from_min_size(
+                rect.min + Vec2::new(rect.width() * 0.5, 0.0),
+                Vec2::new(rect.width() * 0.5, rect.height()),
+            ),
+            DropEdge::Top => {
+                Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height() * 0.5))
             }
+            DropEdge::Bottom => Rect::from_min_size(
+                rect.min + Vec2::new(0.0, rect.height() * 0.5),
+                Vec2::new(rect.width(), rect.height() * 0.5),
+            ),
             DropEdge::Center => rect.shrink(4.0),
         }
     }
@@ -224,19 +314,31 @@ impl<'a> DockArea<'a> {
         // --- Шапка (drag-зона) ---
         let header_response = leaf_ui.allocate_rect(header_rect, Sense::drag());
         if header_response.drag_started() {
-            drag.start(component.clone());
+            drag.start(component.clone(), rect);
+        }
+        if header_response.hovered() && !drag.is_dragging() {
+            leaf_ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
 
-        // Заголовок
-        let title = component.label();
+        let is_dragged = drag.is_dragged(component.id);
         let text_color = leaf_ui.style().visuals.text_color();
-        leaf_ui.painter().text(
-            header_rect.shrink(4.0).min,
-            egui::Align2::LEFT_TOP,
-            title,
-            egui::FontId::proportional(13.0),
-            text_color,
-        );
+        if is_embedded {
+            // Встроенный блок: без названия вкладки — только "ручка" для перетаскивания.
+            let grip = egui::Rect::from_center_size(header_rect.center(), Vec2::new(28.0, 3.0));
+            leaf_ui.painter().rect_filled(
+                grip,
+                CornerRadius::same(2),
+                text_color.gamma_multiply(if header_response.hovered() { 0.6 } else { 0.3 }),
+            );
+        } else {
+            leaf_ui.painter().text(
+                header_rect.shrink(4.0).min,
+                egui::Align2::LEFT_TOP,
+                component.label(),
+                egui::FontId::proportional(13.0),
+                text_color,
+            );
+        }
 
         // Содержимое компонента — в изолированном child Ui строго внутри content_rect
         let inner_rect = content_rect.shrink(4.0);
@@ -247,20 +349,46 @@ impl<'a> DockArea<'a> {
                     .layout(Layout::top_down(Align::LEFT)),
             );
             content_ui.set_clip_rect(inner_rect);
-            callbacks.renderer.render_component(&mut content_ui, component);
+            callbacks
+                .renderer
+                .render_component(&mut content_ui, component);
         }
 
-        // Drop-зона: если перетаскиваем и мышь над этим листом
-        if drag.is_dragging() {
+        // Перетаскиваемая панель остаётся на месте "прозрачной версией" —
+        // пользователь видит, что именно и откуда он тянет.
+        if is_dragged {
+            leaf_ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(4),
+                leaf_ui.style().visuals.panel_fill.gamma_multiply(0.7),
+            );
+            leaf_ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(4),
+                egui::Stroke::new(
+                    1.0,
+                    leaf_ui
+                        .style()
+                        .visuals
+                        .selection
+                        .stroke
+                        .color
+                        .gamma_multiply(0.5),
+                ),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        // Drop-зона: мышь над этим листом. На саму себя drop невозможен —
+        // панель сначала "становится ghost", и только потом её несут к другой.
+        if drag.is_dragging() && !is_dragged {
             if let Some(pointer) = leaf_ui.input(|i| i.pointer.hover_pos()) {
                 if rect.contains(pointer) {
                     let edge = Self::edge_for_pointer(rect, pointer);
                     *ghost = Some((Self::ghost_rect(rect, edge), edge));
                     if leaf_ui.input(|i| i.pointer.any_released()) {
                         if let Some(dragged) = drag.dragged.as_ref() {
-                            if dragged.id != component.id {
-                                (callbacks.on_drop)(dragged, component, edge);
-                            }
+                            (callbacks.on_drop)(dragged, component, edge);
                         }
                         drag.cancel();
                     }
@@ -293,8 +421,11 @@ impl<'a> DockArea<'a> {
 
         let n = children.len();
         let divider_w = 4.0;
-        let total = (if horizontal { rect.width() } else { rect.height() }
-            - divider_w * (n.saturating_sub(1)) as f32)
+        let total = (if horizontal {
+            rect.width()
+        } else {
+            rect.height()
+        } - divider_w * (n.saturating_sub(1)) as f32)
             .max(0.0);
         let mut offset = 0.0;
 
@@ -375,7 +506,8 @@ impl<'a> DockArea<'a> {
                     } else {
                         1.0 - ratios.iter().take(i).sum::<f32>()
                     };
-                    let new_r = (ratios[i] + delta_ratio).clamp(min_r, (pair_sum - min_r).max(min_r));
+                    let new_r =
+                        (ratios[i] + delta_ratio).clamp(min_r, (pair_sum - min_r).max(min_r));
                     let actual_delta = new_r - ratios[i];
                     ratios[i] = new_r;
                     if i + 1 < n - 1 {
@@ -409,7 +541,11 @@ impl<'a> DockArea<'a> {
                             let target = children
                                 .first()
                                 .and_then(|c| c.first_leaf())
-                                .unwrap_or_else(|| Component::new(ComponentKind::Container { title: "root".into() }));
+                                .unwrap_or_else(|| {
+                                    Component::new(ComponentKind::Container {
+                                        title: "root".into(),
+                                    })
+                                });
                             (callbacks.on_drop)(dragged, &target, edge);
                         }
                         drag.cancel();
@@ -453,7 +589,8 @@ impl<'a> DockArea<'a> {
         );
 
         // Рендер вкладок (адаптивная ширина, чтобы помещались в узких сплитах)
-        let tab_w = ((tab_bar_rect.width() - 8.0) / children.len().max(1) as f32).clamp(60.0, 140.0);
+        let tab_w =
+            ((tab_bar_rect.width() - 8.0) / children.len().max(1) as f32).clamp(60.0, 140.0);
         let mut tab_x = tab_bar_rect.min.x + 4.0;
         for (i, child) in children.iter().enumerate() {
             let label = child.label();
@@ -473,25 +610,38 @@ impl<'a> DockArea<'a> {
 
             // Drag — начать перетаскивание ЗА ВКЛАДКУ
             if tab_response.drag_started() {
-                drag.start(child.clone());
+                drag.start(child.clone(), content_rect);
             }
+            let tab_dragged = drag.is_dragged(child.id);
 
             let text_color = stack_ui.style().visuals.text_color();
-            let bg = if is_active {
+            let mut bg = if is_active {
                 stack_ui.style().visuals.widgets.active.bg_fill
             } else if tab_response.hovered() {
                 stack_ui.style().visuals.widgets.hovered.bg_fill
             } else {
                 stack_ui.style().visuals.widgets.noninteractive.bg_fill
             };
-            stack_ui.painter().rect_filled(tab_rect, CornerRadius::same(4), bg);
-            stack_ui.painter().with_clip_rect(tab_rect.shrink(4.0)).text(
-                tab_rect.shrink(4.0).min,
-                egui::Align2::LEFT_TOP,
-                label,
-                egui::FontId::proportional(13.0),
-                text_color,
-            );
+            let text_color = if tab_dragged {
+                // Вкладка, которую тянут, остаётся на месте полупрозрачной
+                bg = bg.gamma_multiply(0.4);
+                text_color.gamma_multiply(0.4)
+            } else {
+                text_color
+            };
+            stack_ui
+                .painter()
+                .rect_filled(tab_rect, CornerRadius::same(4), bg);
+            stack_ui
+                .painter()
+                .with_clip_rect(tab_rect.shrink(4.0))
+                .text(
+                    tab_rect.shrink(4.0).min,
+                    egui::Align2::LEFT_TOP,
+                    label,
+                    egui::FontId::proportional(13.0),
+                    text_color,
+                );
 
             tab_x += tab_w + 2.0;
         }
@@ -505,8 +655,19 @@ impl<'a> DockArea<'a> {
                         .layout(Layout::top_down(Align::LEFT)),
                 );
                 content_ui.set_clip_rect(content_rect);
-                callbacks.renderer.render_component(&mut content_ui, active_child);
+                callbacks
+                    .renderer
+                    .render_component(&mut content_ui, active_child);
             }
+        }
+
+        // Активная вкладка тянется — её содержимое остаётся "прозрачной версией"
+        if children.get(*active).is_some_and(|c| drag.is_dragged(c.id)) {
+            stack_ui.painter().rect_filled(
+                content_rect,
+                CornerRadius::same(4),
+                stack_ui.style().visuals.panel_fill.gamma_multiply(0.7),
+            );
         }
 
         // Drop-зона над content_rect → встроить как вкладку (Center) или разбить в Split (края)
@@ -514,22 +675,31 @@ impl<'a> DockArea<'a> {
             if let Some(pointer) = stack_ui.input(|i| i.pointer.hover_pos()) {
                 if content_rect.contains(pointer) {
                     let edge = Self::edge_for_pointer(content_rect, pointer);
-                    *ghost = Some((Self::ghost_rect(content_rect, edge), edge));
-                    if stack_ui.input(|i| i.pointer.any_released()) {
-                        if let Some(dragged) = drag.dragged.as_ref() {
-                            if let Some(active_child) = children.get(*active) {
-                                if dragged.id != active_child.id {
-                                    (callbacks.on_drop)(dragged, active_child, edge);
-                                } else if edge != DropEdge::Center {
-                                    // Если потянули активную вкладку этого же стека к краю —
-                                    // отделяем её в Split рядом с другой вкладкой этого стека.
-                                    if let Some(other) = children.iter().find(|c| c.id != dragged.id) {
-                                        (callbacks.on_drop)(dragged, other, edge);
-                                    }
-                                }
-                            }
+                    let dragged_id = drag.dragged.as_ref().map(|d| d.id);
+                    let own_stack =
+                        dragged_id.is_some_and(|id| children.iter().any(|c| c.id == id));
+
+                    // Своя вкладка: центр — no-op (иначе ghost "сам в себя"),
+                    // края — отделить в Split рядом с любой другой вкладкой этого стека.
+                    // Чужая вкладка: целимся в активную страницу.
+                    let target = if own_stack {
+                        if edge == DropEdge::Center {
+                            None
+                        } else {
+                            children.iter().find(|c| Some(c.id) != dragged_id)
                         }
-                        drag.cancel();
+                    } else {
+                        children.get(*active)
+                    };
+
+                    if let Some(target) = target {
+                        *ghost = Some((Self::ghost_rect(content_rect, edge), edge));
+                        if stack_ui.input(|i| i.pointer.any_released()) {
+                            if let Some(dragged) = drag.dragged.as_ref() {
+                                (callbacks.on_drop)(dragged, target, edge);
+                            }
+                            drag.cancel();
+                        }
                     }
                 }
             }

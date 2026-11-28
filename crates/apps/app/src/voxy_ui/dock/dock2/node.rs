@@ -44,12 +44,18 @@ pub enum ComponentKind {
     Profile,
     GroupProfile(u64),
     Voice,
+    #[cfg(not(target_arch = "wasm32"))]
     Camera,
+    #[cfg(target_os = "linux")]
     Screen,
     UiKit,
-    MediaPlayer { chat_id: Option<u64> },
+    MediaPlayer {
+        chat_id: Option<u64>,
+    },
     /// Контейнер — может содержать другие компоненты (2-3 уровень вложенности)
-    Container { title: String },
+    Container {
+        title: String,
+    },
 }
 
 impl Component {
@@ -90,7 +96,9 @@ impl Component {
             ComponentKind::Profile => "Профиль".into(),
             ComponentKind::GroupProfile(id) => format!("Группа #{id}"),
             ComponentKind::Voice => "Голос / Звонок".into(),
+            #[cfg(not(target_arch = "wasm32"))]
             ComponentKind::Camera => "Камера".into(),
+            #[cfg(target_os = "linux")]
             ComponentKind::Screen => "Экран".into(),
             ComponentKind::UiKit => "Гайдлайн".into(),
             ComponentKind::MediaPlayer { .. } => "Плеер".into(),

@@ -132,7 +132,11 @@ pub struct DockRenderer<'a> {
 }
 
 impl<'a> crate::voxy_ui::dock::dock2::area::ComponentRenderer for DockRenderer<'a> {
-    fn render_component(&mut self, ui: &mut egui::Ui, component: &mut crate::voxy_ui::dock::dock2::node::Component) {
+    fn render_component(
+        &mut self,
+        ui: &mut egui::Ui,
+        component: &mut crate::voxy_ui::dock::dock2::node::Component,
+    ) {
         self.render_component_content(ui, component);
     }
 }
@@ -146,7 +150,12 @@ impl<'a> DockRenderer<'a> {
                 Self::collect_chat_events(self.state);
             }
             ComponentKind::ChatThread(chat_id) => {
-                show_single_chat_thread_screen(ui, &mut self.state.chats, &mut self.state.data, *chat_id);
+                show_single_chat_thread_screen(
+                    ui,
+                    &mut self.state.chats,
+                    &mut self.state.data,
+                    *chat_id,
+                );
                 Self::collect_chat_events(self.state);
             }
             ComponentKind::Notifications => {
@@ -180,7 +189,7 @@ impl<'a> DockRenderer<'a> {
             ComponentKind::Camera => self.state.camera.ui(ui, self.media),
             #[cfg(target_os = "linux")]
             ComponentKind::Screen => self.state.screen.ui(ui, self.media),
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             ComponentKind::Screen => {
                 ui.label("Экран не поддерживается на этой платформе");
             }
@@ -219,11 +228,8 @@ impl<'a> DockRenderer<'a> {
 
             // Имитация видео-области
             let video_rect = ui.available_rect_before_wrap().shrink(8.0);
-            ui.painter().rect_filled(
-                video_rect,
-                8,
-                egui::Color32::from_rgb(20, 20, 28),
-            );
+            ui.painter()
+                .rect_filled(video_rect, 8, egui::Color32::from_rgb(20, 20, 28));
             ui.painter().text(
                 video_rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -259,20 +265,14 @@ impl<'a> DockRenderer<'a> {
                     bar_rect.min,
                     egui::Vec2::new(bar_rect.width(), bar_h),
                 );
-                ui.painter().rect_filled(
-                    bar,
-                    4,
-                    egui::Color32::from_rgb(60, 60, 80),
-                );
+                ui.painter()
+                    .rect_filled(bar, 4, egui::Color32::from_rgb(60, 60, 80));
                 let filled = egui::Rect::from_min_size(
                     bar.min,
                     egui::Vec2::new(bar.width() * progress, bar_h),
                 );
-                ui.painter().rect_filled(
-                    filled,
-                    4,
-                    egui::Color32::from_rgb(120, 120, 200),
-                );
+                ui.painter()
+                    .rect_filled(filled, 4, egui::Color32::from_rgb(120, 120, 200));
             });
 
             ui.add_space(4.0);
@@ -375,11 +375,20 @@ impl VoxyApp {
                 self.state.chats.active_nav = crate::voxy_ui::BottomNavTab::Servers;
                 self.dock.add_to_main(Component::new(ComponentKind::Chats));
             }
+            // Панель звонка — отдельный split справа, а не вкладка рядом с чатами
+            AppScreen::Voice => self.open_voice_split(),
             other => {
                 let target = Component::from_screen(&other);
                 self.dock.add_to_main(target);
             }
         }
+    }
+
+    /// Показать панель звонка split-ом (или активировать, если она уже открыта).
+    fn open_voice_split(&mut self) {
+        self.state.show_guideline_overlay = false;
+        self.dock
+            .open_as_split(0.6, Component::new(ComponentKind::Voice));
     }
 
     fn open_chat_thread(&mut self, chat_id: u64, _available_w: f32) {
@@ -438,7 +447,8 @@ impl VoxyApp {
             }
             ScreenNavAction::OpenGroupProfile(chat_id) => {
                 self.state.show_guideline_overlay = false;
-                self.dock.push_to_main(Component::new(ComponentKind::GroupProfile(chat_id)));
+                self.dock
+                    .push_to_main(Component::new(ComponentKind::GroupProfile(chat_id)));
             }
             ScreenNavAction::StartCall { chat_id, title } => {
                 self.state.data.start_call(chat_id, title, now_secs);
@@ -458,10 +468,9 @@ impl VoxyApp {
                         .start_server_call(channel_id, title, now_secs);
                     self.state.data.joined_voice_channel_id = Some(channel_id);
                     self.media.request_audio_connect();
-                } else {
-                    self.state.show_guideline_overlay = false;
-                    self.dock.add_to_main(Component::new(ComponentKind::Voice));
                 }
+                // Панель звонка — split и при новом звонке, и при возврате в канал
+                self.open_voice_split();
             }
             ScreenNavAction::OpenPreferences => {
                 self.state.data.popup_context_rect = None;
@@ -806,13 +815,25 @@ impl eframe::App for VoxyApp {
 
                 let tab_switch: RefCell<Option<usize>> = RefCell::new(None);
                 // Drop: (dragged_component_clone, target_id, edge)
-                let drop_requests: RefCell<Vec<(crate::voxy_ui::dock::dock2::node::Component, crate::voxy_ui::dock::context::TabId, crate::voxy_ui::dock::dock2::area::DropEdge)>> = RefCell::new(Vec::new());
+                let drop_requests: RefCell<
+                    Vec<(
+                        crate::voxy_ui::dock::dock2::node::Component,
+                        crate::voxy_ui::dock::context::TabId,
+                        crate::voxy_ui::dock::dock2::area::DropEdge,
+                    )>,
+                > = RefCell::new(Vec::new());
 
                 let on_tab_click: &dyn Fn(usize) = &|idx| {
                     *tab_switch.borrow_mut() = Some(idx);
                 };
-                let on_drop: &dyn Fn(&crate::voxy_ui::dock::dock2::node::Component, &crate::voxy_ui::dock::dock2::node::Component, crate::voxy_ui::dock::dock2::area::DropEdge) = &|dragged, target, edge| {
-                    drop_requests.borrow_mut().push((dragged.clone(), target.id, edge));
+                let on_drop: &dyn Fn(
+                    &crate::voxy_ui::dock::dock2::node::Component,
+                    &crate::voxy_ui::dock::dock2::node::Component,
+                    crate::voxy_ui::dock::dock2::area::DropEdge,
+                ) = &|dragged, target, edge| {
+                    drop_requests
+                        .borrow_mut()
+                        .push((dragged.clone(), target.id, edge));
                 };
 
                 let mut renderer = DockRenderer {
