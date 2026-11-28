@@ -37,10 +37,10 @@ members = [
 [profile.dev.package.sqlx-macros]
 opt-level = 3
 
-[profile.release]
-lto = "fat"
-codegen-units = 1
-opt-level = 3
+# [profile.release]
+# lto = "fat"
+# codegen-units = 1
+# opt-level = 3
 
 [profile.bench]
 lto = "fat"
@@ -85,8 +85,10 @@ service_framework = { path = "crates/libs/service_framework", default-features =
 # External repos (git-based)
 # ─────────────────────────────────────────────────────────────
 # vibraudio = { git = "ssh://git@github.com/grapple228/vibraudio.git", features = [], branch = "dev" }
-vibraudio = { path = "crates/libs/vibraudio/crates/libs/vibraudio", features = []}
-vibravidio = { path = "crates/libs/vibravidio/crates/libs/vibravidio", features = []}
+vibraudio = { path = "crates/libs/vibraudio/crates/libs/vibraudio", features = [
+] }
+vibravidio = { path = "crates/libs/vibravidio/crates/libs/vibravidio", features = [
+] }
 
 # ─── "My" external crates (crates.io) ───
 grapple_utils = { version = "0.2", features = ["b64", "b58", "cuuid"] }
