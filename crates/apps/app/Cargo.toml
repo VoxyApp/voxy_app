@@ -59,6 +59,7 @@ serde_bytes = { workspace = true }
 #Other
 crossfire = { workspace = true }
 rustc-hash = { workspace = true }
+indexmap = "2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["sync"] }
 

@@ -507,7 +507,7 @@ pub fn show_search_overlay_drawer(
                                 .cloned()
                                 .unwrap_or_default();
                             let hits: Vec<_> = msgs
-                                .into_iter()
+                                .into_values()
                                 .filter(|m| {
                                     q.is_empty()
                                         || m.text.to_lowercase().contains(&q)
@@ -577,7 +577,7 @@ pub fn show_search_overlay_drawer(
                                     .messages_by_chat
                                     .get(&chat.id)
                                     .and_then(|list| {
-                                        list.iter().find(|m| {
+                                        list.values().find(|m| {
                                             !q.is_empty()
                                                 && m.text.to_lowercase().contains(&q)
                                         })
@@ -646,7 +646,7 @@ pub fn show_search_overlay_drawer(
                             for srv in &dm.servers {
                                 for ch in &srv.channels {
                                     if let Some(msgs) = srv.messages_by_channel.get(&ch.id) {
-                                        for m in msgs {
+                                        for m in msgs.values() {
                                             let hit = q.is_empty()
                                                 || m.text.to_lowercase().contains(&q)
                                                 || m.author.to_lowercase().contains(&q)

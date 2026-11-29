@@ -1,11 +1,14 @@
+use lib_protocol::identifiers::MessageId;
+
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{
     PresenceStatus, TransferState, VoxyButton, VoxyTextInput, WaveformStyle, voxy_audio_waveform,
     voxy_presence_avatar, voxy_status_tag,
 };
 use crate::voxy_ui::data_manager::{
-    BottomNavTab, ChatMessageItem, ChatPreview, ChatTab, DataManager, MessageAttachment,
-    PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind,
+    BottomNavTab, ChatMessageItem, ChatPreview, ChatTab, ConvKey, DataManager, MessageAttachment,
+    PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind, ViewFrame,
+    ViewKey, ViewReport,
 };
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::{
@@ -23,7 +26,7 @@ pub struct ChatsScreenState {
     pub attach_menu_chat_id: Option<u64>,
     pub staged_files: Vec<(String, String)>,
     pub draft_message: String,
-    pub playing_voice_msg_id: Option<u64>,
+    pub playing_voice_msg_id: Option<MessageId>,
     pub open_settings_requested: bool,
     pub requested_search_context: Option<SearchContext>,
     pub open_group_profile_id: Option<u64>,
@@ -149,9 +152,7 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                                 ui, state, dm, &theme, false,
                                             );
                                         } else {
-                                            show_active_dialog_column(
-                                                ui, state, dm, &theme, false,
-                                            );
+                                            show_active_dialog_column(ui, state, dm, &theme, false);
                                         }
                                     },
                                 );
@@ -165,9 +166,7 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                                 ui, state, dm, &theme, true,
                                             );
                                         } else {
-                                            show_active_dialog_column(
-                                                ui, state, dm, &theme, true,
-                                            );
+                                            show_active_dialog_column(ui, state, dm, &theme, true);
                                         }
                                     },
                                 );
@@ -265,7 +264,9 @@ fn show_in_screen_user_popup(
     // Выравниваем карточку рядом с позицией клика (anchor_pos), если она задана
     let left_pad = popup
         .anchor_pos
-        .map(|[ax, _]| (ax - ui.min_rect().left() - 120.0).clamp(0.0, (ui.available_width() - 320.0).max(0.0)))
+        .map(|[ax, _]| {
+            (ax - ui.min_rect().left() - 120.0).clamp(0.0, (ui.available_width() - 320.0).max(0.0))
+        })
         .unwrap_or(0.0);
 
     ui.horizontal(|ui| {
@@ -363,13 +364,8 @@ fn show_in_screen_user_popup(
 
 pub fn show_embedded_file_preview_pane(_ui: &mut Ui, _dm: &mut DataManager, _theme: &VoxyTheme) {}
 
-
 /// Попап-предпросмотр фото и видео поверх текущего экрана (без блокировок контекста)
-fn show_video_overlay_in_screen(
-    ui: &mut Ui,
-    dm: &mut DataManager,
-    theme: &VoxyTheme,
-) {
+fn show_video_overlay_in_screen(ui: &mut Ui, dm: &mut DataManager, theme: &VoxyTheme) {
     let mut close_media = false;
     if let Some(preview) = dm.file_preview.as_mut() {
         match preview.kind {
@@ -397,7 +393,8 @@ fn show_video_overlay_in_screen(
                                     .color(theme.text_highlight),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked() {
+                                if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked()
+                                {
                                     close_media = true;
                                 }
                             });
@@ -433,15 +430,21 @@ fn show_video_overlay_in_screen(
                             } else {
                                 "Играть"
                             };
-                            if ui.add(VoxyButton::new(play_lbl).primary().small()).clicked() {
+                            if ui
+                                .add(VoxyButton::new(play_lbl).primary().small())
+                                .clicked()
+                            {
                                 preview.video_playing = !preview.video_playing;
                             }
                             let (bar_r, _) = ui.allocate_exact_size(
                                 Vec2::new((ui.available_width() - 64.0).max(60.0), 6.0),
                                 Sense::hover(),
                             );
-                            ui.painter()
-                                .rect_filled(bar_r, CornerRadius::same(3), theme.bg_element);
+                            ui.painter().rect_filled(
+                                bar_r,
+                                CornerRadius::same(3),
+                                theme.bg_element,
+                            );
                             ui.painter().rect_filled(
                                 Rect::from_min_size(
                                     bar_r.min,
@@ -485,7 +488,8 @@ fn show_video_overlay_in_screen(
                                 preview.image_zoom = (preview.image_zoom + 0.25).min(2.5);
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked() {
+                                if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked()
+                                {
                                     close_media = true;
                                 }
                             });
@@ -496,7 +500,8 @@ fn show_video_overlay_in_screen(
                             .id_salt(("popup_image_scroll", ui.id()))
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                let w = (ui.available_width() - 8.0).max(200.0) * preview.image_zoom;
+                                let w =
+                                    (ui.available_width() - 8.0).max(200.0) * preview.image_zoom;
                                 let h = (w * 0.42).clamp(110.0, 220.0);
                                 let (img_r, _) =
                                     ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
@@ -528,11 +533,7 @@ fn show_video_overlay_in_screen(
 }
 
 /// Попап «О группе» поверх текущего экрана (без перестроения сетки окон)
-fn show_group_profile_overlay_in_screen(
-    ui: &mut Ui,
-    dm: &mut DataManager,
-    theme: &VoxyTheme,
-) {
+fn show_group_profile_overlay_in_screen(ui: &mut Ui, dm: &mut DataManager, theme: &VoxyTheme) {
     let Some(gid) = dm.group_profile_overlay_chat_id else {
         return;
     };
@@ -597,11 +598,7 @@ fn show_group_profile_overlay_in_screen(
 }
 
 /// Попап звонка поверх чата с кнопкой «Свернуть звонок» для возврата в чат
-fn show_call_popup_over_chat(
-    ui: &mut Ui,
-    dm: &mut DataManager,
-    theme: &VoxyTheme,
-) {
+fn show_call_popup_over_chat(ui: &mut Ui, dm: &mut DataManager, theme: &VoxyTheme) {
     if !dm.call.active || !dm.call.overlay_over_chat {
         return;
     }
@@ -640,7 +637,10 @@ fn show_call_popup_over_chat(
                     );
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(VoxyButton::new("Завершить").danger().small()).clicked() {
+                    if ui
+                        .add(VoxyButton::new("Завершить").danger().small())
+                        .clicked()
+                    {
                         hangup_call = true;
                     }
                     if ui.add(VoxyButton::new("Свернуть звонок").small()).clicked() {
@@ -670,16 +670,11 @@ fn show_call_popup_over_chat(
                                 PresenceStatus::Online
                             },
                         );
-                        ui.label(
-                            RichText::new(p)
-                                .size(11.5)
-                                .strong()
-                                .color(if is_spk {
-                                    theme.accent_light
-                                } else {
-                                    theme.text_primary
-                                }),
-                        );
+                        ui.label(RichText::new(p).size(11.5).strong().color(if is_spk {
+                            theme.accent_light
+                        } else {
+                            theme.text_primary
+                        }));
                         let _ = idx;
                     });
                 }
@@ -787,8 +782,8 @@ fn show_chat_list_column(
             );
             if s_resp.clicked() {
                 state.requested_search_context = Some(SearchContext::ChatList);
-                                let cr = ui.clip_rect();
-                                dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                let cr = ui.clip_rect();
+                dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
             }
         });
     });
@@ -904,8 +899,8 @@ fn show_servers_list_column(
             );
             if s_resp.clicked() {
                 state.requested_search_context = Some(SearchContext::Servers);
-                                            let cr = ui.clip_rect();
-                                            dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                let cr = ui.clip_rect();
+                dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
             }
         });
     });
@@ -933,8 +928,11 @@ fn show_servers_list_column(
                             if selected {
                                 ui.painter().rect_filled(row_r, theme.radius, theme.bg_card);
                             } else if resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(row_r, theme.radius, Palette::WHITE_ALPHA_03);
+                                ui.painter().rect_filled(
+                                    row_r,
+                                    theme.radius,
+                                    Palette::WHITE_ALPHA_03,
+                                );
                             }
 
                             let av_c = Pos2::new(row_r.left() + 26.0, row_r.center().y);
@@ -1083,7 +1081,11 @@ fn show_servers_list_column(
                                             Sense::click(),
                                         );
                                         if active {
-                                            ui.painter().rect_filled(r, theme.radius, theme.bg_card);
+                                            ui.painter().rect_filled(
+                                                r,
+                                                theme.radius,
+                                                theme.bg_card,
+                                            );
                                         } else if resp.hovered() {
                                             ui.painter().rect_filled(
                                                 r,
@@ -1166,8 +1168,10 @@ fn show_servers_list_column(
                                             theme.text_highlight,
                                         );
                                         if resp.clicked() {
-                                            state.start_server_call =
-                                                Some((ch.id, format!("{} • {}", srv_name, ch.name)));
+                                            state.start_server_call = Some((
+                                                ch.id,
+                                                format!("{} • {}", srv_name, ch.name),
+                                            ));
                                         }
 
                                         let mut users_to_show = ch.active_users.clone();
@@ -1178,21 +1182,33 @@ fn show_servers_list_column(
                                                 }
                                             }
                                         }
-                                        let mut picked_voice_user: Option<(String, [f32; 2])> = None;
-                                        let mut picked_voice_user: Option<(String, [f32; 2])> = None;
+                                        let mut picked_voice_user: Option<(String, [f32; 2])> =
+                                            None;
+                                        let mut picked_voice_user: Option<(String, [f32; 2])> =
+                                            None;
                                         for u in users_to_show {
                                             let is_spk = active_v
                                                 && active_speaker.as_deref() == Some(u.as_str());
                                             let (row_r, u_resp) = ui.allocate_exact_size(
-                                                Vec2::new((ui.available_width() - 18.0).max(80.0), 24.0),
+                                                Vec2::new(
+                                                    (ui.available_width() - 18.0).max(80.0),
+                                                    24.0,
+                                                ),
                                                 Sense::click(),
                                             );
                                             let draw_r = egui::Rect::from_min_size(
                                                 egui::Pos2::new(row_r.left() + 18.0, row_r.top()),
-                                                Vec2::new((row_r.width() - 18.0).max(60.0), row_r.height()),
+                                                Vec2::new(
+                                                    (row_r.width() - 18.0).max(60.0),
+                                                    row_r.height(),
+                                                ),
                                             );
                                             if u_resp.hovered() {
-                                                ui.painter().rect_filled(draw_r, CornerRadius::same(7), theme.bg_hover);
+                                                ui.painter().rect_filled(
+                                                    draw_r,
+                                                    CornerRadius::same(7),
+                                                    theme.bg_hover,
+                                                );
                                                 ui.painter().rect_stroke(
                                                     draw_r,
                                                     CornerRadius::same(7),
@@ -1200,10 +1216,17 @@ fn show_servers_list_column(
                                                     StrokeKind::Inside,
                                                 );
                                             }
-                                            let av_c = egui::Pos2::new(draw_r.left() + 13.0, draw_r.center().y);
+                                            let av_c = egui::Pos2::new(
+                                                draw_r.left() + 13.0,
+                                                draw_r.center().y,
+                                            );
                                             ui.painter().circle_filled(av_c, 9.0, theme.bg_avatar);
                                             if is_spk {
-                                                ui.painter().circle_stroke(av_c, 9.5, Stroke::new(1.5, theme.status_online));
+                                                ui.painter().circle_stroke(
+                                                    av_c,
+                                                    9.5,
+                                                    Stroke::new(1.5, theme.status_online),
+                                                );
                                             }
                                             let init: String = u.chars().take(2).collect();
                                             ui.painter().text(
@@ -1233,7 +1256,7 @@ fn show_servers_list_column(
                                         if let Some((uname, pos)) = picked_voice_user {
                                             dm.inspect_user_at(&uname, Some(pos));
                                         }
-                                        
+
                                         ui.add_space(4.0);
                                     }
                                 });
@@ -1339,7 +1362,8 @@ fn draw_chat_conversation_pane(
                             if sr_resp.clicked() {
                                 state.requested_search_context = Some(SearchContext::Servers);
                                 let cr = ui.clip_rect();
-                                dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                                dm.popup_context_rect =
+                                    Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
                             }
                         });
                     } else {
@@ -1380,9 +1404,11 @@ fn draw_chat_conversation_pane(
                                     });
                                 } else if is_group {
                                     ui.label(
-                                        RichText::new(format!("{members_count} участников • профиль группы"))
-                                            .size(11.0)
-                                            .color(theme.text_muted),
+                                        RichText::new(format!(
+                                            "{members_count} участников • профиль группы"
+                                        ))
+                                        .size(11.0)
+                                        .color(theme.text_muted),
                                     );
                                 } else {
                                     ui.label(
@@ -1392,11 +1418,13 @@ fn draw_chat_conversation_pane(
                                             "был(а) недавно"
                                         })
                                         .size(11.0)
-                                        .color(if is_online {
-                                            Color32::from_rgb(0x6b, 0x9e, 0x82)
-                                        } else {
-                                            theme.text_muted
-                                        }),
+                                        .color(
+                                            if is_online {
+                                                Color32::from_rgb(0x6b, 0x9e, 0x82)
+                                            } else {
+                                                theme.text_muted
+                                            },
+                                        ),
                                     );
                                 }
                             })
@@ -1447,9 +1475,11 @@ fn draw_chat_conversation_pane(
                                 theme.text_primary,
                             );
                             if sr_resp.clicked() {
-                                state.requested_search_context = Some(SearchContext::SingleChat(chat_id));
+                                state.requested_search_context =
+                                    Some(SearchContext::SingleChat(chat_id));
                                 let cr = ui.clip_rect();
-                                dm.popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                                dm.popup_context_rect =
+                                    Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
                             }
                         });
                     }
@@ -1510,82 +1540,15 @@ fn draw_chat_conversation_pane(
                 Vec2::new(inner_w, scroll_h),
                 Layout::top_down(Align::Min),
                 |ui| {
-                    ScrollArea::vertical()
-                        .id_salt((
-                            "unified_chat_feed_scroll",
-                            is_server_channel,
-                            ctx_num_id,
-                            ui.id(),
-                        ))
-                        .stick_to_bottom(true)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if is_server_channel {
-                                if srv_idx < dm.servers.len() {
-                                    let msgs = dm.servers[srv_idx]
-                                        .messages_by_channel
-                                        .get(&ch_id)
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    let mut toggle_rx: Option<(u64, ReactionKind)> = None;
-                                    for msg in &msgs {
-                                        if let Some(kind) =
-                                            draw_message_bubble(ui, state, dm, msg, theme)
-                                        {
-                                            toggle_rx = Some((msg.id, kind));
-                                        }
-                                        ui.add_space(6.0);
-                                    }
-                                    if let Some((msg_id, kind)) = toggle_rx {
-                                        if let Some(list) = dm.servers[srv_idx]
-                                            .messages_by_channel
-                                            .get_mut(&ch_id)
-                                        {
-                                            if let Some(m) =
-                                                list.iter_mut().find(|m| m.id == msg_id)
-                                            {
-                                                apply_reaction_toggle(&mut m.reactions, kind);
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                let msgs = dm
-                                    .messages_by_chat
-                                    .get(&chat_id)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                if msgs.is_empty() {
-                                    ui.add_space(24.0);
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new("Нет сообщений в этом чате.")
-                                                .color(theme.text_muted),
-                                        );
-                                    });
-                                } else {
-                                    let mut reaction_toggle: Option<(u64, ReactionKind)> = None;
-                                    for msg in &msgs {
-                                        if let Some(kind) =
-                                            draw_message_bubble(ui, state, dm, msg, theme)
-                                        {
-                                            reaction_toggle = Some((msg.id, kind));
-                                        }
-                                        ui.add_space(6.0);
-                                    }
-                                    if let Some((msg_id, kind)) = reaction_toggle {
-                                        if let Some(list) = dm.messages_by_chat.get_mut(&chat_id)
-                                        {
-                                            if let Some(m) =
-                                                list.iter_mut().find(|m| m.id == msg_id)
-                                            {
-                                                apply_reaction_toggle(&mut m.reactions, kind);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        });
+                    let conv = if is_server_channel {
+                        ConvKey::Channel {
+                            server_idx: srv_idx,
+                            channel_id: ch_id,
+                        }
+                    } else {
+                        ConvKey::Chat(chat_id)
+                    };
+                    draw_message_feed(ui, state, dm, theme, conv, ctx_num_id, is_server_channel);
                 },
             );
 
@@ -1613,12 +1576,18 @@ fn draw_chat_conversation_pane(
                     Layout::top_down(Align::Min),
                     |ui| {
                         egui::ScrollArea::horizontal()
-                            .id_salt(("unified_staged_hscroll", ui.id(), ctx_num_id, is_server_channel))
+                            .id_salt((
+                                "unified_staged_hscroll",
+                                ui.id(),
+                                ctx_num_id,
+                                is_server_channel,
+                            ))
                             .max_height(staged_box_h)
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                    for (idx, (fname, fsize)) in staged_snapshot.iter().enumerate() {
+                                    for (idx, (fname, fsize)) in staged_snapshot.iter().enumerate()
+                                    {
                                         Frame::new()
                                             .fill(theme.bg_element)
                                             .stroke(Stroke::new(1.0, theme.border_subtle))
@@ -1632,7 +1601,11 @@ fn draw_chat_conversation_pane(
                                                             .color(theme.text_primary),
                                                     );
                                                     if ui
-                                                        .add(egui::Button::new("×").small().frame(false))
+                                                        .add(
+                                                            egui::Button::new("×")
+                                                                .small()
+                                                                .frame(false),
+                                                        )
                                                         .clicked()
                                                     {
                                                         remove_idx = Some(idx);
@@ -1687,7 +1660,10 @@ fn draw_chat_conversation_pane(
                                             .color(theme.text_highlight),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.add(VoxyButton::new("Закрыть").ghost().small()).clicked() {
+                                        if ui
+                                            .add(VoxyButton::new("Закрыть").ghost().small())
+                                            .clicked()
+                                        {
                                             state.attach_menu_chat_id = None;
                                             state.attach_menu_open = false;
                                         }
@@ -1703,17 +1679,31 @@ fn draw_chat_conversation_pane(
                                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                                             for up in &dm.upload_queue {
                                                 if !matches!(up.state, TransferState::Failed) {
-                                                    let lbl = format!("{} • {}", up.name, up.size_label);
-                                                    if ui.add(VoxyButton::new(lbl).small()).clicked() {
-                                                        picked_file = Some((up.name.clone(), up.size_label.clone()));
+                                                    let lbl =
+                                                        format!("{} • {}", up.name, up.size_label);
+                                                    if ui
+                                                        .add(VoxyButton::new(lbl).small())
+                                                        .clicked()
+                                                    {
+                                                        picked_file = Some((
+                                                            up.name.clone(),
+                                                            up.size_label.clone(),
+                                                        ));
                                                     }
                                                 }
                                             }
                                             for m in &dm.media_gallery {
                                                 if !m.failed {
-                                                    let lbl = format!("{} • {}", m.name, m.size_label);
-                                                    if ui.add(VoxyButton::new(lbl).small()).clicked() {
-                                                        picked_file = Some((m.name.clone(), m.size_label.clone()));
+                                                    let lbl =
+                                                        format!("{} • {}", m.name, m.size_label);
+                                                    if ui
+                                                        .add(VoxyButton::new(lbl).small())
+                                                        .clicked()
+                                                    {
+                                                        picked_file = Some((
+                                                            m.name.clone(),
+                                                            m.size_label.clone(),
+                                                        ));
                                                     }
                                                 }
                                             }
@@ -1834,95 +1824,34 @@ fn draw_chat_conversation_pane(
                         .unwrap_or_default()
                 };
 
-                if is_server_channel {
-                    if srv_idx < dm.servers.len() {
-                        if files.is_empty() {
-                            let id = dm.next_msg_id;
-                            dm.next_msg_id += 1;
-                            dm.servers[srv_idx]
-                                .messages_by_channel
-                                .entry(ch_id)
-                                .or_default()
-                                .push(ChatMessageItem {
-                                    id,
-                                    author: "Вы".into(),
-                                    is_own: true,
-                                    text,
-                                    timestamp: "Сейчас".into(),
-                                    attachment: None,
-                                    reactions: vec![],
-                                });
-                        } else {
-                            for (i, (fname, fsize)) in files.into_iter().enumerate() {
-                                let id = dm.next_msg_id;
-                                dm.next_msg_id += 1;
-                                dm.servers[srv_idx]
-                                    .messages_by_channel
-                                    .entry(ch_id)
-                                    .or_default()
-                                    .push(ChatMessageItem {
-                                        id,
-                                        author: "Вы".into(),
-                                        is_own: true,
-                                        text: if i == 0 {
-                                            text.clone()
-                                        } else {
-                                            fname.clone()
-                                        },
-                                        timestamp: "Сейчас".into(),
-                                        attachment: Some(MessageAttachment::File {
-                                            name: fname,
-                                            size_label: fsize,
-                                        }),
-                                        reactions: vec![],
-                                    });
-                            }
-                        }
+                let conv = if is_server_channel {
+                    ConvKey::Channel {
+                        server_idx: srv_idx,
+                        channel_id: ch_id,
                     }
                 } else {
+                    ConvKey::Chat(chat_id)
+                };
+                if !is_server_channel {
                     dm.push_mention_notifications(chat_id, &dm.profile.full_name.clone(), &text);
+                }
 
-                    if files.is_empty() {
-                        let id = dm.next_msg_id;
-                        dm.next_msg_id += 1;
-                        dm.messages_by_chat
-                            .entry(chat_id)
-                            .or_default()
-                            .push(ChatMessageItem {
-                                id,
-                                author: "Вы".into(),
-                                is_own: true,
-                                text: text.clone(),
-                                timestamp: "Сейчас".into(),
-                                attachment: None,
-                                reactions: vec![],
-                            });
-                    } else {
-                        for (i, (fname, fsize)) in files.into_iter().enumerate() {
-                            let id = dm.next_msg_id;
-                            dm.next_msg_id += 1;
-                            dm.messages_by_chat
-                                .entry(chat_id)
-                                .or_default()
-                                .push(ChatMessageItem {
-                                    id,
-                                    author: "Вы".into(),
-                                    is_own: true,
-                                    text: if i == 0 {
-                                        text.clone()
-                                    } else {
-                                        fname.clone()
-                                    },
-                                    timestamp: "Сейчас".into(),
-                                    attachment: Some(MessageAttachment::File {
-                                        name: fname,
-                                        size_label: fsize,
-                                    }),
-                                    reactions: vec![],
-                                });
-                        }
+                // Сообщение уходит через менеджер: он назначает id и кладёт его в окно тех
+                // панелей, которые сейчас внизу этой ленты.
+                if files.is_empty() {
+                    dm.push_message(conv, |id| own_message(id, text.clone(), None));
+                } else {
+                    for (i, (fname, fsize)) in files.into_iter().enumerate() {
+                        let body = if i == 0 { text.clone() } else { fname.clone() };
+                        let attachment = MessageAttachment::File {
+                            name: fname,
+                            size_label: fsize,
+                        };
+                        dm.push_message(conv, |id| own_message(id, body, Some(attachment)));
                     }
+                }
 
+                if !is_server_channel {
                     if let Some(chat) = dm.chats.iter_mut().find(|c| c.id == chat_id) {
                         if !chat.is_typing {
                             chat.preview_text = text;
@@ -2050,8 +1979,14 @@ fn show_active_dialog_column(
         .map(|c| c.title.clone())
         .unwrap_or_else(|| "Диалог".into());
     let is_online = active_chat_info.as_ref().map(|c| c.online).unwrap_or(false);
-    let is_typing = active_chat_info.as_ref().map(|c| c.is_typing).unwrap_or(false);
-    let is_group = active_chat_info.as_ref().map(|c| c.is_group).unwrap_or(false);
+    let is_typing = active_chat_info
+        .as_ref()
+        .map(|c| c.is_typing)
+        .unwrap_or(false);
+    let is_group = active_chat_info
+        .as_ref()
+        .map(|c| c.is_group)
+        .unwrap_or(false);
     let members_count = active_chat_info
         .as_ref()
         .map(|c| c.members.len())
@@ -2093,11 +2028,7 @@ fn draw_reaction_pill(
     } else {
         theme.bg_card
     };
-    let stroke_col = if mine {
-        accent_c
-    } else {
-        theme.border_subtle
-    };
+    let stroke_col = if mine { accent_c } else { theme.border_subtle };
     Frame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0, stroke_col))
@@ -2111,21 +2042,13 @@ fn draw_reaction_pill(
                     ui.painter(),
                     ir,
                     kind.icon(),
-                    if mine {
-                        accent_c
-                    } else {
-                        theme.text_primary
-                    },
+                    if mine { accent_c } else { theme.text_primary },
                 );
-                ui.label(
-                    RichText::new(format!("{count}"))
-                        .size(11.0)
-                        .color(if mine {
-                            theme.text_highlight
-                        } else {
-                            theme.text_primary
-                        }),
-                );
+                ui.label(RichText::new(format!("{count}")).size(11.0).color(if mine {
+                    theme.text_highlight
+                } else {
+                    theme.text_primary
+                }));
             });
         })
         .response
@@ -2147,12 +2070,7 @@ fn apply_reaction_toggle(reactions: &mut Vec<(ReactionKind, u32, bool)>, kind: R
     }
 }
 
-fn render_rich_message_text(
-    ui: &mut Ui,
-    dm: &mut DataManager,
-    text: &str,
-    theme: &VoxyTheme,
-) {
+fn render_rich_message_text(ui: &mut Ui, dm: &mut DataManager, text: &str, theme: &VoxyTheme) {
     let my_handle = dm
         .profile
         .username
@@ -2160,14 +2078,12 @@ fn render_rich_message_text(
         .trim_start_matches('@')
         .to_lowercase();
     let mut clicked_handle: Option<(String, [f32; 2])> = None;
-    let has_mention = text.split_whitespace().any(|w| w.starts_with('@') && w.len() > 1);
+    let has_mention = text
+        .split_whitespace()
+        .any(|w| w.starts_with('@') && w.len() > 1);
 
     if !has_mention {
-        ui.label(
-            RichText::new(text)
-                .size(13.0)
-                .color(theme.text_primary),
-        );
+        ui.label(RichText::new(text).size(13.0).color(theme.text_primary));
         return;
     }
 
@@ -2187,16 +2103,13 @@ fn render_rich_message_text(
                         clean.clone()
                     };
 
-                    let lbl = egui::Label::new(
-                        RichText::new(word)
-                            .strong()
-                            .size(13.0)
-                            .color(if is_me_alias {
-                                theme.status_online
-                            } else {
-                                theme.accent_light
-                            }),
-                    );
+                    let lbl = egui::Label::new(RichText::new(word).strong().size(13.0).color(
+                        if is_me_alias {
+                            theme.status_online
+                        } else {
+                            theme.accent_light
+                        },
+                    ));
                     let resp = ui.add(lbl.sense(Sense::click()));
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2212,11 +2125,7 @@ fn render_rich_message_text(
                         clicked_handle = Some((target_lookup, [p.x, p.y]));
                     }
                 } else {
-                    ui.label(
-                        RichText::new(word)
-                            .size(13.0)
-                            .color(theme.text_primary),
-                    );
+                    ui.label(RichText::new(word).size(13.0).color(theme.text_primary));
                 }
             }
         });
@@ -2226,6 +2135,150 @@ fn render_rich_message_text(
         dm.inspect_user_at(&handle, Some(pos));
     }
 }
+fn own_message(
+    id: MessageId,
+    text: String,
+    attachment: Option<MessageAttachment>,
+) -> ChatMessageItem {
+    ChatMessageItem {
+        id,
+        author: "Вы".into(),
+        is_own: true,
+        text,
+        timestamp: "Сейчас".into(),
+        attachment,
+        reactions: vec![],
+    }
+}
+
+/// Невидимый проход: измеряет сообщения окон, у которых ещё нет высоты, с той же шириной
+/// переноса строк, что и при настоящей отрисовке, и пересчитывает спейсеры.
+fn measure_unseen_messages(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+    key: ViewKey,
+    frame: &mut ViewFrame,
+) {
+    if frame.messages().all(|m| dm.is_height_known(key, m.id)) {
+        return;
+    }
+    let width = if frame.content_width > 0.0 {
+        frame.content_width
+    } else {
+        (ui.available_width() - 12.0).max(1.0)
+    };
+    let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(width, 100_000.0));
+    let mut probe = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("message_measure_pass")
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min))
+            .invisible(),
+    );
+    let mut measured: Vec<(MessageId, f32)> = Vec::new();
+    for msg in frame.messages() {
+        if dm.is_height_known(key, msg.id) {
+            continue;
+        }
+        let top = probe.cursor().min.y;
+        draw_message_bubble(&mut probe, state, dm, msg, theme);
+        probe.add_space(6.0);
+        measured.push((msg.id, probe.cursor().min.y - top));
+    }
+    dm.record_heights(key, &measured);
+    dm.refresh_message_view(key, frame);
+}
+
+/// Лента сообщений на оконной модели: рисуются три окна (pre, current, post), а вокруг них —
+/// спейсеры, благодаря которым полоса прокрутки выглядит как у длинного чата.
+/// Логика окон — в `DataManager::{begin,end}_message_view` (см. `voxy_ui::messages`).
+fn draw_message_feed(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    theme: &VoxyTheme,
+    conv: ConvKey,
+    ctx_num_id: u64,
+    is_server_channel: bool,
+) {
+    let key: ViewKey = (conv, ctx_num_id);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let now = ui.input(|i| i.time);
+    let mut frame = dm.begin_message_view(key, pass, now, ui.available_width());
+    // Ещё не виденные сообщения измеряем до отрисовки: так спейсеры и компенсация прокрутки
+    // точны, и лента не прыгает, когда в окна входит новая часть истории.
+    measure_unseen_messages(ui, state, dm, theme, key, &mut frame);
+
+    let mut area = ScrollArea::vertical()
+        .id_salt((
+            "unified_chat_feed_scroll",
+            is_server_channel,
+            ctx_num_id,
+            ui.id(),
+        ))
+        .stick_to_bottom(true)
+        .auto_shrink([false, false]);
+    if let Some(offset) = frame.scroll_to.take() {
+        area = area.vertical_scroll_offset(offset);
+    }
+
+    let mut positions = std::mem::take(&mut frame.positions);
+    let mut toggle: Option<(MessageId, ReactionKind)> = None;
+    let mut content_w = 0.0;
+    let output = area.show(ui, |ui| {
+        // Координаты сообщений считаем от верха контента — они не зависят от прокрутки.
+        let origin = ui.cursor().min.y;
+        let width = ui.available_width();
+        content_w = width;
+
+        if frame.above_px > 0.0 {
+            ui.allocate_space(Vec2::new(width, frame.above_px));
+        }
+        if frame.is_empty {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Нет сообщений в этом чате.").color(theme.text_muted));
+            });
+        }
+        for msg in frame.messages() {
+            let top = ui.cursor().min.y - origin;
+            if let Some(kind) = draw_message_bubble(ui, state, dm, msg, theme) {
+                toggle = Some((msg.id, kind));
+            }
+            ui.add_space(6.0);
+            positions.push((msg.id, top, ui.cursor().min.y - origin));
+        }
+        if frame.below_px > 0.0 {
+            ui.allocate_space(Vec2::new(width, frame.below_px));
+        }
+    });
+
+    let needs_frame = dm.end_message_view(
+        key,
+        ViewReport {
+            positions,
+            offset: output.state.offset.y,
+            viewport_h: output.inner_rect.height(),
+            content_h: output.content_size.y,
+            content_w,
+        },
+    );
+    // Реакция меняет главную копию и только то окно, где лежит сообщение.
+    if let Some((id, kind)) = toggle {
+        dm.update_message(conv, id, |m| apply_reaction_toggle(&mut m.reactions, kind));
+    }
+    if needs_frame {
+        // Компенсация прокрутки применяется на следующем кадре.
+        ui.ctx().request_repaint();
+    }
+    if dm.history_pending() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
 fn draw_message_bubble(
     ui: &mut Ui,
     state: &mut ChatsScreenState,

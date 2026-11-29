@@ -352,6 +352,7 @@ dependencies = [
  "futures",
  "grapple_utils",
  "hello_egui",
+ "indexmap 2.14.2",
  "lib_common",
  "lib_crypto",
  "lib_media",

@@ -1,7 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use indexmap::IndexMap;
+use rustc_hash::FxHashMap;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use lib_protocol::identifiers::{IdUuid, MessageId};
 
 use crate::voxy_ui::components::TransferState;
 use crate::voxy_ui::components::icons::VoxyIcon;
+use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::Color32;
 
@@ -161,7 +167,6 @@ pub struct EmbeddedSurfaceRect {
     pub parent_rect: Option<[f32; 4]>,
 }
 
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PaneContextState {
     pub draft: String,
@@ -234,7 +239,9 @@ impl FilePreviewState {
                     )
                 }
             }
-            PreviewMediaKind::Image => format!("Изображение: {name} • {size_label} • 1920x1080 RGBA"),
+            PreviewMediaKind::Image => {
+                format!("Изображение: {name} • {size_label} • 1920x1080 RGBA")
+            }
             PreviewMediaKind::Video => format!("Видеоролик: {name} • {size_label} • 1080p 60 FPS"),
         };
 
@@ -277,9 +284,258 @@ pub enum MessageAttachment {
     },
 }
 
+// ---------------------------------------------------------------------------
+// Оконная лента сообщений. Логика окон, высот и компенсации прокрутки — в
+// `voxy_ui::messages` (чистый код с тестами); здесь — владение данными и рассылка
+// уведомлений тем панелям, которые держат нужное окно.
+// ---------------------------------------------------------------------------
+
+/// Беседа с лентой сообщений.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum ConvKey {
+    Chat(u64),
+    Channel { server_idx: usize, channel_id: u64 },
+}
+
+/// Вью ленты: беседа + контекст панели (один чат может быть открыт в нескольких панелях).
+pub type ViewKey = (ConvKey, u64);
+
+type MessageMaster = Master<MessageId, ChatMessageItem>;
+
+/// Сколько "воображаемых" сообщений рисует полоса прокрутки над загруженной историей,
+/// пока на сервере есть более старые: полоса выглядит как у длинного чата.
+const FAKE_HISTORY_MESSAGES: f32 = 60.0;
+
+// Мок "сервера": у некоторых бесед длинная история, которая подгружается страницами.
+const MOCK_HISTORY_TOTAL: usize = 3000;
+const MOCK_FIRST_PAGE: usize = 40;
+const MOCK_OLDER_PAGE: usize = 40;
+const MOCK_LATENCY_SECS: f64 = 0.25;
+const MOCK_ID_BASE: u128 = 1_000_000;
+
+/// Сколько истории ещё "лежит на сервере" и идёт ли её загрузка.
+#[derive(Clone, Copy, Debug)]
+struct MockHistory {
+    seeded: bool,
+    remaining: usize,
+    ready_at: Option<f64>,
+}
+
+impl MockHistory {
+    fn new() -> Self {
+        Self {
+            seeded: false,
+            remaining: MOCK_HISTORY_TOTAL,
+            ready_at: None,
+        }
+    }
+}
+
+/// Состояние одной панели ленты. Живёт, пока панель рисуется; перестала рисоваться —
+/// удаляется (`prune_message_views`), и менеджер больше её не уведомляет.
+pub struct MessageView {
+    conv: ConvKey,
+    view: WindowView<ChatMessageItem>,
+    heights: HeightCache<MessageId>,
+    tracker: ScrollTracker<MessageId>,
+    /// Первое видимое сообщение прошлого кадра — по нему выбираются окна.
+    anchor: Option<MessageId>,
+    scroll_to: Option<f32>,
+    fake_above_px: f32,
+    content_width: f32,
+    /// Смещение прокрутки, с которым egui начнёт следующий кадр.
+    offset_eff: Option<f32>,
+    /// Модельная координата якоря (по кэшу высот) на конец прошлого кадра: по её изменению
+    /// до отрисовки видно, насколько сдвинулся контент над якорем (пришла история и т.п.).
+    anchor_model_y: Option<(MessageId, f32)>,
+    /// Сдвиг, скомпенсированный в начале текущего кадра.
+    applied_shift: f32,
+    /// Переиспользуемый буфер отчёта кадра (чтобы не аллоцировать каждый кадр).
+    positions: Vec<(MessageId, f32, f32)>,
+    last_frame: u64,
+}
+
+impl MessageView {
+    fn new(conv: ConvKey) -> Self {
+        Self {
+            conv,
+            view: WindowView::new(),
+            heights: HeightCache::default(),
+            tracker: ScrollTracker::default(),
+            anchor: None,
+            scroll_to: None,
+            fake_above_px: 0.0,
+            content_width: 0.0,
+            offset_eff: None,
+            anchor_model_y: None,
+            applied_shift: 0.0,
+            positions: Vec::new(),
+            last_frame: 0,
+        }
+    }
+}
+
+/// Всё, что нужно нарисовать за кадр: окна и размеры спейсеров вокруг них.
+pub struct ViewFrame {
+    /// pre → current → post (`None` — такого окна нет).
+    pub windows: [Option<Arc<MessageWindow<ChatMessageItem>>>; 3],
+    /// Высота над окнами: "воображаемая" история + загруженные, но не удерживаемые сообщения.
+    pub above_px: f32,
+    /// Высота под окнами (загруженные сообщения, не попавшие в окна).
+    pub below_px: f32,
+    /// Явное смещение прокрутки (компенсация сдвига контента).
+    pub scroll_to: Option<f32>,
+    /// В беседе ещё нет сообщений.
+    pub is_empty: bool,
+    /// Идёт подгрузка более старых сообщений.
+    pub loading_older: bool,
+    /// Пустой буфер для отчёта кадра: `(id, top, bottom)` в координатах контента.
+    pub positions: Vec<(MessageId, f32, f32)>,
+    /// Ширина содержимого ленты на прошлом кадре (0 — ещё неизвестна). Нужна, чтобы
+    /// измерить новые сообщения с той же шириной переноса строк, что и при отрисовке.
+    pub content_width: f32,
+    /// Невязка компенсации с прошлого кадра (без предсказанного сдвига).
+    residual_scroll: Option<f32>,
+}
+
+impl ViewFrame {
+    /// Сообщения всех окон по порядку.
+    pub fn messages(&self) -> impl Iterator<Item = &Arc<ChatMessageItem>> {
+        self.windows.iter().flatten().flat_map(|w| w.iter_filled())
+    }
+}
+
+/// Отчёт об отрисованном кадре для [`DataManager::end_message_view`].
+pub struct ViewReport {
+    pub positions: Vec<(MessageId, f32, f32)>,
+    pub offset: f32,
+    pub viewport_h: f32,
+    pub content_h: f32,
+    /// Ширина содержимого ленты (внутри `ScrollArea`).
+    pub content_w: f32,
+}
+
+fn master_ref<'a>(
+    chats: &'a FxHashMap<u64, MessageMaster>,
+    servers: &'a [ServerItem],
+    conv: ConvKey,
+) -> Option<&'a MessageMaster> {
+    match conv {
+        ConvKey::Chat(id) => chats.get(&id),
+        ConvKey::Channel {
+            server_idx,
+            channel_id,
+        } => servers
+            .get(server_idx)?
+            .messages_by_channel
+            .get(&channel_id),
+    }
+}
+
+fn master_mut<'a>(
+    chats: &'a mut FxHashMap<u64, MessageMaster>,
+    servers: &'a mut [ServerItem],
+    conv: ConvKey,
+    create: bool,
+) -> Option<&'a mut MessageMaster> {
+    match conv {
+        ConvKey::Chat(id) => {
+            if create {
+                Some(chats.entry(id).or_default())
+            } else {
+                chats.get_mut(&id)
+            }
+        }
+        ConvKey::Channel {
+            server_idx,
+            channel_id,
+        } => {
+            let map = &mut servers.get_mut(server_idx)?.messages_by_channel;
+            if create {
+                Some(map.entry(channel_id).or_default())
+            } else {
+                map.get_mut(&channel_id)
+            }
+        }
+    }
+}
+
+/// Id следующего сообщения. Мок: последний id + 1. В реальном приложении id приходит с сервера.
+fn next_message_id(master: &MessageMaster) -> MessageId {
+    let last = master
+        .last()
+        .map(|(id, _)| id.as_uuid().as_u128())
+        .unwrap_or(MOCK_ID_BASE);
+    MessageId::from_u128(last + 1)
+}
+
+fn mock_message_id(n: usize) -> MessageId {
+    MessageId::from_u128(MOCK_ID_BASE + 1 + n as u128)
+}
+
+/// Случайное сообщение для мок-истории.
+fn mock_message(rng: &mut SimpleRng, id: MessageId, is_channel: bool) -> ChatMessageItem {
+    const CHAT_AUTHORS: [&str; 6] = [
+        "Аня Соколова",
+        "Избранное",
+        "Кирилл Петров",
+        "Дмитрий Волков",
+        "Вадим Морозов",
+        "Макс Ковалёв",
+    ];
+    const CHANNEL_AUTHORS: [&str; 5] = [
+        "Кирилл Петров",
+        "Аня Соколова",
+        "Дмитрий Волков",
+        "Вадим Морозов",
+        "Избранное",
+    ];
+    let (authors, own_idx): (&[&str], usize) = if is_channel {
+        (&CHANNEL_AUTHORS, 4)
+    } else {
+        (&CHAT_AUTHORS, 1)
+    };
+    let author_idx = rng.range(0, authors.len());
+    let hour = 9 + rng.range(0, 14);
+    let minute = rng.range(0, 60);
+    let text = rng.random_text();
+    let (attachment, reactions) = if is_channel {
+        (None, Vec::new())
+    } else {
+        let attachment = if rng.range(0, 10) < 2 {
+            Some(MessageAttachment::File {
+                name: format!("file_{}.bin", rng.range(0, 500)),
+                size_label: format!("{} KB", rng.range(1, 500)),
+            })
+        } else if rng.range(0, 15) < 1 {
+            Some(MessageAttachment::VoiceNote {
+                duration_secs: rng.range(5, 61) as u32,
+                samples: vec![0.2, 0.5, 0.7],
+            })
+        } else {
+            None
+        };
+        let reactions = if rng.range(0, 5) == 0 {
+            vec![(ReactionKind::Like, rng.range(1, 6) as u32, true)]
+        } else {
+            Vec::new()
+        };
+        (attachment, reactions)
+    };
+    ChatMessageItem {
+        id,
+        author: authors[author_idx].into(),
+        is_own: author_idx == own_idx,
+        text,
+        timestamp: format!("{hour:02}:{minute:02}"),
+        attachment,
+        reactions,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ChatMessageItem {
-    pub id: u64,
+    pub id: MessageId,
     pub author: String,
     pub is_own: bool,
     pub text: String,
@@ -419,7 +675,7 @@ pub struct ServerItem {
     pub badge: String,
     pub members_online: u32,
     pub channels: Vec<ServerChannel>,
-    pub messages_by_channel: HashMap<u64, Vec<ChatMessageItem>>,
+    pub messages_by_channel: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -470,11 +726,83 @@ impl Default for ActiveCallState {
     }
 }
 
+/// Simple xorshift PRNG for deterministic-ish random message generation.
+/// Seeded from system time; no external dependency required.
+pub struct SimpleRng {
+    state: u64,
+}
+
+impl SimpleRng {
+    pub fn new() -> Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0xDEAD_BEEF_CAFE_BABE);
+        Self {
+            state: seed.wrapping_mul(0x9E3779B97F4A7C15),
+        }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.state = x;
+        x
+    }
+
+    pub fn range(&mut self, min: usize, max: usize) -> usize {
+        if min >= max {
+            return min;
+        }
+        let span = max - min;
+        min + ((self.next_u64() as usize) % span)
+    }
+
+    pub fn word(&mut self) -> String {
+        let len = self.range(4, 21);
+        // Mix of Cyrillic and Latin to look like chat noise
+        let consonants = [
+            "б", "в", "г", "д", "ж", "з", "к", "л", "м", "н", "п", "р", "с", "т", "ф", "х", "ц",
+            "ч", "ш", "щ", "b", "c", "d", "f", "g", "h", "k", "l", "m", "n", "p", "r", "s", "t",
+            "v", "w", "x", "z",
+        ];
+        let vowels = [
+            "а", "е", "ё", "и", "о", "у", "ы", "э", "ю", "я", "a", "e", "i", "o", "u", "y",
+        ];
+        let mut s = String::with_capacity(len);
+        for i in 0..len {
+            if i % 2 == 0 {
+                s.push_str(consonants[self.range(0, consonants.len())]);
+            } else {
+                s.push_str(vowels[self.range(0, vowels.len())]);
+            }
+        }
+        s
+    }
+
+    pub fn random_text(&mut self) -> String {
+        let word_count = self.range(3, 101);
+        let mut words: Vec<String> = Vec::with_capacity(word_count);
+        for _ in 0..word_count {
+            words.push(self.word());
+        }
+        words.join(" ")
+    }
+}
+
+impl Default for SimpleRng {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct DataManager {
     pub auth: AuthState,
     pub profile: UserProfile,
     pub chats: Vec<ChatPreview>,
-    pub messages_by_chat: HashMap<u64, Vec<ChatMessageItem>>,
+    pub messages_by_chat: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>>,
     pub selected_chat_id: Option<u64>,
     pub next_msg_id: u64,
     pub contacts: Vec<ContactItem>,
@@ -487,8 +815,8 @@ pub struct DataManager {
     pub local_search_query: String,
     pub local_file_chat_id: Option<u64>,
     pub active_dialog_rect: Option<[f32; 4]>,
-    pub embedded_rects: std::collections::HashMap<String, [f32; 4]>,
-    pub pane_contexts: std::collections::HashMap<String, PaneContextState>,
+    pub embedded_rects: FxHashMap<String, [f32; 4]>,
+    pub pane_contexts: FxHashMap<String, PaneContextState>,
     pub active_surface_key: Option<String>,
     pub joined_voice_channel_id: Option<u64>,
     pub notifications: Vec<NotificationItem>,
@@ -503,464 +831,47 @@ pub struct DataManager {
     pub selected_server_id: Option<u64>,
     pub server_list_collapsed: bool,
     pub selected_server_channel_id: Option<u64>,
-    pub chat_drafts: std::collections::HashMap<u64, String>,
-    pub chat_staged_files: std::collections::HashMap<u64, Vec<(String, String)>>,
-    pub server_drafts: std::collections::HashMap<u64, String>,
-    pub channel_staged_files: std::collections::HashMap<u64, Vec<(String, String)>>,
+    pub chat_drafts: FxHashMap<u64, String>,
+    pub chat_staged_files: FxHashMap<u64, Vec<(String, String)>>,
+    pub server_drafts: FxHashMap<u64, String>,
+    pub channel_staged_files: FxHashMap<u64, Vec<(String, String)>>,
     pub call: ActiveCallState,
     pub inspected_user: Option<InspectedUserPopup>,
     pub inspect_seq: u64,
-    pub user_notes: HashMap<String, String>,
+    pub user_notes: FxHashMap<String, String>,
     pub file_preview: Option<FilePreviewState>,
     pub group_profile_overlay_chat_id: Option<u64>,
+    /// Панели ленты, которые сейчас рисуются (см. [`MessageView`]).
+    message_views: FxHashMap<ViewKey, MessageView>,
+    /// Мок "сервера": сколько истории ещё не загружено.
+    history: FxHashMap<ConvKey, MockHistory>,
 }
 
 impl Default for DataManager {
     fn default() -> Self {
-        let mut messages_by_chat = HashMap::new();
-        messages_by_chat.insert(
-            1,
-            vec![
-                ChatMessageItem {
-                    id: 1,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Привет @alex_dev! Тимлид сегодня распределил задачи на спринт: мне достались карточки участников и выравнивание вкладок, а тебе — поведение окон и плавная прокрутка.".into(),
-                    timestamp: "14:18".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 2, true), (ReactionKind::Fire, 1, false)],
-                },
-                ChatMessageItem {
-                    id: 2,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Привет @anya! Отличное распределение — я как раз привожу в порядок логику окон, чтобы при ресайзе ничего не прыгало и вкладки можно было свободно перетаскивать.".into(),
-                    timestamp: "14:21".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Heart, 2, true)],
-                },
-                ChatMessageItem {
-                    id: 3,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Записала голосовое с мыслями о том, как лучше сделать таймлайн под видео и подсказки при наведении на вложения в чате.".into(),
-                    timestamp: "14:25".into(),
-                    attachment: Some(MessageAttachment::VoiceNote {
-                        duration_secs: 18,
-                        samples: vec![
-                            0.25, 0.45, 0.72, 0.50, 0.88, 0.64, 0.35, 0.92, 0.76, 0.44, 0.82, 0.58,
-                            0.32, 0.68, 0.52, 0.28, 0.60, 0.42,
-                        ],
-                    }),
-                    reactions: vec![(ReactionKind::Rocket, 2, false), (ReactionKind::Like, 1, false)],
-                },
-                ChatMessageItem {
-                    id: 4,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Посмотри скриншот сетки — я поправила отступы между колонками и добавила аккуратный контраст для активных элементов.".into(),
-                    timestamp: "14:29".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "voxy_layout_preview.png".into(),
-                        size_label: "1.2 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Heart, 3, true), (ReactionKind::Fire, 1, false)],
-                },
-                ChatMessageItem {
-                    id: 5,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "И вот короткая запись того, как выглядит плавный переход между экранами и работа плеера при перемотке по шкале времени.".into(),
-                    timestamp: "14:33".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "voxy_ui_demo.mp4".into(),
-                        size_label: "14.2 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Rocket, 3, true), (ReactionKind::Fire, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 6,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Супер, @anya, всё смотрится цельно. Скину сюда ещё свежий JSON с токенами палитры, чтобы сверить оттенки.".into(),
-                    timestamp: "14:36".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "design-tokens.tokens.json".into(),
-                        size_label: "20.5 KB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Like, 2, true)],
-                },
-            ],
-        );
-        messages_by_chat.insert(
-            2,
-            vec![
-                ChatMessageItem {
-                    id: 10,
-                    author: "Кирилл Петров".into(),
-                    is_own: false,
-                    text: "Коллеги, тимлид распределил задачи по дизайн-системе: @anya — сетка и карточки, @dmitry — проверка ресайза, @alex_dev — встраивание и перетаскивание вкладок.".into(),
-                    timestamp: "11:05".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Fire, 3, true), (ReactionKind::Like, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 11,
-                    author: "Кирилл Петров".into(),
-                    is_own: false,
-                    text: "Обновил файл токенов — поправил оттенки карточек и границ для тёмной темы, загляните перед созвоном.".into(),
-                    timestamp: "11:14".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "design-tokens.tokens.json".into(),
-                        size_label: "20.5 KB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Like, 4, true), (ReactionKind::Rocket, 1, false)],
-                },
-                ChatMessageItem {
-                    id: 12,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Я уже проверила новые токены на превью макета — зелёный акцент и нейтральные поверхности не конфликтуют.".into(),
-                    timestamp: "11:20".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "voxy_layout_preview.png".into(),
-                        size_label: "1.2 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Heart, 3, true)],
-                },
-                ChatMessageItem {
-                    id: 13,
-                    author: "Дмитрий Волков".into(),
-                    is_own: false,
-                    text: "Погонял изменение размеров окна туда-сюда — приложил видео, где видно, что колонки больше не перескакивают рывками.".into(),
-                    timestamp: "11:26".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "resize_check.mp4".into(),
-                        size_label: "9.6 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Like, 2, false), (ReactionKind::Fire, 1, false)],
-                },
-                ChatMessageItem {
-                    id: 14,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Спасибо @dmitry и @kirill! Вечером соберёмся на десять минут и сверим оставшиеся детали по перетаскиванию чатов.".into(),
-                    timestamp: "11:31".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 2, true)],
-                },
-            ],
-        );
-        messages_by_chat.insert(
-            3,
-            vec![
-                ChatMessageItem {
-                    id: 15,
-                    author: "Вадим Морозов".into(),
-                    is_own: false,
-                    text: "Тимлид раздал задачи по аудио- и видеомодулю: @vadim — джиттер-буфер и шумоподавление, @alex_dev — синхронизация состояния звонка и выход из комнаты.".into(),
-                    timestamp: "Вчера 19:35".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Fire, 2, true)],
-                },
-                ChatMessageItem {
-                    id: 16,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Я обновил логику завершения звонка, чтобы при выходе экран звонка и активные индикаторы закрывались полностью. Кидаю черновик роутера кадров.".into(),
-                    timestamp: "Вчера 19:52".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "audio_dsp_engine.rs".into(),
-                        size_label: "2.4 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Rocket, 3, true), (ReactionKind::Like, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 17,
-                    author: "Вадим Морозов".into(),
-                    is_own: false,
-                    text: "Протестировал на 48kHz — голос идёт ровно, обводка говорящего срабатывает вовремя, прикладываю запись теста.".into(),
-                    timestamp: "Вчера 20:08".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "voice_test_48khz.mp4".into(),
-                        size_label: "11.8 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Like, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 18,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Отлично @vadim, завтра ещё проверим поведение при пустом голосовом канале и подключении нескольких участников.".into(),
-                    timestamp: "Вчера 20:15".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Heart, 1, true)],
-                },
-            ],
-        );
-        messages_by_chat.insert(
-            4,
-            vec![
-                ChatMessageItem {
-                    id: 20,
-                    author: "Макс Ковалёв".into(),
-                    is_own: false,
-                    text: "Привет @alex_dev! Тимлид попросил меня проверить анимации карточек и реакций, чтобы ничего не мерцало при наведении и клике.".into(),
-                    timestamp: "11:55".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 1, false)],
-                },
-                ChatMessageItem {
-                    id: 21,
-                    author: "Макс Ковалёв".into(),
-                    is_own: false,
-                    text: "Набросал схему плавности для карточек — посмотри, пожалуйста, и напиши, если где-то нужно сделать мягче.".into(),
-                    timestamp: "12:01".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "card_motion_spec.png".into(),
-                        size_label: "840 KB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Heart, 2, true), (ReactionKind::Fire, 1, false)],
-                },
-                ChatMessageItem {
-                    id: 22,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Понял @max, сейчас посмотрю схему и проверю на живых сообщениях с упоминаниями и реакциями.".into(),
-                    timestamp: "12:04".into(),
-                    attachment: None,
-                    reactions: vec![],
-                },
-            ],
-        );
-
-        let mut srv1_msgs = HashMap::new();
-        srv1_msgs.insert(
-            101,
-            vec![
-                ChatMessageItem {
-                    id: 501,
-                    author: "Кирилл Петров".into(),
-                    is_own: false,
-                    text: "Добро пожаловать на сервер Voxy Core! Здесь обсуждаем общую архитектуру клиента, синхронизацию вкладок и релизные планы.".into(),
-                    timestamp: "13:10".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Fire, 3, true), (ReactionKind::Like, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 502,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Подправила отступы в боковой панели серверов и проверила, что локальные попапы не перекрывают соседние колонки.".into(),
-                    timestamp: "13:14".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Heart, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 503,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Проверил переключение между чатами и вкладками — фокус и черновики теперь держатся отдельно для каждого окна.".into(),
-                    timestamp: "13:18".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 2, true)],
-                },
-                ChatMessageItem {
-                    id: 504,
-                    author: "Дмитрий Волков".into(),
-                    is_own: false,
-                    text: "Погонял нагрузочный сценарий с несколькими открытыми чатами и звонком — утечек памяти и подвисаний нет, @alex_dev можно закрывать тикет.".into(),
-                    timestamp: "13:24".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Rocket, 2, false)],
-                },
-            ],
-        );
-        srv1_msgs.insert(
-            102,
-            vec![
-                ChatMessageItem {
-                    id: 511,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Обновила палитру Espresso и токены дизайн-системы, @alex_dev проверь контраст текста на карточках сообщений.".into(),
-                    timestamp: "14:05".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "design-tokens.tokens.json".into(),
-                        size_label: "20.5 KB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Like, 5, true), (ReactionKind::Heart, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 512,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Собрала превью адаптивной раскладки для широких и узких окон:".into(),
-                    timestamp: "14:12".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "voxy_layout_preview.png".into(),
-                        size_label: "1.2 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Fire, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 513,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Контрасты отличные, зелёный акцент хорошо читается на тёмном фоне и не сливается со статусами.".into(),
-                    timestamp: "14:19".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 1, true)],
-                },
-                ChatMessageItem {
-                    id: 514,
-                    author: "Кирилл Петров".into(),
-                    is_own: false,
-                    text: "Зафиксировали эти токены как базовые для всех модальных окон и карточек участников.".into(),
-                    timestamp: "14:25".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Heart, 3, false)],
-                },
-            ],
-        );
-        srv1_msgs.insert(
-            103,
-            vec![
-                ChatMessageItem {
-                    id: 521,
-                    author: "Дмитрий Волков".into(),
-                    is_own: false,
-                    text: "Собрали кандидат релиза v0.2.4: исправлено мгновенное закрытие вкладки звонка и очистка списка говорящих в голосовом канале.".into(),
-                    timestamp: "15:00".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Rocket, 4, true)],
-                },
-                ChatMessageItem {
-                    id: 522,
-                    author: "Аня Соколова".into(),
-                    is_own: false,
-                    text: "Записала короткое видео с проверкой прокрутки, предпросмотра файлов и закрытия карточек по клику вне окна:".into(),
-                    timestamp: "15:08".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "voxy_ui_demo.mp4".into(),
-                        size_label: "14.2 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Fire, 3, false)],
-                },
-                ChatMessageItem {
-                    id: 523,
-                    author: "Кирилл Петров".into(),
-                    is_own: false,
-                    text: "Чек-лист по desktop и wasm32 пройден, @kirill и @alex_dev подтверждают готовность к тегу.".into(),
-                    timestamp: "15:16".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 3, true)],
-                },
-            ],
-        );
-
-        let mut srv2_msgs = HashMap::new();
-        srv2_msgs.insert(
-            201,
-            vec![
-                ChatMessageItem {
-                    id: 601,
-                    author: "Вадим Морозов".into(),
-                    is_own: false,
-                    text: "Подключил адаптивный джиттер-буфер для голосовых комнат, теперь при скачках пинга звук не рвётся.".into(),
-                    timestamp: "18:40".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Fire, 2, true)],
-                },
-                ChatMessageItem {
-                    id: 602,
-                    author: "Вадим Морозов".into(),
-                    is_own: false,
-                    text: "Выложил актуальную реализацию маршрутизатора аудиофреймов на ревью:".into(),
-                    timestamp: "18:45".into(),
-                    attachment: Some(MessageAttachment::File {
-                        name: "audio_dsp_engine.rs".into(),
-                        size_label: "2.4 MB".into(),
-                    }),
-                    reactions: vec![(ReactionKind::Rocket, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 603,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Посмотрел роутер — структура чистая, без лишних аллокаций на горячем пути.".into(),
-                    timestamp: "18:52".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 2, true)],
-                },
-            ],
-        );
-        srv2_msgs.insert(
-            202,
-            vec![
-                ChatMessageItem {
-                    id: 611,
-                    author: "Дмитрий Волков".into(),
-                    is_own: false,
-                    text: "Протестировал мультиплексирование потоков QUIC при 5% искусственной потери пакетов — переподключение занимает меньше 40 мс.".into(),
-                    timestamp: "19:02".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 3, false)],
-                },
-                ChatMessageItem {
-                    id: 612,
-                    author: "Кирилл Петров".into(),
-                    is_own: false,
-                    text: "Отлично, теперь медиапоток и управляющие события не блокируют друг друга в одном канале.".into(),
-                    timestamp: "19:09".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Fire, 2, true)],
-                },
-                ChatMessageItem {
-                    id: 613,
-                    author: "Вадим Морозов".into(),
-                    is_own: false,
-                    text: "Добавил автоматический сброс сессии при выходе из голосового канала, чтобы в списке участников не оставалось фантомов.".into(),
-                    timestamp: "19:14".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Heart, 2, false)],
-                },
-            ],
-        );
-        srv2_msgs.insert(
-            203,
-            vec![
-                ChatMessageItem {
-                    id: 621,
-                    author: "Вадим Морозов".into(),
-                    is_own: false,
-                    text: "Снял профили CPU и памяти на 48 kHz: нагрузка на ядро снизилась с 4.2% до 1.8%.".into(),
-                    timestamp: "19:20".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Fire, 3, true)],
-                },
-                ChatMessageItem {
-                    id: 622,
-                    author: "Дмитрий Волков".into(),
-                    is_own: false,
-                    text: "Сверил задержку end-to-end на Windows и Linux — стабильно укладываемся в 22 мс.".into(),
-                    timestamp: "19:27".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Rocket, 2, false)],
-                },
-                ChatMessageItem {
-                    id: 623,
-                    author: "Избранное".into(),
-                    is_own: true,
-                    text: "Закрепляем эти значения как целевой бенчмарк перед следующей итерацией.".into(),
-                    timestamp: "19:33".into(),
-                    attachment: None,
-                    reactions: vec![(ReactionKind::Like, 2, true)],
-                },
-            ],
-        );
-
-        let mut user_notes = HashMap::new();
+        let messages_by_chat: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>> =
+            FxHashMap::default();
+        let srv1_msgs: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>> =
+            FxHashMap::default();
+        let srv2_msgs: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>> =
+            FxHashMap::default();
+        // Мок "сервера": у этих бесед длинная история, она подгружается страницами.
+        let mut history = FxHashMap::default();
+        for id in [1, 2, 3, 4] {
+            history.insert(ConvKey::Chat(id), MockHistory::new());
+        }
+        for (server_idx, ids) in [(0, [101, 102, 103]), (1, [201, 202, 203])] {
+            for channel_id in ids {
+                history.insert(
+                    ConvKey::Channel {
+                        server_idx,
+                        channel_id,
+                    },
+                    MockHistory::new(),
+                );
+            }
+        }
+        let mut user_notes = FxHashMap::default();
         user_notes.insert(
             "Аня Соколова".into(),
             "Отвечает за дизайн-систему Espresso и UI-анимации.".into(),
@@ -1034,7 +945,9 @@ impl Default for DataManager {
                     receipt: ReadReceipt::None,
                     category: ChatTab::Work,
                     is_group: true,
-                    description: "Основной групповой чат команды дизайна и разработки интерфейса VOXY.".into(),
+                    description:
+                        "Основной групповой чат команды дизайна и разработки интерфейса VOXY."
+                            .into(),
                     members: vec![
                         GroupMember {
                             name: "Алексей Смирнов".into(),
@@ -1179,8 +1092,8 @@ impl Default for DataManager {
             local_search_query: String::new(),
             local_file_chat_id: None,
             active_dialog_rect: None,
-            embedded_rects: std::collections::HashMap::new(),
-            pane_contexts: std::collections::HashMap::new(),
+            embedded_rects: FxHashMap::default(),
+            pane_contexts: FxHashMap::default(),
             active_surface_key: None,
             joined_voice_channel_id: None,
             notifications: vec![
@@ -1279,7 +1192,6 @@ impl Default for DataManager {
                 },
             ],
 
-
             servers: vec![
                 ServerItem {
                     id: 1,
@@ -1361,10 +1273,7 @@ impl Default for DataManager {
                             name: "Stage Room".into(),
                             kind: ServerChannelKind::Voice,
                             unread: 0,
-                            active_users: vec![
-                                "Вадим Морозов".into(),
-                                "Дмитрий Волков".into(),
-                            ],
+                            active_users: vec!["Вадим Морозов".into(), "Дмитрий Волков".into()],
                         },
                         ServerChannel {
                             id: 205,
@@ -1380,16 +1289,18 @@ impl Default for DataManager {
             selected_server_id: None,
             server_list_collapsed: false,
             selected_server_channel_id: None,
-            chat_drafts: std::collections::HashMap::new(),
-            chat_staged_files: std::collections::HashMap::new(),
-            server_drafts: std::collections::HashMap::new(),
-            channel_staged_files: std::collections::HashMap::new(),
+            chat_drafts: FxHashMap::default(),
+            chat_staged_files: FxHashMap::default(),
+            server_drafts: FxHashMap::default(),
+            channel_staged_files: FxHashMap::default(),
             call: ActiveCallState::default(),
             inspected_user: None,
             inspect_seq: 0,
             user_notes,
             file_preview: None,
             group_profile_overlay_chat_id: None,
+            message_views: FxHashMap::default(),
+            history,
         }
     }
 }
@@ -1410,7 +1321,12 @@ impl DataManager {
     }
 
     pub fn try_verify_totp(&mut self) -> bool {
-        let digits: String = self.auth.totp_code.chars().filter(|c| c.is_ascii_digit()).collect();
+        let digits: String = self
+            .auth
+            .totp_code
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
         if digits.len() < 6 {
             self.auth.totp_error = Some("Введите 6-значный код TOTP".into());
             return false;
@@ -1464,6 +1380,7 @@ impl DataManager {
         self.file_preview = None;
         self.inspected_user = None;
         self.group_profile_overlay_chat_id = None;
+        self.message_views.clear();
     }
 
     pub fn push_mention_notifications(&mut self, chat_id: u64, author: &str, text: &str) {
@@ -1545,10 +1462,7 @@ impl DataManager {
     }
 
     pub fn start_call(&mut self, chat_id: u64, title: String, now_secs: f64) {
-        let parts = vec![
-            title.clone(),
-            "Вы".into(),
-        ];
+        let parts = vec![title.clone(), "Вы".into()];
         self.start_call_internal(chat_id, title, false, true, parts, now_secs);
     }
 
@@ -1600,7 +1514,13 @@ impl DataManager {
     pub fn inspect_user_at(&mut self, handle_or_name: &str, anchor: Option<[f32; 2]>) {
         let clean = handle_or_name.trim().trim_start_matches('@').to_lowercase();
         let is_self_user = clean == "me"
-            || clean == self.profile.username.trim().trim_start_matches('@').to_lowercase()
+            || clean
+                == self
+                    .profile
+                    .username
+                    .trim()
+                    .trim_start_matches('@')
+                    .to_lowercase()
             || clean == self.profile.full_name.to_lowercase();
         let contact = self.contacts.iter().find(|c| {
             c.name.to_lowercase() == clean
@@ -1616,16 +1536,14 @@ impl DataManager {
         let initials = if is_self_user {
             "ИЗ".into()
         } else {
-            contact
-                .map(|c| c.initials.clone())
-                .unwrap_or_else(|| {
-                    display_name
-                        .split_whitespace()
-                        .filter_map(|w| w.chars().next())
-                        .take(2)
-                        .collect::<String>()
-                        .to_uppercase()
-                })
+            contact.map(|c| c.initials.clone()).unwrap_or_else(|| {
+                display_name
+                    .split_whitespace()
+                    .filter_map(|w| w.chars().next())
+                    .take(2)
+                    .collect::<String>()
+                    .to_uppercase()
+            })
         };
         let username = contact
             .map(|c| c.username.clone())
@@ -1676,7 +1594,11 @@ impl DataManager {
             || trimmed.eq_ignore_ascii_case(&self.profile.full_name);
 
         if is_self {
-            if let Some(ch) = self.chats.iter().find(|c| !c.is_group && c.title == "Избранное") {
+            if let Some(ch) = self
+                .chats
+                .iter()
+                .find(|c| !c.is_group && c.title == "Избранное")
+            {
                 self.selected_chat_id = Some(ch.id);
                 return ch.id;
             }
@@ -1706,15 +1628,18 @@ impl DataManager {
                 }],
             });
             self.messages_by_chat.entry(fav_id).or_insert_with(|| {
-                vec![ChatMessageItem {
-                    id: self.next_msg_id,
+                let mut map = IndexMap::new();
+                let msg_id = MessageId::from_u128(self.next_msg_id as u128);
+                map.insert(msg_id, Arc::new(ChatMessageItem {
+                    id: msg_id,
                     author: "Избранное".into(),
                     is_own: true,
                     text: "Здесь удобно хранить личные заметки, черновики сообщений и ссылки на нужные файлы, чтобы быстро вернуться к ним во время работы.".into(),
                     timestamp: "Сегодня".into(),
                     attachment: None,
                     reactions: vec![(ReactionKind::Heart, 1, true)],
-                }]
+                }));
+                map
             });
             self.next_msg_id += 1;
             self.selected_chat_id = Some(fav_id);
@@ -1763,7 +1688,11 @@ impl DataManager {
                     name: trimmed.to_string(),
                     username: format!(
                         "@{}",
-                        trimmed.split_whitespace().next().unwrap_or("user").to_lowercase()
+                        trimmed
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("user")
+                            .to_lowercase()
                     ),
                     initials: init_str,
                     role: "Участник".into(),
@@ -1782,8 +1711,6 @@ impl DataManager {
         self.selected_chat_id = Some(new_id);
         new_id
     }
-
-
 
     pub fn selected_server_index(&self) -> Option<usize> {
         let sid = self.selected_server_id?;
@@ -1806,7 +1733,10 @@ impl DataManager {
             let min_y = r.min.y.max(p.min.y);
             let max_x = r.max.x.min(p.max.x).max(min_x);
             let max_y = r.max.y.min(p.max.y).max(min_y);
-            r = egui::Rect::from_min_max(egui::Pos2::new(min_x, min_y), egui::Pos2::new(max_x, max_y));
+            r = egui::Rect::from_min_max(
+                egui::Pos2::new(min_x, min_y),
+                egui::Pos2::new(max_x, max_y),
+            );
         }
         let arr = [r.min.x, r.min.y, r.max.x, r.max.y];
         self.embedded_rects.insert(key.to_string(), arr);
@@ -1826,7 +1756,595 @@ impl DataManager {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Оконная лента сообщений
+    // ------------------------------------------------------------------
+
+    /// Начало кадра ленты: подтягивает пришедшую историю, сдвигает окна под позицию
+    /// пользователя, считает спейсеры вокруг окон и, если нужно, просит у "сервера"
+    /// более старые сообщения. `frame` — номер кадра egui, `now` — время в секундах,
+    /// `width` — ширина ленты (высоты сообщений зависят от неё).
+    ///
+    /// Если в окнах есть ещё не измеренные сообщения, их стоит измерить до отрисовки и
+    /// вызвать [`DataManager::record_heights`] и [`DataManager::refresh_message_view`] —
+    /// тогда спейсеры и компенсация прокрутки будут точными и лента не прыгнет.
+    pub fn begin_message_view(
+        &mut self,
+        key: ViewKey,
+        frame: u64,
+        now: f64,
+        width: f32,
+    ) -> ViewFrame {
+        let conv = key.0;
+        self.poll_history(now);
+        self.prune_message_views(frame);
+        self.seed_mock_history(conv);
+
+        let loading_older = self
+            .history
+            .get(&conv)
+            .is_some_and(|h| h.ready_at.is_some());
+        let empty = MessageMaster::default();
+        let master = master_ref(&self.messages_by_chat, &self.servers, conv).unwrap_or(&empty);
+        let len = master.len();
+
+        let view = self
+            .message_views
+            .entry(key)
+            .or_insert_with(|| MessageView::new(conv));
+        view.last_frame = frame;
+        view.heights.set_width(width);
+
+        // Без якоря (вью только открыта) стоим на самом новом сообщении.
+        let anchor_idx = view
+            .anchor
+            .and_then(|id| master.get_index_of(&id))
+            .unwrap_or(len.saturating_sub(1));
+        view.view.sync(master, anchor_idx);
+
+        let mut out = ViewFrame {
+            windows: view.view.windows().clone(),
+            above_px: 0.0,
+            below_px: 0.0,
+            scroll_to: None,
+            is_empty: len == 0,
+            loading_older,
+            positions: std::mem::take(&mut view.positions),
+            content_width: view.content_width,
+            residual_scroll: view.scroll_to.take(),
+        };
+        self.layout_message_view(key, &mut out);
+
+        // Держим самое старое загруженное окно — пора запрашивать историю заранее.
+        let holds_oldest = out
+            .windows
+            .iter()
+            .flatten()
+            .next()
+            .is_some_and(|w| w.start_idx() == 0);
+        if holds_oldest && !out.is_empty {
+            self.request_older(conv, now);
+        }
+        out
+    }
+
+    /// Есть ли у сообщения измеренная высота (для данной вью и ширины ленты).
+    pub fn is_height_known(&self, key: ViewKey, id: MessageId) -> bool {
+        self.message_views
+            .get(&key)
+            .is_some_and(|v| v.heights.is_known(&id))
+    }
+
+    /// Запомнить высоты сообщений, измеренные до отрисовки.
+    pub fn record_heights(&mut self, key: ViewKey, heights: &[(MessageId, f32)]) {
+        if let Some(view) = self.message_views.get_mut(&key) {
+            for &(id, h) in heights {
+                view.heights.record(id, h);
+            }
+        }
+    }
+
+    /// Пересчитать спейсеры и компенсацию прокрутки по обновлённому кэшу высот.
+    pub fn refresh_message_view(&mut self, key: ViewKey, frame: &mut ViewFrame) {
+        self.layout_message_view(key, frame);
+    }
+
+    /// Спейсеры вокруг окон и сдвиг прокрутки, предсказанный до отрисовки.
+    fn layout_message_view(&mut self, key: ViewKey, frame: &mut ViewFrame) {
+        let conv = key.0;
+        let has_older = self.has_older_messages(conv);
+        let empty = MessageMaster::default();
+        let master = master_ref(&self.messages_by_chat, &self.servers, conv).unwrap_or(&empty);
+        let len = master.len();
+        let Some(view) = self.message_views.get_mut(&key) else {
+            return;
+        };
+
+        let (span_start, span_end) = view.view.span().unwrap_or((len, len));
+        view.fake_above_px = if has_older {
+            FAKE_HISTORY_MESSAGES * view.heights.avg()
+        } else {
+            0.0
+        };
+
+        // Контент над якорем мог измениться между кадрами (пришла страница истории,
+        // измерены новые сообщения, исчезла "воображаемая" зона). Компенсируем это сразу,
+        // до отрисовки — иначе один кадр ленты "прыгнет".
+        frame.scroll_to = frame.residual_scroll;
+        view.applied_shift = 0.0;
+        if let (Some((anchor_id, prev_model)), Some(offset)) =
+            (view.anchor_model_y, view.offset_eff)
+            && let Some(idx) = master.get_index_of(&anchor_id)
+        {
+            let model_now = view.fake_above_px + view.heights.range_height(master, 0, idx);
+            let delta = model_now - prev_model;
+            if delta.abs() > 0.5 {
+                view.applied_shift = delta;
+                frame.scroll_to = Some((offset + delta).max(0.0));
+            }
+        }
+
+        frame.above_px = view.fake_above_px + view.heights.range_height(master, 0, span_start);
+        frame.below_px = view.heights.range_height(master, span_end, len);
+    }
+
+    /// Конец кадра ленты: запоминает измеренные высоты, выбирает якорь и считает
+    /// компенсацию прокрутки для следующего кадра. `true` — компенсация назначена,
+    /// нужен ещё один кадр.
+    pub fn end_message_view(&mut self, key: ViewKey, report: ViewReport) -> bool {
+        let ViewReport {
+            mut positions,
+            offset,
+            viewport_h,
+            content_h,
+            content_w,
+        } = report;
+        let at_bottom = offset + viewport_h >= content_h - 1.0;
+        let master = master_ref(&self.messages_by_chat, &self.servers, key.0);
+        let Some(view) = self.message_views.get_mut(&key) else {
+            return false;
+        };
+        for &(id, top, bottom) in &positions {
+            view.heights.record(id, bottom - top);
+        }
+        let outcome = view
+            .tracker
+            .end_frame(&positions, offset, at_bottom, view.applied_shift);
+        let mut scroll_to = outcome.scroll_to;
+        // В "воображаемую" зону над историей не пускаем: прижимаем к первому реальному сообщению.
+        if view.fake_above_px > 0.0 && scroll_to.unwrap_or(offset) < view.fake_above_px - 0.5 {
+            scroll_to = Some(view.fake_above_px);
+        }
+        view.scroll_to = scroll_to;
+        view.content_width = content_w;
+        view.offset_eff = Some(scroll_to.unwrap_or(offset));
+        view.anchor = outcome.anchor;
+        // У низа ленту ведёт stick_to_bottom — предсказывать сдвиг там не нужно.
+        view.anchor_model_y = match (outcome.anchor, master) {
+            (Some(id), Some(master)) if !at_bottom => master.get_index_of(&id).map(|idx| {
+                (
+                    id,
+                    view.fake_above_px + view.heights.range_height(master, 0, idx),
+                )
+            }),
+            _ => None,
+        };
+        positions.clear();
+        view.positions = positions;
+        scroll_to.is_some()
+    }
+
+    /// Добавить сообщение в конец беседы. Id назначает менеджер. Уведомляются только панели,
+    /// у которых в окне есть место для этого сообщения (то есть те, что внизу ленты).
+    pub fn push_message(
+        &mut self,
+        conv: ConvKey,
+        build: impl FnOnce(MessageId) -> ChatMessageItem,
+    ) -> Option<MessageId> {
+        let master = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, true)?;
+        let id = next_message_id(master);
+        master.insert(id, Arc::new(build(id)));
+        let idx = master.len() - 1;
+        let master = &*master;
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.view.on_append(master, idx);
+        }
+        Some(id)
+    }
+
+    /// Изменить сообщение. Обновляется главная копия и только те окна, которые его содержат.
+    pub fn update_message(
+        &mut self,
+        conv: ConvKey,
+        id: MessageId,
+        edit: impl FnOnce(&mut ChatMessageItem),
+    ) -> bool {
+        let Some(master) = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, false)
+        else {
+            return false;
+        };
+        let Some(idx) = master.get_index_of(&id) else {
+            return false;
+        };
+        let Some((_, slot)) = master.get_index_mut(idx) else {
+            return false;
+        };
+        edit(Arc::make_mut(slot));
+        let updated = Arc::clone(slot);
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.view.on_update(idx, &updated);
+        }
+        true
+    }
+
+    /// Сколько сообщений загружено в беседе (главная копия).
+    pub fn message_count(&self, conv: ConvKey) -> usize {
+        master_ref(&self.messages_by_chat, &self.servers, conv).map_or(0, |m| m.len())
+    }
+
+    /// Есть ли на сервере более старые сообщения, чем загруженные.
+    pub fn has_older_messages(&self, conv: ConvKey) -> bool {
+        self.history.get(&conv).is_some_and(|h| h.remaining > 0)
+    }
+
+    /// Идёт ли подгрузка истории (чтобы UI перерисовывался, пока она не придёт).
+    pub fn history_pending(&self) -> bool {
+        self.history.values().any(|h| h.ready_at.is_some())
+    }
+
+    /// Панель, которую не рисовали в этом и прошлом кадре, считается закрытой:
+    /// её окна отбрасываются, менеджер перестаёт её уведомлять.
+    fn prune_message_views(&mut self, frame: u64) {
+        self.message_views
+            .retain(|_, v| v.last_frame.saturating_add(1) >= frame);
+    }
+
+    fn request_older(&mut self, conv: ConvKey, now: f64) {
+        if let Some(h) = self.history.get_mut(&conv)
+            && h.seeded
+            && h.remaining > 0
+            && h.ready_at.is_none()
+        {
+            h.ready_at = Some(now + MOCK_LATENCY_SECS);
+        }
+    }
+
+    fn poll_history(&mut self, now: f64) {
+        let ready: Vec<ConvKey> = self
+            .history
+            .iter()
+            .filter(|(_, h)| h.ready_at.is_some_and(|t| t <= now))
+            .map(|(k, _)| *k)
+            .collect();
+        for conv in ready {
+            self.load_older_page(conv);
+        }
+    }
+
+    /// Первое открытие беседы с мок-историей: приходят самые новые сообщения.
+    fn seed_mock_history(&mut self, conv: ConvKey) {
+        let Some(h) = self.history.get_mut(&conv) else {
+            return;
+        };
+        if h.seeded {
+            return;
+        }
+        h.seeded = true;
+        let Some(master) = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, true)
+        else {
+            return;
+        };
+        if !master.is_empty() {
+            // В беседе уже есть свои сообщения — истории "на сервере" нет.
+            h.remaining = 0;
+            return;
+        }
+        let page = MOCK_FIRST_PAGE.min(h.remaining);
+        h.remaining -= page;
+        let is_channel = matches!(conv, ConvKey::Channel { .. });
+        let mut rng = SimpleRng::new();
+        for n in h.remaining..h.remaining + page {
+            let id = mock_message_id(n);
+            master.insert(id, Arc::new(mock_message(&mut rng, id, is_channel)));
+        }
+    }
+
+    /// Пришла страница более старых сообщений: дописывается в начало главной копии.
+    /// Индексы сдвигаются, поэтому окна вью этой беседы перестраиваются от якоря.
+    fn load_older_page(&mut self, conv: ConvKey) {
+        let Some(h) = self.history.get_mut(&conv) else {
+            return;
+        };
+        h.ready_at = None;
+        let page = MOCK_OLDER_PAGE.min(h.remaining);
+        if page == 0 {
+            return;
+        }
+        let Some(master) = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, true)
+        else {
+            return;
+        };
+        h.remaining -= page;
+        let is_channel = matches!(conv, ConvKey::Channel { .. });
+        let mut rng = SimpleRng::new();
+        let mut merged = MessageMaster::with_capacity(page + master.len());
+        for n in h.remaining..h.remaining + page {
+            let id = mock_message_id(n);
+            merged.insert(id, Arc::new(mock_message(&mut rng, id, is_channel)));
+        }
+        merged.extend(master.drain(..));
+        *master = merged;
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.view.invalidate();
+        }
+    }
+
     pub fn unread_notifications_count(&self) -> usize {
         self.notifications.iter().filter(|n| n.unread).count()
+    }
+}
+
+#[cfg(test)]
+mod message_view_tests {
+    use super::*;
+
+    const CHAT: ConvKey = ConvKey::Chat(1);
+    const OTHER: ConvKey = ConvKey::Chat(2);
+    const KEY: ViewKey = (CHAT, 0);
+
+    fn item(id: MessageId, text: &str) -> ChatMessageItem {
+        ChatMessageItem {
+            id,
+            author: "тест".into(),
+            is_own: true,
+            text: text.into(),
+            timestamp: "сейчас".into(),
+            attachment: None,
+            reactions: Vec::new(),
+        }
+    }
+
+    fn last_text(frame: &ViewFrame) -> Option<String> {
+        frame.messages().last().map(|m| m.text.clone())
+    }
+
+    fn oldest_id(dm: &DataManager, conv: ConvKey) -> MessageId {
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, conv).expect("беседа есть");
+        *master.get_index(0).expect("не пусто").0
+    }
+
+    /// Пользователь прокрутил к самому старому загруженному сообщению.
+    fn scroll_to_oldest(dm: &mut DataManager, key: ViewKey) {
+        let id = oldest_id(dm, key.0);
+        dm.end_message_view(
+            key,
+            ViewReport {
+                positions: vec![(id, 0.0, 100.0)],
+                offset: 0.0,
+                viewport_h: 300.0,
+                content_h: 100_000.0,
+                content_w: 480.0,
+            },
+        );
+    }
+
+    #[test]
+    fn first_open_shows_newest_page_and_pretends_there_is_more() {
+        let mut dm = DataManager::default();
+        let frame = dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        assert!(!frame.is_empty);
+        assert_eq!(frame.messages().count(), MOCK_FIRST_PAGE);
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE);
+        assert!(dm.has_older_messages(CHAT));
+        assert!(
+            frame.above_px > 0.0,
+            "полоса прокрутки изображает длинную историю"
+        );
+        assert_eq!(frame.below_px, 0.0);
+    }
+
+    #[test]
+    fn empty_conversation_has_no_windows_and_no_fake_history() {
+        let mut dm = DataManager::default();
+        let key = (ConvKey::Chat(9999), 0);
+        let frame = dm.begin_message_view(key, 1, 0.0, 500.0);
+        assert!(frame.is_empty);
+        assert_eq!(frame.messages().count(), 0);
+        assert_eq!(frame.above_px, 0.0);
+    }
+
+    #[test]
+    fn new_message_is_placed_into_the_already_held_bottom_window() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+
+        let id = dm
+            .push_message(CHAT, |id| item(id, "новое сообщение"))
+            .expect("беседа есть");
+        // sync окна не пересобирает: сообщение могло попасть в кадр только через уведомление
+        let frame = dm.begin_message_view(KEY, 2, 0.0, 500.0);
+        assert_eq!(last_text(&frame).as_deref(), Some("новое сообщение"));
+        assert_eq!(frame.messages().count(), MOCK_FIRST_PAGE + 1);
+        assert_eq!(frame.messages().last().map(|m| m.id), Some(id));
+    }
+
+    #[test]
+    fn pushed_ids_keep_the_chronological_order() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        let a = dm.push_message(CHAT, |id| item(id, "a")).expect("есть");
+        let b = dm.push_message(CHAT, |id| item(id, "b")).expect("есть");
+        assert!(a.as_uuid() < b.as_uuid());
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        assert!(
+            master
+                .keys()
+                .zip(master.keys().skip(1))
+                .all(|(x, y)| x.as_uuid() < y.as_uuid())
+        );
+    }
+
+    #[test]
+    fn update_changes_master_and_the_window_that_holds_the_message() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        let id = dm.push_message(CHAT, |id| item(id, "до")).expect("есть");
+        dm.begin_message_view(KEY, 2, 0.0, 500.0);
+
+        assert!(dm.update_message(CHAT, id, |m| m.text = "после".into()));
+        let frame = dm.begin_message_view(KEY, 3, 0.0, 500.0);
+        assert_eq!(last_text(&frame).as_deref(), Some("после"));
+
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        assert_eq!(master.get(&id).map(|m| m.text.as_str()), Some("после"));
+        assert!(
+            !dm.update_message(CHAT, MessageId::from_u128(1), |_| {}),
+            "неизвестный id"
+        );
+    }
+
+    #[test]
+    fn update_does_not_touch_views_of_other_conversations() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        let other_key = (OTHER, 0);
+        let before = last_text(&dm.begin_message_view(other_key, 1, 0.0, 500.0));
+        let id = dm.push_message(CHAT, |id| item(id, "x")).expect("есть");
+        dm.update_message(CHAT, id, |m| m.text = "y".into());
+        let after = last_text(&dm.begin_message_view(other_key, 2, 0.0, 500.0));
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn view_that_stopped_drawing_is_dropped_and_no_longer_notified() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        assert!(dm.message_views.contains_key(&KEY));
+
+        // рисуется только другая панель
+        dm.begin_message_view((OTHER, 0), 2, 0.0, 500.0);
+        assert!(
+            dm.message_views.contains_key(&KEY),
+            "пропустила один кадр — ещё жива"
+        );
+        dm.begin_message_view((OTHER, 0), 3, 0.0, 500.0);
+        assert!(
+            !dm.message_views.contains_key(&KEY),
+            "два кадра не рисовалась — отброшена"
+        );
+        assert!(dm.message_views.contains_key(&(OTHER, 0)));
+
+        // сообщения по-прежнему принимаются, просто никого не уведомляют
+        assert!(dm.push_message(CHAT, |id| item(id, "z")).is_some());
+        let frame = dm.begin_message_view(KEY, 4, 0.0, 500.0);
+        assert_eq!(
+            last_text(&frame).as_deref(),
+            Some("z"),
+            "новая вью собрана из главной копии"
+        );
+    }
+
+    #[test]
+    fn two_panes_of_the_same_chat_have_independent_windows() {
+        let mut dm = DataManager::default();
+        let (a, b) = ((CHAT, 0), (CHAT, 1));
+        dm.begin_message_view(a, 1, 0.0, 500.0);
+        dm.begin_message_view(b, 1, 0.0, 500.0);
+        let id = dm.push_message(CHAT, |id| item(id, "обоим")).expect("есть");
+        assert_eq!(
+            last_text(&dm.begin_message_view(a, 2, 0.0, 500.0)).as_deref(),
+            Some("обоим")
+        );
+        assert_eq!(
+            last_text(&dm.begin_message_view(b, 2, 0.0, 500.0)).as_deref(),
+            Some("обоим")
+        );
+        dm.update_message(CHAT, id, |m| m.text = "оба обновились".into());
+        assert_eq!(
+            last_text(&dm.begin_message_view(a, 3, 0.0, 500.0)).as_deref(),
+            Some("оба обновились")
+        );
+        assert_eq!(
+            last_text(&dm.begin_message_view(b, 3, 0.0, 500.0)).as_deref(),
+            Some("оба обновились")
+        );
+    }
+
+    #[test]
+    fn older_page_arrives_after_latency_and_keeps_order() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        scroll_to_oldest(&mut dm, KEY);
+
+        // запрос уходит, когда вью держит самое старое окно
+        dm.begin_message_view(KEY, 2, 0.0, 500.0);
+        assert!(dm.history_pending());
+        dm.begin_message_view(KEY, 3, MOCK_LATENCY_SECS / 2.0, 500.0);
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE, "ещё не пришло");
+
+        let frame = dm.begin_message_view(KEY, 4, MOCK_LATENCY_SECS + 0.01, 500.0);
+        assert!(!dm.history_pending());
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE + MOCK_OLDER_PAGE);
+        assert!(frame.messages().count() > 0);
+
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        assert!(
+            master
+                .keys()
+                .zip(master.keys().skip(1))
+                .all(|(x, y)| x.as_uuid() < y.as_uuid())
+        );
+    }
+
+    #[test]
+    fn scrolling_up_loads_all_history_and_then_the_fake_padding_disappears() {
+        let mut dm = DataManager::default();
+        let mut now = 0.0;
+        let mut frame_no = 1;
+        let frame = dm.begin_message_view(KEY, frame_no, now, 500.0);
+        assert!(frame.above_px > 0.0);
+        for _ in 0..200 {
+            if !dm.has_older_messages(CHAT) {
+                break;
+            }
+            scroll_to_oldest(&mut dm, KEY);
+            now += 1.0;
+            frame_no += 1;
+            dm.begin_message_view(KEY, frame_no, now, 500.0);
+        }
+        assert!(!dm.has_older_messages(CHAT));
+        assert_eq!(dm.message_count(CHAT), MOCK_HISTORY_TOTAL);
+        // всё загружено — у верхнего края нет воображаемой истории, только реальные сообщения
+        scroll_to_oldest(&mut dm, KEY);
+        let frame = dm.begin_message_view(KEY, frame_no + 1, now + 1.0, 500.0);
+        assert_eq!(frame.above_px, 0.0);
+        assert!(frame.messages().count() > 0);
+    }
+
+    #[test]
+    fn view_stays_on_the_anchor_message_when_history_is_prepended() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        let anchor = {
+            let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+            *master.get_index(10).expect("есть").0
+        };
+        dm.end_message_view(
+            KEY,
+            ViewReport {
+                positions: vec![(anchor, 0.0, 100.0)],
+                offset: 0.0,
+                viewport_h: 300.0,
+                content_h: 100_000.0,
+                content_w: 480.0,
+            },
+        );
+        dm.begin_message_view(KEY, 2, 0.0, 500.0); // держит окно 0 → просит историю
+        let frame = dm.begin_message_view(KEY, 3, 1.0, 500.0); // страница пришла
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE + MOCK_OLDER_PAGE);
+        assert!(
+            frame.messages().any(|m| m.id == anchor),
+            "якорь остался в окнах"
+        );
     }
 }
