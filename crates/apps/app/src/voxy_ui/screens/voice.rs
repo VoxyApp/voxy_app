@@ -3,6 +3,8 @@ use egui::{
     Stroke, StrokeKind, Ui, Vec2,
 };
 
+use lib_utils::time::Duration;
+
 use crate::media::{AudioStatus, MediaController};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::media::VideoStatus;
@@ -94,7 +96,7 @@ impl VoiceUiState {
 
         show_user_inspector_window(ui.ctx(), dm, &mut self.pending_nav);
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(350));
+            .request_repaint_after(Duration::from_millis(350));
     }
 
     fn ui_camera_setup_screen(
@@ -297,7 +299,7 @@ impl VoiceUiState {
         });
 
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(250));
+            .request_repaint_after(Duration::from_millis(250));
     }
 
     /// Масштабируемая и выровненная по центру сетка карточек участников (как в Discord)

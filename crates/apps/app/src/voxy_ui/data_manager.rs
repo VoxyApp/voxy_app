@@ -3,7 +3,8 @@ use rustc_hash::FxHashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use lib_protocol::identifiers::{IdUuid, MessageId};
+use lib_protocol::identifiers::{IdUuid, MessageId, Uuid};
+use lib_utils::time::{SystemTime, UNIX_EPOCH};
 
 use crate::voxy_ui::components::TransferState;
 use crate::voxy_ui::components::icons::VoxyIcon;
@@ -734,8 +735,8 @@ pub struct SimpleRng {
 
 impl SimpleRng {
     pub fn new() -> Self {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0xDEAD_BEEF_CAFE_BABE);
         Self {

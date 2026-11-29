@@ -1,4 +1,5 @@
 use lib_protocol::identifiers::MessageId;
+use lib_utils::time::Duration;
 
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{
@@ -2275,7 +2276,7 @@ fn draw_message_feed(
     }
     if dm.history_pending() {
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(50));
+            .request_repaint_after(Duration::from_millis(50));
     }
 }
 
