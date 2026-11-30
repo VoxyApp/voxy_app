@@ -12,9 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-lib_protocol = {
-    workspace = true,
-    features = ["identifiers"]}
+lib_protocol = { workspace = true, features = ["identifiers"]}
 
 # -- Tracing
 tracing = { workspace = true }
