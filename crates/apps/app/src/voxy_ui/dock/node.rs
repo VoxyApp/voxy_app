@@ -1,5 +1,29 @@
 use crate::voxy_ui::dock::context::TabId;
 
+/// Куда разбить при drag-to-edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DropEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center, // встроить как вкладку в Stack
+}
+
+impl Default for DropEdge {
+    fn default() -> Self {
+        DropEdge::Center
+    }
+}
+
+/// Результат drop-а — что сделать с деревом.
+#[derive(Clone, Debug)]
+pub struct DropAction {
+    pub dragged: Component,
+    pub target_kind: ComponentKind,
+    pub edge: DropEdge,
+}
+
 /// Именованная поверхность — ключ для доступа к вложенным деревьям.
 #[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub enum SurfaceKey {
@@ -127,8 +151,8 @@ impl Component {
         Self::new(ComponentKind::Container { title })
     }
 
-    pub fn from_screen(screen: &crate::voxy_ui::data_manager::AppScreen) -> Self {
-        use crate::voxy_ui::data_manager::AppScreen;
+    pub fn from_screen(screen: &crate::voxy_ui::AppScreen) -> Self {
+        use crate::voxy_ui::AppScreen;
         let kind = match screen {
             AppScreen::Login
             | AppScreen::TwoFactor

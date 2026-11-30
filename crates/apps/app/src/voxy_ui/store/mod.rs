@@ -2,8 +2,8 @@
 //!
 //! `DataManager` (2351 lines, 28 pub fields) is being split into narrow
 //! stores that each own a cohesive slice of UI state. This module holds
-//! the new store types; `data_manager.rs` still holds the legacy
-//! `DataManager` facade for backward compatibility during migration.
+//! the new store types; `data_manager.rs` holds the legacy `DataManager`
+//! facade for backward compatibility during migration.
 
 pub mod auth;
 pub mod call;
@@ -17,5 +17,5 @@ pub use chat::{ChatPreview, ChatStore, ChatTab, ContactItem, GroupMember, ReadRe
 pub use server::{ServerChannel, ServerChannelKind, ServerItem, ServerStore};
 pub use ui::{
     FilePreviewState, InspectedUserPopup, MediaGalleryItem, NotificationItem, PaneContextState,
-    PreviewMediaKind, SearchContext, UiStore, UploadQueueItem,
+    PreviewMediaKind, SearchContext, UiStore,
 };

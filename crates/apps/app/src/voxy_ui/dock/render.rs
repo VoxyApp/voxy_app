@@ -9,7 +9,7 @@ use crate::voxy_ui::components::{
     voxy_empty_state, voxy_kbd, voxy_presence_avatar, voxy_status_tag, voxy_switch, voxy_tree_item,
     voxy_unread_badge,
 };
-use crate::voxy_ui::data_manager::{AppScreen, DataManager, ScreenNavAction, SearchContext};
+use crate::voxy_ui::{AppScreen, DataManager, ScreenNavAction, SearchContext};
 use crate::voxy_ui::screens::app_screens::{
     show_group_profile_screen, show_loading_screen, show_login_screen, show_notifications_screen,
     show_profile_screen, show_register_screen, show_two_factor_screen,
@@ -543,7 +543,7 @@ impl eframe::App for VoxyApp {
             .map(|p| {
                 matches!(
                     p.kind,
-                    crate::voxy_ui::data_manager::PreviewMediaKind::Video
+                    crate::voxy_ui::PreviewMediaKind::Video
                 ) && p.video_playing
             })
             .unwrap_or(false);
@@ -819,7 +819,7 @@ impl eframe::App for VoxyApp {
                     Vec<(
                         crate::voxy_ui::dock::node::Component,
                         crate::voxy_ui::dock::context::TabId,
-                        crate::voxy_ui::dock::area::DropEdge,
+                        crate::voxy_ui::dock::node::DropEdge,
                     )>,
                 > = RefCell::new(Vec::new());
 
@@ -829,7 +829,7 @@ impl eframe::App for VoxyApp {
                 let on_drop: &dyn Fn(
                     &crate::voxy_ui::dock::node::Component,
                     &crate::voxy_ui::dock::node::Component,
-                    crate::voxy_ui::dock::area::DropEdge,
+                    crate::voxy_ui::dock::node::DropEdge,
                 ) = &|dragged, target, edge| {
                     drop_requests
                         .borrow_mut()

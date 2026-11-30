@@ -19,5 +19,6 @@ pub use drag::DragState;
 pub use node::{Component, ComponentKind, SurfaceKey};
 pub use render::DockRenderer;
 pub use tab_manager::{EventKind, TabAction, TabEvent, TabManager};
-pub use area::{ComponentRenderer, DockArea, DockCallbacks, DropEdge};
+pub use area::{ComponentRenderer, DockArea, DockCallbacks};
+pub use node::DropEdge;
 pub use tree::DockTree;

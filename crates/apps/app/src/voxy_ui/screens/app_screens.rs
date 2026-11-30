@@ -3,8 +3,8 @@ use crate::voxy_ui::components::{
     PresenceStatus, VoxyButton, VoxyPillSlider, VoxyTextInput, voxy_checkbox, voxy_empty_state,
     voxy_presence_avatar, voxy_status_tag, voxy_switch,
 };
-use crate::voxy_ui::data_manager::{
-    AppScreen, ChatMessageItem, DataManager, ScreenNavAction, SearchContext, ServerChannelKind,
+use crate::voxy_ui::{
+    AppScreen, AuthState, DataManager, ScreenNavAction, SearchContext, ServerChannelKind,
 };
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::{
@@ -466,7 +466,7 @@ pub fn show_search_overlay_drawer(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            let ctx_title = dm.search_context.title(dm);
+            let ctx_title = dm.search_context.title(&dm.chats);
             ui.horizontal(|ui| {
                 voxy_status_tag(ui, &ctx_title, theme.accent);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

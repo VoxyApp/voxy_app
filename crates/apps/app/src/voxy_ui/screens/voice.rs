@@ -14,7 +14,7 @@ use crate::voxy_ui::components::{
     PresenceStatus, VoxyButton, VoxyPillSlider, voxy_checkbox, voxy_presence_avatar,
     voxy_segmented_tabs, voxy_status_tag, voxy_switch,
 };
-use crate::voxy_ui::data_manager::{DataManager, ScreenNavAction};
+use crate::voxy_ui::{AppScreen, DataManager, ScreenNavAction};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::voxy_ui::screens::camera::CameraUiState;
 use crate::voxy_ui::theme::Palette;
@@ -90,7 +90,7 @@ impl VoiceUiState {
         // Вкладка звонка не должна оставаться с заглушкой после выхода из звонка
         dm.call.close_voice_tab_requested = true;
         self.pending_nav = Some(ScreenNavAction::CloseScreen(
-            crate::voxy_ui::data_manager::AppScreen::Voice,
+            crate::voxy_ui::AppScreen::Voice,
         ));
         return;
 

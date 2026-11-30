@@ -14,7 +14,7 @@
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, Rect, Sense, Vec2};
 
 use super::drag::DragState;
-use super::node::{Component, ComponentKind, DisplayMode};
+use super::node::{Component, ComponentKind, DisplayMode, DropAction, DropEdge};
 use super::tree::DockTree;
 
 /// Trait для рендера содержимого компонента.
@@ -22,30 +22,6 @@ use super::tree::DockTree;
 /// Реализуется в render.rs (имеет доступ к реальным экранам).
 pub trait ComponentRenderer {
     fn render_component(&mut self, ui: &mut egui::Ui, component: &mut Component);
-}
-
-/// Куда разбить при drag-to-edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DropEdge {
-    Left,
-    Right,
-    Top,
-    Bottom,
-    Center, // встроить как вкладку в Stack
-}
-
-impl Default for DropEdge {
-    fn default() -> Self {
-        DropEdge::Center
-    }
-}
-
-/// Результат drop-а — что сделать с деревом.
-#[derive(Clone, Debug)]
-pub struct DropAction {
-    pub dragged: Component,
-    pub target_kind: ComponentKind,
-    pub edge: DropEdge,
 }
 
 /// Callback-и для DockArea (чтобы DockArea не знал про AppState).

@@ -6,10 +6,12 @@ use crate::voxy_ui::components::{
     PresenceStatus, TransferState, VoxyButton, VoxyTextInput, WaveformStyle, voxy_audio_waveform,
     voxy_presence_avatar, voxy_status_tag,
 };
-use crate::voxy_ui::data_manager::{
-    BottomNavTab, ChatMessageItem, ChatPreview, ChatTab, ConvKey, DataManager, MessageAttachment,
-    PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind, ViewFrame,
-    ViewKey, ViewReport,
+use crate::voxy_ui::{
+    AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab,
+    ContactItem, ConvKey, DataManager, FilePreviewState, GroupMember, InspectedUserPopup,
+    MediaGalleryItem, MessageAttachment, MessageView, NotificationItem, PreviewMediaKind,
+    ReactionKind, ReadReceipt, ScreenNavAction, SearchContext, ServerChannel, ServerChannelKind,
+    ServerItem, UploadQueueItem, UserProfile, ViewFrame, ViewKey, ViewReport, VoiceParticipant,
 };
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::{

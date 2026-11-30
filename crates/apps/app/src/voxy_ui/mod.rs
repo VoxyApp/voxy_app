@@ -7,13 +7,15 @@ pub mod screens;
 pub mod store;
 pub mod theme;
 
-pub use data_manager::{
+pub use data::types::{
     ActiveCallState, AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab,
-    ContactItem, ConvKey, DataManager, FilePreviewState, GroupMember, InspectedUserPopup,
-    MediaGalleryItem, MessageAttachment, MessageView, NotificationItem, PreviewMediaKind,
-    ReactionKind, ReadReceipt, ScreenNavAction, SearchContext, ServerChannel, ServerChannelKind,
-    ServerItem, UploadQueueItem, UserProfile, ViewFrame, ViewKey, ViewReport, VoiceParticipant,
+    ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup,
+    MediaGalleryItem, MessageAttachment, MessageView, NotificationItem, PaneContextState,
+    PreviewMediaKind, ReactionKind, ReadReceipt, ScreenNavAction, SearchContext, ServerChannel,
+    ServerChannelKind, ServerItem, UploadQueueItem, UserProfile, ViewFrame, ViewKey,
+    ViewReport, VoiceParticipant,
 };
+pub use data_manager::DataManager;
 pub use dock::node::{
     Component as Dock2Component, ComponentKind as Dock2ComponentKind, SurfaceKey as Dock2SurfaceKey,
 };
@@ -22,3 +24,6 @@ pub use dock::{Component, DockRenderer, DragState, SurfaceKey};
 pub use messages::{MessageWindow, WINDOW_SIZE, WindowView};
 pub use store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
 pub use theme::{Palette, ThemePreset, VoxyTheme};
+
+// Re-export selected component types used at the crate root.
+pub use components::media_telemetry::TransferState;

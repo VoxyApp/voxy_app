@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::voxy_ui::data_manager::{ChatMessageItem, ConvKey, MessageId};
+use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, ServerItem};
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
+use lib_protocol::identifiers::MessageId;
 
 pub type MessageMaster = Master<MessageId, ChatMessageItem>;
 
@@ -81,7 +82,7 @@ pub struct ViewReport {
 
 pub fn master_ref<'a>(
     chats: &'a FxHashMap<u64, MessageMaster>,
-    servers: &'a [crate::voxy_ui::data_manager::ServerItem],
+    servers: &'a [crate::voxy_ui::data::types::ServerItem],
     conv: ConvKey,
 ) -> Option<&'a MessageMaster> {
     match conv {
@@ -95,7 +96,7 @@ pub fn master_ref<'a>(
 
 pub fn master_mut<'a>(
     chats: &'a mut FxHashMap<u64, MessageMaster>,
-    servers: &'a mut [crate::voxy_ui::data_manager::ServerItem],
+    servers: &'a mut [crate::voxy_ui::data::types::ServerItem],
     conv: ConvKey,
     create: bool,
 ) -> Option<&'a mut MessageMaster> {

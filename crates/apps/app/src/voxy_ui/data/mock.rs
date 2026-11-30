@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::voxy_ui::data_manager::{ChatMessageItem, ConvKey, ReactionKind, ServerItem};
+use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, ReactionKind, ServerItem, MessageAttachment};
 use lib_protocol::identifiers::{IdUuid, MessageId};
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
 
@@ -153,12 +153,12 @@ pub fn mock_message(rng: &mut SimpleRng, id: MessageId, is_channel: bool) -> Cha
         (None, Vec::new())
     } else {
         let attachment = if rng.range(0, 10) < 2 {
-            Some(crate::voxy_ui::data_manager::MessageAttachment::File {
+            Some(crate::voxy_ui::MessageAttachment::File {
                 name: format!("file_{}.bin", rng.range(0, 500)),
                 size_label: format!("{} KB", rng.range(1, 500)),
             })
         } else if rng.range(0, 15) < 1 {
-            Some(crate::voxy_ui::data_manager::MessageAttachment::VoiceNote {
+            Some(crate::voxy_ui::MessageAttachment::VoiceNote {
                 duration_secs: rng.range(5, 61) as u32,
                 samples: vec![0.2, 0.5, 0.7],
             })

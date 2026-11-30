@@ -455,9 +455,9 @@ impl Node {
         &mut self,
         target_id: crate::voxy_ui::dock::context::TabId,
         mut dragged: Component,
-        edge: super::area::DropEdge,
+        edge: super::node::DropEdge,
     ) -> Option<Node> {
-        use super::area::DropEdge;
+        use super::node::DropEdge;
         match self {
             // --- Лист: цель найдена, превратить по edge ---
             Node::Leaf { component, .. } if component.id == target_id => {
@@ -696,7 +696,7 @@ impl DockTree {
     /// Вставить `dragged` рядом с компонентом `target_id` в main-дереве.
     /// Возвращает true если вставлено успешно.
     /// НЕ удаляет исходник — удаление должен сделать вызывающий код.
-    pub fn insert_near(&mut self, target_id: crate::voxy_ui::dock::context::TabId, dragged: Component, edge: super::area::DropEdge) -> bool {
+    pub fn insert_near(&mut self, target_id: crate::voxy_ui::dock::context::TabId, dragged: Component, edge: super::node::DropEdge) -> bool {
         let dragged_id = dragged.id;
         if let Some(repl) = self.main.insert_near(target_id, dragged, edge) {
             self.main = repl;
@@ -709,7 +709,7 @@ impl DockTree {
     /// Переместить `dragged` рядом с `target_id` (move, не copy), как в egui_dock:
     /// сначала удалить `dragged` из старого места и схлопнуть пустые узлы,
     /// затем вставить `dragged` рядом с `target_id`.
-    pub fn move_near(&mut self, target_id: crate::voxy_ui::dock::context::TabId, dragged: Component, edge: super::area::DropEdge) -> bool {
+    pub fn move_near(&mut self, target_id: crate::voxy_ui::dock::context::TabId, dragged: Component, edge: super::node::DropEdge) -> bool {
         if target_id == dragged.id || !self.main.contains_id(target_id) {
             return false;
         }
