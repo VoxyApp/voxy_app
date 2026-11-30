@@ -23,6 +23,7 @@ pub use dock::{Component, DockRenderer, DragState, SurfaceKey};
 pub use messages::{MessageWindow, WINDOW_SIZE, WindowView};
 pub use data_manager::store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
 pub use theme::{Palette, ThemePreset, VoxyTheme};
+pub use screens::chat_screen::ChatsScreenState;
 
 // Re-export selected component types used at the crate root.
 pub use components::media_telemetry::TransferState;

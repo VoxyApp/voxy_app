@@ -15,11 +15,11 @@ use rustc_hash::FxHashMap;
 
 use lib_protocol::identifiers::{IdUuid, MessageId};
 
-use crate::voxy_ui::data::mock::{
+pub use crate::voxy_ui::data::mock::{
     FAKE_HISTORY_MESSAGES, MOCK_FIRST_PAGE, MOCK_HISTORY_TOTAL, MOCK_ID_BASE, MOCK_LATENCY_SECS,
     MOCK_OLDER_PAGE, MockHistory, SimpleRng, mock_message, mock_message_id, next_message_id,
 };
-use crate::voxy_ui::data::types::{
+pub use crate::voxy_ui::data::types::{
     ActiveCallState, AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab,
     ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup,
     MediaGalleryItem, MessageAttachment, MessageMaster, MessageView, NotificationItem,
