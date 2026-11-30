@@ -1,50 +1,44 @@
-use egui::Sense;
+//! Drag & drop состояние для новой dock-системы.
 
-use super::node::{Component, SurfaceKey};
-use super::tree::DockState;
+use super::node::Component;
 
-/// Состояние drag & drop для перетаскивания компонентов между поверхностями.
+#[derive(Clone, Debug, Default)]
 pub struct DragState {
     pub dragged: Option<Component>,
-    pub source_surface: Option<SurfaceKey>,
+    pub source_path: Option<Vec<usize>>,
     pub target_rect: Option<egui::Rect>,
-}
-
-impl Default for DragState {
-    fn default() -> Self {
-        Self {
-            dragged: None,
-            source_surface: None,
-            target_rect: None,
-        }
-    }
+    /// Прямоугольник, который панель занимала до начала drag-а
+    /// (по нему считается размер плавающего превью).
+    pub source_rect: Option<egui::Rect>,
 }
 
 impl DragState {
-    /// Начать перетаскивание компонента.
-    pub fn start(&mut self, comp: Component, surface: SurfaceKey) {
+    pub fn start(&mut self, comp: Component, source_rect: egui::Rect) {
         self.dragged = Some(comp);
-        self.source_surface = Some(surface);
+        self.source_path = None;
+        self.source_rect = Some(source_rect);
     }
 
-    /// Проверить, можно ли бросить на данный узел.
-    pub fn can_drop_on(&self, _node: &super::node::Node) -> bool {
+    /// Начать drag без известной исходной геометрии (превью получит размер по умолчанию).
+    pub fn start_detached(&mut self, comp: Component) {
+        self.dragged = Some(comp);
+        self.source_path = None;
+        self.source_rect = None;
+    }
+
+    pub fn cancel(&mut self) {
+        self.dragged = None;
+        self.source_path = None;
+        self.target_rect = None;
+        self.source_rect = None;
+    }
+
+    pub fn is_dragging(&self) -> bool {
         self.dragged.is_some()
     }
 
-    /// Завершить перетаскивание — переместить компонент в целевую поверхность.
-    pub fn finish(&mut self, dock: &mut DockState, target: SurfaceKey) {
-        if let Some(comp) = self.dragged.take() {
-            if let Some(from) = self.source_surface.take() {
-                dock.move_component(from, target, comp);
-            }
-        }
-    }
-
-    /// Отмена (если дроп не удался).
-    pub fn cancel(&mut self) {
-        self.dragged = None;
-        self.source_surface = None;
-        self.target_rect = None;
+    /// Перетаскивается ли именно этот компонент (для "прозрачного" оригинала).
+    pub fn is_dragged(&self, id: crate::voxy_ui::dock::context::TabId) -> bool {
+        self.dragged.as_ref().is_some_and(|d| d.id == id)
     }
 }

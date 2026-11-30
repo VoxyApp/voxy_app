@@ -27,11 +27,11 @@ use crate::voxy_ui::{ThemePreset, VoxyTheme};
 
 use super::context::{PopupKind, TabContext, TabId};
 // Используем типы из новой dock2-системы
-use super::dock2::node::{Component, ComponentKind, DisplayMode, SurfaceKey};
+use super::node::{Component, ComponentKind, DisplayMode, SurfaceKey};
 use super::tab_manager::{TabAction, TabEvent, TabManager};
 
 // Re-export from dock2 for use in VoxyApp
-use crate::voxy_ui::dock::dock2::{DockArea, DockCallbacks, DockTree, DragState as Dock2DragState};
+use crate::voxy_ui::dock::{DockArea, DockCallbacks, DockTree, DragState as Dock2DragState};
 
 // ---------------------------------------------------------------------------
 // AppState — перенесено из docked.rs без изменений
@@ -131,11 +131,11 @@ pub struct DockRenderer<'a> {
     pub media: &'a mut MediaController,
 }
 
-impl<'a> crate::voxy_ui::dock::dock2::area::ComponentRenderer for DockRenderer<'a> {
+impl<'a> crate::voxy_ui::dock::area::ComponentRenderer for DockRenderer<'a> {
     fn render_component(
         &mut self,
         ui: &mut egui::Ui,
-        component: &mut crate::voxy_ui::dock::dock2::node::Component,
+        component: &mut crate::voxy_ui::dock::node::Component,
     ) {
         self.render_component_content(ui, component);
     }
@@ -817,9 +817,9 @@ impl eframe::App for VoxyApp {
                 // Drop: (dragged_component_clone, target_id, edge)
                 let drop_requests: RefCell<
                     Vec<(
-                        crate::voxy_ui::dock::dock2::node::Component,
+                        crate::voxy_ui::dock::node::Component,
                         crate::voxy_ui::dock::context::TabId,
-                        crate::voxy_ui::dock::dock2::area::DropEdge,
+                        crate::voxy_ui::dock::area::DropEdge,
                     )>,
                 > = RefCell::new(Vec::new());
 
@@ -827,9 +827,9 @@ impl eframe::App for VoxyApp {
                     *tab_switch.borrow_mut() = Some(idx);
                 };
                 let on_drop: &dyn Fn(
-                    &crate::voxy_ui::dock::dock2::node::Component,
-                    &crate::voxy_ui::dock::dock2::node::Component,
-                    crate::voxy_ui::dock::dock2::area::DropEdge,
+                    &crate::voxy_ui::dock::node::Component,
+                    &crate::voxy_ui::dock::node::Component,
+                    crate::voxy_ui::dock::area::DropEdge,
                 ) = &|dragged, target, edge| {
                     drop_requests
                         .borrow_mut()
@@ -854,7 +854,7 @@ impl eframe::App for VoxyApp {
                 // Применить отложенные мутации дерева
                 if let Some(idx) = tab_switch.into_inner() {
                     let max_active = self.dock.main.stack_len().saturating_sub(1);
-                    if let super::dock2::tree::Node::Stack { active, .. } = &mut self.dock.main {
+                    if let super::tree::Node::Stack { active, .. } = &mut self.dock.main {
                         *active = idx.min(max_active);
                     }
                 }

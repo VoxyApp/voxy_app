@@ -1,0 +1,268 @@
+//! Message-view tests extracted from `data_manager.rs` to keep that file under 2000 lines.
+
+#[cfg(test)]
+mod message_view_tests {
+    use indexmap::IndexMap;
+    use rustc_hash::FxHashMap;
+    use std::sync::Arc;
+
+    use lib_protocol::identifiers::{IdUuid, MessageId};
+
+    use super::{
+        ChatMessageItem, ConvKey, DataManager, FAKE_HISTORY_MESSAGES, MOCK_FIRST_PAGE,
+        MOCK_HISTORY_TOTAL, MOCK_LATENCY_SECS, MOCK_OLDER_PAGE, MockHistory, MessageMaster,
+        MessageView, SimpleRng, ViewFrame, ViewReport, master_ref, mock_message, mock_message_id,
+        next_message_id,
+    };
+
+    const CHAT: ConvKey = ConvKey::Chat(1);
+    const OTHER: ConvKey = ConvKey::Chat(2);
+    const KEY: ViewKey = (CHAT, 0);
+
+    fn item(id: MessageId, text: &str) -> ChatMessageItem {
+        ChatMessageItem {
+            id,
+            author: "тест".into(),
+            is_own: true,
+            text: text.into(),
+            timestamp: "сейчас".into(),
+            attachment: None,
+            reactions: Vec::new(),
+        }
+    }
+
+    fn last_text(frame: &ViewFrame) -> Option<String> {
+        frame.messages().last().map(|m| m.text.clone())
+    }
+
+    fn oldest_id(dm: &DataManager, conv: ConvKey) -> MessageId {
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, conv).expect("беседа есть");
+        *master.get_index(0).expect("не пусто").0
+    }
+
+    fn scroll_to_oldest(dm: &mut DataManager, key: ViewKey) {
+        let id = oldest_id(dm, key.0);
+        dm.end_message_view(
+            key,
+            ViewReport {
+                positions: vec![(id, 0.0, 100.0)],
+                offset: 0.0,
+                viewport_h: 300.0,
+                content_h: 100_000.0,
+                content_w: 480.0,
+            },
+        );
+    }
+
+    #[test]
+    fn first_open_shows_newest_page_and_pretends_there_is_more() {
+        let mut dm = DataManager::default();
+        let frame = dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        assert!(!frame.is_empty);
+        assert_eq!(frame.messages().count(), MOCK_FIRST_PAGE);
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE);
+        assert!(dm.has_older_messages(CHAT));
+        assert!(frame.above_px > 0.0, "полоса прокрутки изображает длинную историю");
+        assert_eq!(frame.below_px, 0.0);
+    }
+
+    #[test]
+    fn empty_conversation_has_no_windows_and_no_fake_history() {
+        let mut dm = DataManager::default();
+        let key = (ConvKey::Chat(9999), 0);
+        let frame = dm.begin_message_view(key, 1, 0.0, 500.0);
+        assert!(frame.is_empty);
+        assert_eq!(frame.messages().count(), 0);
+        assert_eq!(frame.above_px, 0.0);
+    }
+
+    #[test]
+    fn new_message_is_placed_into_the_already_held_bottom_window() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+
+        let id = dm
+            .push_message(CHAT, |id| item(id, "новое сообщение"))
+            .expect("беседа есть");
+        let frame = dm.begin_message_view(KEY, 2, 0.0, 500.0);
+        assert_eq!(last_text(&frame).as_deref(), Some("новое сообщение"));
+        assert_eq!(frame.messages().count(), MOCK_FIRST_PAGE + 1);
+        assert_eq!(frame.messages().last().map(|m| m.id), Some(id));
+    }
+
+    #[test]
+    fn pushed_ids_keep_the_chronological_order() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        let a = dm.push_message(CHAT, |id| item(id, "a")).expect("есть");
+        let b = dm.push_message(CHAT, |id| item(id, "b")).expect("есть");
+        assert!(a.as_uuid() < b.as_uuid());
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        assert!(
+            master
+                .keys()
+                .zip(master.keys().skip(1))
+                .all(|(x, y)| x.as_uuid() < y.as_uuid())
+        );
+    }
+
+    #[test]
+    fn update_changes_master_and_the_window_that_holds_the_message() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        let id = dm.push_message(CHAT, |id| item(id, "до")).expect("есть");
+        dm.begin_message_view(KEY, 2, 0.0, 500.0);
+
+        assert!(dm.update_message(CHAT, id, |m| m.text = "после".into()));
+        let frame = dm.begin_message_view(KEY, 3, 0.0, 500.0);
+        assert_eq!(last_text(&frame).as_deref(), Some("после"));
+
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        assert_eq!(master.get(&id).map(|m| m.text.as_str()), Some("после"));
+        assert!(
+            !dm.update_message(CHAT, MessageId::from_u128(1), |_| {}),
+            "неизвестный id"
+        );
+    }
+
+    #[test]
+    fn update_does_not_touch_views_of_other_conversations() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        let other_key = (OTHER, 0);
+        let before = last_text(&dm.begin_message_view(other_key, 1, 0.0, 500.0));
+        let id = dm.push_message(CHAT, |id| item(id, "x")).expect("есть");
+        dm.update_message(CHAT, id, |m| m.text = "y".into());
+        let after = last_text(&dm.begin_message_view(other_key, 2, 0.0, 500.0));
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn view_that_stopped_drawing_is_dropped_and_no_longer_notified() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        assert!(dm.message_views.contains_key(&KEY));
+
+        dm.begin_message_view((OTHER, 0), 2, 0.0, 500.0);
+        assert!(
+            dm.message_views.contains_key(&KEY),
+            "пропустила один кадр — ещё жива"
+        );
+        dm.begin_message_view((OTHER, 0), 3, 0.0, 500.0);
+        assert!(
+            !dm.message_views.contains_key(&KEY),
+            "два кадра не рисовалась — отброшена"
+        );
+        assert!(dm.message_views.contains_key(&(OTHER, 0)));
+
+        assert!(dm.push_message(CHAT, |id| item(id, "z")).is_some());
+        let frame = dm.begin_message_view(KEY, 4, 0.0, 500.0);
+        assert_eq!(
+            last_text(&frame).as_deref(),
+            Some("z"),
+            "новая вью собрана из главной копии"
+        );
+    }
+
+    #[test]
+    fn two_panes_of_the_same_chat_have_independent_windows() {
+        let mut dm = DataManager::default();
+        let (a, b) = ((CHAT, 0), (CHAT, 1));
+        dm.begin_message_view(a, 1, 0.0, 500.0);
+        dm.begin_message_view(b, 1, 0.0, 500.0);
+        let id = dm.push_message(CHAT, |id| item(id, "обоим")).expect("есть");
+        assert_eq!(
+            last_text(&dm.begin_message_view(a, 2, 0.0, 500.0)).as_deref(),
+            Some("обоим")
+        );
+        assert_eq!(
+            last_text(&dm.begin_message_view(b, 2, 0.0, 500.0)).as_deref(),
+            Some("обоим")
+        );
+        dm.update_message(CHAT, id, |m| m.text = "оба обновились".into());
+        assert_eq!(
+            last_text(&dm.begin_message_view(a, 3, 0.0, 500.0)).as_deref(),
+            Some("оба обновились")
+        );
+        assert_eq!(
+            last_text(&dm.begin_message_view(b, 3, 0.0, 500.0)).as_deref(),
+            Some("оба обновились")
+        );
+    }
+
+    #[test]
+    fn older_page_arrives_after_latency_and_keeps_order() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        scroll_to_oldest(&mut dm, KEY);
+
+        dm.begin_message_view(KEY, 2, 0.0, 500.0);
+        assert!(dm.history_pending());
+        dm.begin_message_view(KEY, 3, MOCK_LATENCY_SECS / 2.0, 500.0);
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE, "ещё не пришло");
+
+        let frame = dm.begin_message_view(KEY, 4, MOCK_LATENCY_SECS + 0.01, 500.0);
+        assert!(!dm.history_pending());
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE + MOCK_OLDER_PAGE);
+        assert!(frame.messages().count() > 0);
+
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        assert!(
+            master
+                .keys()
+                .zip(master.keys().skip(1))
+                .all(|(x, y)| x.as_uuid() < y.as_uuid())
+        );
+    }
+
+    #[test]
+    fn scrolling_up_loads_all_history_and_then_the_fake_padding_disappears() {
+        let mut dm = DataManager::default();
+        let mut now = 0.0;
+        let mut frame_no = 1;
+        let frame = dm.begin_message_view(KEY, frame_no, now, 500.0);
+        assert!(frame.above_px > 0.0);
+        for _ in 0..200 {
+            if !dm.has_older_messages(CHAT) {
+                break;
+            }
+            scroll_to_oldest(&mut dm, KEY);
+            now += 1.0;
+            frame_no += 1;
+            dm.begin_message_view(KEY, frame_no, now, 500.0);
+        }
+        assert!(!dm.has_older_messages(CHAT));
+        assert_eq!(dm.message_count(CHAT), MOCK_HISTORY_TOTAL);
+        scroll_to_oldest(&mut dm, KEY);
+        let frame = dm.begin_message_view(KEY, frame_no + 1, now + 1.0, 500.0);
+        assert_eq!(frame.above_px, 0.0);
+        assert!(frame.messages().count() > 0);
+    }
+
+    #[test]
+    fn view_stays_on_the_anchor_message_when_history_is_prepended() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        let anchor = {
+            let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+            *master.get_index(10).expect("есть").0
+        };
+        dm.end_message_view(
+            KEY,
+            ViewReport {
+                positions: vec![(anchor, 0.0, 100.0)],
+                offset: 0.0,
+                viewport_h: 300.0,
+                content_h: 100_000.0,
+                content_w: 480.0,
+            },
+        );
+        dm.begin_message_view(KEY, 2, 0.0, 500.0);
+        let frame = dm.begin_message_view(KEY, 3, 1.0, 500.0);
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE + MOCK_OLDER_PAGE);
+        assert!(
+            frame.messages().any(|m| m.id == anchor),
+            "якорь остался в окнах"
+        );
+    }
+}

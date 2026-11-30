@@ -3,9 +3,9 @@ use rustc_hash::FxHashMap;
 use egui::Sense;
 
 use super::context::{TabContext, TabContextStore, TabId};
-use super::dock2::node::{Component, ComponentKind, SurfaceKey};
-use super::dock2::drag::DragState;
-use super::dock2::tree::DockTree;
+use super::node::{Component, ComponentKind, SurfaceKey};
+use super::drag::DragState;
+use super::tree::DockTree;
 
 /// Событие, которое один компонент может отправить другому.
 #[derive(Clone, Debug, PartialEq)]
