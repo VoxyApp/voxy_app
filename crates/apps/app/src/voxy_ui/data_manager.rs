@@ -8,7 +8,9 @@ use lib_utils::time::{SystemTime, UNIX_EPOCH};
 
 use crate::voxy_ui::components::TransferState;
 use crate::voxy_ui::components::icons::VoxyIcon;
-use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
+use crate::voxy_ui::messages::{
+    HeightCache, Master, MessageWindow, ScrollTracker, WindowView, extend_reveal, initial_reveal,
+};
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::Color32;
 
@@ -114,6 +116,16 @@ impl ReactionKind {
             ReactionKind::Fire => VoxyIcon::Flame,
             ReactionKind::Laugh => VoxyIcon::SmilePlus,
             ReactionKind::Rocket => VoxyIcon::Rocket,
+        }
+    }
+
+    pub fn emoji(self) -> &'static str {
+        match self {
+            ReactionKind::Like => "👍",
+            ReactionKind::Heart => "❤️",
+            ReactionKind::Fire => "🔥",
+            ReactionKind::Laugh => "😂",
+            ReactionKind::Rocket => "🚀",
         }
     }
 
@@ -303,10 +315,6 @@ pub type ViewKey = (ConvKey, u64);
 
 type MessageMaster = Master<MessageId, ChatMessageItem>;
 
-/// Сколько "воображаемых" сообщений рисует полоса прокрутки над загруженной историей,
-/// пока на сервере есть более старые: полоса выглядит как у длинного чата.
-const FAKE_HISTORY_MESSAGES: f32 = 60.0;
-
 // Мок "сервера": у некоторых бесед длинная история, которая подгружается страницами.
 const MOCK_HISTORY_TOTAL: usize = 3000;
 const MOCK_FIRST_PAGE: usize = 40;
@@ -342,11 +350,17 @@ pub struct MessageView {
     /// Первое видимое сообщение прошлого кадра — по нему выбираются окна.
     anchor: Option<MessageId>,
     scroll_to: Option<f32>,
-    fake_above_px: f32,
+    /// Последнее видимое сообщение прошлого кадра — по нему решается, пора ли показать
+    /// следующую порцию (см. [`extend_reveal`]).
+    last_visible: Option<MessageId>,
+    /// Показанный пользователю диапазон `[first, last]` (по id, чтобы переживать подгрузку
+    /// истории). Только он формирует длину полосы прокрутки; prefetch-окна в неё не входят.
+    revealed: Option<(MessageId, MessageId)>,
     content_width: f32,
     /// Смещение прокрутки, с которым egui начнёт следующий кадр.
     offset_eff: Option<f32>,
-    /// Модельная координата якоря (по кэшу высот) на конец прошлого кадра: по её изменению
+    /// Модельная координата якоря (по кэшу высот, от начала показанного диапазона) на конец
+    /// прошлого кадра: по её изменению
     /// до отрисовки видно, насколько сдвинулся контент над якорем (пришла история и т.п.).
     anchor_model_y: Option<(MessageId, f32)>,
     /// Сдвиг, скомпенсированный в начале текущего кадра.
@@ -365,7 +379,8 @@ impl MessageView {
             tracker: ScrollTracker::default(),
             anchor: None,
             scroll_to: None,
-            fake_above_px: 0.0,
+            last_visible: None,
+            revealed: None,
             content_width: 0.0,
             offset_eff: None,
             anchor_model_y: None,
@@ -378,11 +393,14 @@ impl MessageView {
 
 /// Всё, что нужно нарисовать за кадр: окна и размеры спейсеров вокруг них.
 pub struct ViewFrame {
-    /// pre → current → post (`None` — такого окна нет).
+    /// pre → current → post (`None` — такого окна нет). Окна загружены заранее, но рисуется
+    /// только их пересечение с [`ViewFrame::reveal`] (см. [`ViewFrame::messages`]).
     pub windows: [Option<Arc<MessageWindow<ChatMessageItem>>>; 3],
-    /// Высота над окнами: "воображаемая" история + загруженные, но не удерживаемые сообщения.
+    /// Показанный пользователю диапазон `[start, end)` индексов мастера.
+    pub reveal: (usize, usize),
+    /// Высота показанных, но выгруженных из окон сообщений над окнами (по измеренным высотам).
     pub above_px: f32,
-    /// Высота под окнами (загруженные сообщения, не попавшие в окна).
+    /// То же под окнами.
     pub below_px: f32,
     /// Явное смещение прокрутки (компенсация сдвига контента).
     pub scroll_to: Option<f32>,
@@ -400,9 +418,17 @@ pub struct ViewFrame {
 }
 
 impl ViewFrame {
-    /// Сообщения всех окон по порядку.
+    /// Сообщения, которые надо нарисовать: загруженные окнами И уже показанные пользователю.
+    /// Подготовленные заранее (prefetch), но ещё не показанные окна в ленту не попадают —
+    /// иначе полоса прокрутки вытянулась бы раньше, чем пользователь до них дошёл.
     pub fn messages(&self) -> impl Iterator<Item = &Arc<ChatMessageItem>> {
-        self.windows.iter().flatten().flat_map(|w| w.iter_filled())
+        let (from, to) = self.reveal;
+        self.windows
+            .iter()
+            .flatten()
+            .flat_map(|w| w.iter_indexed())
+            .filter(move |(idx, _)| (from..to).contains(idx))
+            .map(|(_, item)| item)
     }
 }
 
@@ -414,6 +440,29 @@ pub struct ViewReport {
     pub content_h: f32,
     /// Ширина содержимого ленты (внутри `ScrollArea`).
     pub content_w: f32,
+}
+
+/// Индексы показанного диапазона `[start, end)` по сохранённым id.
+fn reveal_range(
+    revealed: Option<(MessageId, MessageId)>,
+    master: &MessageMaster,
+) -> Option<(usize, usize)> {
+    let (first, last) = revealed?;
+    Some((
+        master.get_index_of(&first)?,
+        master.get_index_of(&last)? + 1,
+    ))
+}
+
+/// Id краёв диапазона `[start, end)` (`None` для пустого).
+fn reveal_ids(range: (usize, usize), master: &MessageMaster) -> Option<(MessageId, MessageId)> {
+    if range.0 >= range.1 {
+        return None;
+    }
+    Some((
+        *master.get_index(range.0)?.0,
+        *master.get_index(range.1 - 1)?.0,
+    ))
 }
 
 fn master_ref<'a>(
@@ -1762,8 +1811,9 @@ impl DataManager {
     // ------------------------------------------------------------------
 
     /// Начало кадра ленты: подтягивает пришедшую историю, сдвигает окна под позицию
-    /// пользователя, считает спейсеры вокруг окон и, если нужно, просит у "сервера"
-    /// более старые сообщения. `frame` — номер кадра egui, `now` — время в секундах,
+    /// пользователя, решает, не пора ли показать следующую порцию уже загруженных
+    /// сообщений, считает спейсеры вокруг окон и, если нужно, просит у "сервера" более
+    /// старые сообщения. `frame` — номер кадра egui, `now` — время в секундах,
     /// `width` — ширина ленты (высоты сообщений зависят от неё).
     ///
     /// Если в окнах есть ещё не измеренные сообщения, их стоит измерить до отрисовки и
@@ -1801,10 +1851,24 @@ impl DataManager {
             .anchor
             .and_then(|id| master.get_index_of(&id))
             .unwrap_or(len.saturating_sub(1));
+        let last_idx = view
+            .last_visible
+            .and_then(|id| master.get_index_of(&id))
+            .unwrap_or(anchor_idx);
         view.view.sync(master, anchor_idx);
+
+        // Что показано пользователю: сначала только последняя порция; дальше диапазон растёт,
+        // когда пользователь подходит к его границе (подготовленные окна уже в памяти).
+        let held = view.view.span().unwrap_or((len, len));
+        let reveal = match reveal_range(view.revealed, master) {
+            Some(range) => extend_reveal(range, anchor_idx, last_idx, held),
+            None => initial_reveal(len),
+        };
+        view.revealed = reveal_ids(reveal, master);
 
         let mut out = ViewFrame {
             windows: view.view.windows().clone(),
+            reveal,
             above_px: 0.0,
             below_px: 0.0,
             scroll_to: None,
@@ -1836,6 +1900,12 @@ impl DataManager {
             .is_some_and(|v| v.heights.is_known(&id))
     }
 
+    /// Измеренная высота сообщения: по ней ВНЕ экрана можно зарезервировать место вместо
+    /// отрисовки (`None` — сообщение ещё не измерено, его надо рисовать).
+    pub fn known_height(&self, key: ViewKey, id: MessageId) -> Option<f32> {
+        self.message_views.get(&key)?.heights.get(&id)
+    }
+
     /// Запомнить высоты сообщений, измеренные до отрисовки.
     pub fn record_heights(&mut self, key: ViewKey, heights: &[(MessageId, f32)]) {
         if let Some(view) = self.message_views.get_mut(&key) {
@@ -1851,9 +1921,12 @@ impl DataManager {
     }
 
     /// Спейсеры вокруг окон и сдвиг прокрутки, предсказанный до отрисовки.
+    ///
+    /// Длина ленты = высота показанного диапазона: рисуются сообщения, которые одновременно
+    /// показаны и загружены окнами, а показанные, но выгруженные из окон — спейсеры (по
+    /// измеренным высотам, поэтому длина полосы сохраняется, пока сообщения выгружены).
     fn layout_message_view(&mut self, key: ViewKey, frame: &mut ViewFrame) {
         let conv = key.0;
-        let has_older = self.has_older_messages(conv);
         let empty = MessageMaster::default();
         let master = master_ref(&self.messages_by_chat, &self.servers, conv).unwrap_or(&empty);
         let len = master.len();
@@ -1861,23 +1934,21 @@ impl DataManager {
             return;
         };
 
-        let (span_start, span_end) = view.view.span().unwrap_or((len, len));
-        view.fake_above_px = if has_older {
-            FAKE_HISTORY_MESSAGES * view.heights.avg()
-        } else {
-            0.0
-        };
+        let (rev_start, rev_end) = reveal_range(view.revealed, master).unwrap_or((len, len));
+        let held = view.view.span().unwrap_or((len, len));
+        let lo = held.0.clamp(rev_start, rev_end);
+        let hi = held.1.clamp(lo, rev_end);
 
-        // Контент над якорем мог измениться между кадрами (пришла страница истории,
-        // измерены новые сообщения, исчезла "воображаемая" зона). Компенсируем это сразу,
-        // до отрисовки — иначе один кадр ленты "прыгнет".
+        // Контент над якорем мог измениться между кадрами (показана новая порция, пришла
+        // история, измерены новые сообщения). Компенсируем это сразу, до отрисовки —
+        // иначе один кадр ленты "прыгнет".
         frame.scroll_to = frame.residual_scroll;
         view.applied_shift = 0.0;
         if let (Some((anchor_id, prev_model)), Some(offset)) =
             (view.anchor_model_y, view.offset_eff)
             && let Some(idx) = master.get_index_of(&anchor_id)
         {
-            let model_now = view.fake_above_px + view.heights.range_height(master, 0, idx);
+            let model_now = view.heights.range_height(master, rev_start, idx);
             let delta = model_now - prev_model;
             if delta.abs() > 0.5 {
                 view.applied_shift = delta;
@@ -1885,8 +1956,9 @@ impl DataManager {
             }
         }
 
-        frame.above_px = view.fake_above_px + view.heights.range_height(master, 0, span_start);
-        frame.below_px = view.heights.range_height(master, span_end, len);
+        frame.reveal = (rev_start, rev_end);
+        frame.above_px = view.heights.range_height(master, rev_start, lo);
+        frame.below_px = view.heights.range_height(master, hi, rev_end);
     }
 
     /// Конец кадра ленты: запоминает измеренные высоты, выбирает якорь и считает
@@ -1908,26 +1980,27 @@ impl DataManager {
         for &(id, top, bottom) in &positions {
             view.heights.record(id, bottom - top);
         }
-        let outcome = view
-            .tracker
-            .end_frame(&positions, offset, at_bottom, view.applied_shift);
-        let mut scroll_to = outcome.scroll_to;
-        // В "воображаемую" зону над историей не пускаем: прижимаем к первому реальному сообщению.
-        if view.fake_above_px > 0.0 && scroll_to.unwrap_or(offset) < view.fake_above_px - 0.5 {
-            scroll_to = Some(view.fake_above_px);
-        }
+        let outcome = view.tracker.end_frame(
+            &positions,
+            offset,
+            viewport_h,
+            at_bottom,
+            view.applied_shift,
+        );
+        let scroll_to = outcome.scroll_to;
         view.scroll_to = scroll_to;
         view.content_width = content_w;
         view.offset_eff = Some(scroll_to.unwrap_or(offset));
         view.anchor = outcome.anchor;
+        view.last_visible = outcome.last_visible;
         // У низа ленту ведёт stick_to_bottom — предсказывать сдвиг там не нужно.
         view.anchor_model_y = match (outcome.anchor, master) {
-            (Some(id), Some(master)) if !at_bottom => master.get_index_of(&id).map(|idx| {
-                (
-                    id,
-                    view.fake_above_px + view.heights.range_height(master, 0, idx),
-                )
-            }),
+            (Some(id), Some(master)) if !at_bottom => {
+                let (rev_start, _) = reveal_range(view.revealed, master).unwrap_or((0, 0));
+                master
+                    .get_index_of(&id)
+                    .map(|idx| (id, view.heights.range_height(master, rev_start, idx)))
+            }
             _ => None,
         };
         positions.clear();
@@ -1943,12 +2016,19 @@ impl DataManager {
         build: impl FnOnce(MessageId) -> ChatMessageItem,
     ) -> Option<MessageId> {
         let master = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, true)?;
+        let prev_last = master.last().map(|(id, _)| *id);
         let id = next_message_id(master);
         master.insert(id, Arc::new(build(id)));
         let idx = master.len() - 1;
         let master = &*master;
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.view.on_append(master, idx);
+            // Пользователь уже "дошёл до конца" — новое сообщение сразу становится показанным.
+            if let Some((_, last)) = &mut view.revealed
+                && Some(*last) == prev_last
+            {
+                *last = id;
+            }
         }
         Some(id)
     }
@@ -2088,6 +2168,7 @@ impl DataManager {
 #[cfg(test)]
 mod message_view_tests {
     use super::*;
+    use crate::voxy_ui::messages::WINDOW_SIZE;
 
     const CHAT: ConvKey = ConvKey::Chat(1);
     const OTHER: ConvKey = ConvKey::Chat(2);
@@ -2129,23 +2210,101 @@ mod message_view_tests {
         );
     }
 
-    #[test]
-    fn first_open_shows_newest_page_and_pretends_there_is_more() {
-        let mut dm = DataManager::default();
-        let frame = dm.begin_message_view(KEY, 1, 0.0, 500.0);
-        assert!(!frame.is_empty);
-        assert_eq!(frame.messages().count(), MOCK_FIRST_PAGE);
-        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE);
-        assert!(dm.has_older_messages(CHAT));
-        assert!(
-            frame.above_px > 0.0,
-            "полоса прокрутки изображает длинную историю"
+    /// Пользователь смотрит на сообщения `first_idx..=last_idx` (индексы мастера).
+    fn look_at(dm: &mut DataManager, key: ViewKey, first_idx: usize, last_idx: usize) {
+        let master = master_ref(&dm.messages_by_chat, &dm.servers, key.0).expect("беседа есть");
+        let first = *master.get_index(first_idx).expect("есть").0;
+        let last = *master.get_index(last_idx).expect("есть").0;
+        dm.end_message_view(
+            key,
+            ViewReport {
+                positions: vec![(first, 0.0, 100.0), (last, 100.0, 200.0)],
+                offset: 0.0,
+                viewport_h: 150.0,
+                content_h: 100_000.0,
+                content_w: 480.0,
+            },
         );
-        assert_eq!(frame.below_px, 0.0);
     }
 
     #[test]
-    fn empty_conversation_has_no_windows_and_no_fake_history() {
+    fn first_open_shows_only_the_newest_window_though_more_is_prefetched() {
+        let mut dm = DataManager::default();
+        let frame = dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        assert!(!frame.is_empty);
+        assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE);
+        assert!(dm.has_older_messages(CHAT));
+
+        let held: usize = frame.windows.iter().flatten().map(|w| w.filled()).sum();
+        assert_eq!(held, MOCK_FIRST_PAGE, "prefetch: окна уже держат все 40");
+        assert_eq!(
+            frame.messages().count(),
+            WINDOW_SIZE,
+            "а показано — только последние 20"
+        );
+        assert_eq!(
+            frame.reveal,
+            (MOCK_FIRST_PAGE - WINDOW_SIZE, MOCK_FIRST_PAGE)
+        );
+        assert_eq!(
+            (frame.above_px, frame.below_px),
+            (0.0, 0.0),
+            "лента = ровно показанное"
+        );
+    }
+
+    #[test]
+    fn prefetched_window_joins_the_scrollbar_only_when_the_user_gets_close() {
+        let mut dm = DataManager::default();
+        dm.begin_message_view(KEY, 1, 0.0, 500.0);
+
+        // читает посередине показанного — длина не меняется
+        look_at(&mut dm, KEY, 30, 34);
+        let frame = dm.begin_message_view(KEY, 2, 0.0, 500.0);
+        assert_eq!(frame.messages().count(), WINDOW_SIZE);
+
+        // подошёл к верхней границе — окно выше (уже загружено) становится показанным
+        look_at(&mut dm, KEY, 23, 27);
+        let frame = dm.begin_message_view(KEY, 3, 0.0, 500.0);
+        assert_eq!(frame.reveal, (0, MOCK_FIRST_PAGE));
+        assert_eq!(frame.messages().count(), MOCK_FIRST_PAGE);
+    }
+
+    #[test]
+    fn scrollbar_length_survives_unloading_of_windows_that_were_shown() {
+        let mut dm = DataManager::default();
+        let mut now = 0.0;
+        let mut frame_no = 1;
+        let mut frame = dm.begin_message_view(KEY, frame_no, now, 500.0);
+        // долго идём вверх: показанный диапазон растёт, история подгружается
+        for _ in 0..40 {
+            look_at(&mut dm, KEY, frame.reveal.0 + 2, frame.reveal.0 + 6);
+            frame_no += 1;
+            now += 1.0;
+            frame = dm.begin_message_view(KEY, frame_no, now, 500.0);
+        }
+        let shown = frame.reveal.1 - frame.reveal.0;
+        assert!(shown > 300, "показано {shown}");
+
+        // прыжок к самым новым: окна уезжают вниз, а длина показанного остаётся спейсером
+        let last = dm.message_count(CHAT) - 1;
+        look_at(&mut dm, KEY, last - 6, last - 2);
+        frame = dm.begin_message_view(KEY, frame_no + 1, now, 500.0);
+        assert_eq!(
+            frame.reveal.1 - frame.reveal.0,
+            shown,
+            "показанное не забыто"
+        );
+        assert!(
+            frame.above_px > 0.0,
+            "выгруженное показанное держит длину полосы"
+        );
+        assert_eq!(frame.below_px, 0.0);
+        assert!(frame.messages().count() <= 3 * WINDOW_SIZE);
+    }
+
+    #[test]
+    fn empty_conversation_has_no_windows_and_no_spacers() {
         let mut dm = DataManager::default();
         let key = (ConvKey::Chat(9999), 0);
         let frame = dm.begin_message_view(key, 1, 0.0, 500.0);
@@ -2165,7 +2324,7 @@ mod message_view_tests {
         // sync окна не пересобирает: сообщение могло попасть в кадр только через уведомление
         let frame = dm.begin_message_view(KEY, 2, 0.0, 500.0);
         assert_eq!(last_text(&frame).as_deref(), Some("новое сообщение"));
-        assert_eq!(frame.messages().count(), MOCK_FIRST_PAGE + 1);
+        assert_eq!(frame.messages().count(), WINDOW_SIZE + 1);
         assert_eq!(frame.messages().last().map(|m| m.id), Some(id));
     }
 
@@ -2298,12 +2457,11 @@ mod message_view_tests {
     }
 
     #[test]
-    fn scrolling_up_loads_all_history_and_then_the_fake_padding_disappears() {
+    fn scrolling_up_loads_all_history() {
         let mut dm = DataManager::default();
         let mut now = 0.0;
         let mut frame_no = 1;
-        let frame = dm.begin_message_view(KEY, frame_no, now, 500.0);
-        assert!(frame.above_px > 0.0);
+        dm.begin_message_view(KEY, frame_no, now, 500.0);
         for _ in 0..200 {
             if !dm.has_older_messages(CHAT) {
                 break;
@@ -2315,10 +2473,9 @@ mod message_view_tests {
         }
         assert!(!dm.has_older_messages(CHAT));
         assert_eq!(dm.message_count(CHAT), MOCK_HISTORY_TOTAL);
-        // всё загружено — у верхнего края нет воображаемой истории, только реальные сообщения
+        // всё загружено, у верхнего края реальные сообщения
         scroll_to_oldest(&mut dm, KEY);
         let frame = dm.begin_message_view(KEY, frame_no + 1, now + 1.0, 500.0);
-        assert_eq!(frame.above_px, 0.0);
         assert!(frame.messages().count() > 0);
     }
 

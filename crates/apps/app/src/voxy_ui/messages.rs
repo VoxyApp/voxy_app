@@ -103,6 +103,14 @@ impl<T> MessageWindow<T> {
         self.slots.iter().map_while(Option::as_ref)
     }
 
+    /// Заполненные слоты вместе с их индексами в мастере.
+    pub fn iter_indexed(&self) -> impl Iterator<Item = (usize, &Arc<T>)> {
+        let start = self.start_idx;
+        self.iter_filled()
+            .enumerate()
+            .map(move |(offset, item)| (start + offset, item))
+    }
+
     pub fn get(&self, idx: usize) -> Option<&Arc<T>> {
         let offset = idx.checked_sub(self.start_idx)?;
         self.slots.get(offset)?.as_ref()
@@ -282,6 +290,47 @@ impl<T> WindowView<T> {
 }
 
 // ---------------------------------------------------------------------------
+// Показанный диапазон
+// ---------------------------------------------------------------------------
+
+/// Насколько близко к краю показанного диапазона (в сообщениях) должен подойти пользователь,
+/// чтобы ему показали следующую порцию из уже подготовленных окон.
+pub const REVEAL_MARGIN: usize = WINDOW_SIZE / 2;
+
+/// Диапазон индексов мастера `[start, end)`, который пользователь уже "видел". Только он
+/// формирует длину полосы прокрутки: окна prefetch лежат в памяти, но в длину не входят,
+/// пока пользователь не подошёл к границе. Показанное остаётся в длине и после выгрузки окон.
+pub type Reveal = (usize, usize);
+
+/// Первый показ: последняя порция сообщений (вью открывается внизу ленты).
+pub fn initial_reveal(len: usize) -> Reveal {
+    (len.saturating_sub(WINDOW_SIZE), len)
+}
+
+/// Расширить показанный диапазон, если пользователь подошёл к его границе ближе
+/// [`REVEAL_MARGIN`]: открывается ещё одна порция из `held` (диапазон, который уже загружен
+/// окнами), поэтому показ мгновенный. Видимые сообщения (`first_visible..=last_visible`)
+/// всегда входят в результат.
+pub fn extend_reveal(
+    revealed: Reveal,
+    first_visible: usize,
+    last_visible: usize,
+    held: (usize, usize),
+) -> Reveal {
+    let (mut start, mut end) = revealed;
+    start = start.min(first_visible);
+    end = end.max(last_visible + 1);
+
+    if first_visible < start + REVEAL_MARGIN {
+        start = start.saturating_sub(WINDOW_SIZE).max(held.0).min(start);
+    }
+    if last_visible + REVEAL_MARGIN >= end {
+        end = (end + WINDOW_SIZE).min(held.1).max(end);
+    }
+    (start, end)
+}
+
+// ---------------------------------------------------------------------------
 // Высоты сообщений
 // ---------------------------------------------------------------------------
 
@@ -337,6 +386,11 @@ impl<Id: Hash + Eq + Copy> HeightCache<Id> {
         self.known.contains_key(id)
     }
 
+    /// Measured height of a message (`None` if not seen yet).
+    pub fn get(&self, id: &Id) -> Option<f32> {
+        self.known.get(id).copied()
+    }
+
     pub fn height_of(&self, id: &Id) -> f32 {
         self.known.get(id).copied().unwrap_or_else(|| self.avg())
     }
@@ -368,6 +422,8 @@ impl<Id: Hash + Eq + Copy> HeightCache<Id> {
 pub struct FrameOutcome<Id> {
     /// Первое видимое сообщение — по нему выбираются окна на следующем кадре.
     pub anchor: Option<Id>,
+    /// Последнее видимое сообщение — по нему решается, пора ли показать следующую порцию.
+    pub last_visible: Option<Id>,
     /// Смещение прокрутки, которое надо выставить на следующем кадре.
     pub scroll_to: Option<f32>,
 }
@@ -388,7 +444,8 @@ impl<Id> Default for ScrollTracker<Id> {
 
 impl<Id: Copy + PartialEq> ScrollTracker<Id> {
     /// `positions` — `(id, top, bottom)` всех отрисованных за кадр сообщений в координатах
-    /// контента, `offset` — текущее смещение прокрутки, `at_bottom` — прижаты ли к низу
+    /// контента, `offset` — текущее смещение прокрутки, `viewport_h` — высота видимой области,
+    /// `at_bottom` — прижаты ли к низу
     /// (там компенсировать не нужно: лента сама следует за концом), `applied_shift` —
     /// сдвиг, который уже был скомпенсирован в начале этого кадра (до отрисовки).
     /// Здесь остаётся только невязка: то, что не удалось предсказать заранее.
@@ -396,6 +453,7 @@ impl<Id: Copy + PartialEq> ScrollTracker<Id> {
         &mut self,
         positions: &[(Id, f32, f32)],
         offset: f32,
+        viewport_h: f32,
         at_bottom: bool,
         applied_shift: f32,
     ) -> FrameOutcome<Id> {
@@ -418,8 +476,15 @@ impl<Id: Copy + PartialEq> ScrollTracker<Id> {
             .find(|p| p.2 > effective)
             .or_else(|| positions.last());
         self.anchor = first_visible.map(|p| (p.0, p.1));
+        let viewport_bottom = effective + viewport_h;
+        let last_visible = positions
+            .iter()
+            .rev()
+            .find(|p| p.1 < viewport_bottom)
+            .or_else(|| positions.first());
         FrameOutcome {
             anchor: first_visible.map(|p| p.0),
+            last_visible: last_visible.map(|p| p.0),
             scroll_to,
         }
     }
@@ -799,6 +864,88 @@ mod tests {
         }
     }
 
+    // ---- показанный диапазон ----
+
+    #[test]
+    fn initial_reveal_is_the_last_window_worth_of_messages() {
+        assert_eq!(initial_reveal(0), (0, 0));
+        assert_eq!(initial_reveal(5), (0, 5));
+        assert_eq!(initial_reveal(20), (0, 20));
+        assert_eq!(
+            initial_reveal(65),
+            (45, 65),
+            "не выровнено по окнам: видно ровно 20 сообщений"
+        );
+    }
+
+    #[test]
+    fn reveal_does_not_grow_while_the_user_is_far_from_the_edges() {
+        let r = extend_reveal((100, 160), 120, 128, (80, 200));
+        assert_eq!(r, (100, 160));
+    }
+
+    #[test]
+    fn reveal_grows_upwards_when_the_user_gets_close_to_the_top() {
+        let r = extend_reveal((100, 160), 105, 113, (80, 200));
+        assert_eq!(r, (80, 160));
+    }
+
+    #[test]
+    fn reveal_grows_downwards_when_the_user_gets_close_to_the_bottom() {
+        let r = extend_reveal((100, 160), 140, 152, (80, 200));
+        assert_eq!(r, (100, 180));
+    }
+
+    #[test]
+    fn reveal_only_opens_what_the_windows_already_hold() {
+        // окно выше ещё не загружено: показывать нечего
+        assert_eq!(extend_reveal((100, 160), 101, 109, (100, 200)), (100, 160));
+        // ниже загружено лишь частично
+        assert_eq!(extend_reveal((100, 160), 150, 158, (80, 170)), (100, 170));
+    }
+
+    #[test]
+    fn reveal_never_leaves_the_loaded_range_and_always_covers_the_visible_messages() {
+        assert_eq!(
+            extend_reveal((0, 20), 2, 12, (0, 40)),
+            (0, 40),
+            "верх уже у нуля, снизу подошли к краю"
+        );
+        assert_eq!(extend_reveal((20, 40), 22, 30, (0, 40)), (0, 40));
+        // видимое вне показанного (якорь улетел) — диапазон расширяется до него
+        let r = extend_reveal((100, 120), 40, 48, (20, 80));
+        assert!(r.0 <= 40 && r.1 >= 49, "{r:?}");
+    }
+
+    #[test]
+    fn reveal_after_many_steps_stays_contiguous_and_monotone() {
+        let mut r = initial_reveal(400);
+        let mut prev = r;
+        // пользователь медленно идёт к началу ленты, окна следуют за ним
+        for first in (0..380usize).rev().step_by(3) {
+            let held = (
+                first.saturating_sub(WINDOW_SIZE) / WINDOW_SIZE * WINDOW_SIZE,
+                (first / WINDOW_SIZE + 2) * WINDOW_SIZE,
+            );
+            r = extend_reveal(r, first, first + 8, held);
+            assert!(
+                r.0 <= prev.0 && r.1 >= prev.1,
+                "диапазон сузился: {prev:?} → {r:?}"
+            );
+            assert!(r.0 <= first && first + 8 < r.1.max(first + 9));
+            prev = r;
+        }
+        assert_eq!(r.0, 0, "дошли до самого начала");
+    }
+
+    #[test]
+    fn window_iter_indexed_reports_master_indices() {
+        let m = master(25);
+        let w = MessageWindow::from_master(&m, 1).expect("окно есть");
+        let idx: Vec<usize> = w.iter_indexed().map(|(i, _)| i).collect();
+        assert_eq!(idx, (20..25).collect::<Vec<_>>());
+    }
+
     // ---- высоты ----
 
     #[test]
@@ -858,11 +1005,12 @@ mod tests {
     #[test]
     fn tracker_picks_first_message_crossing_the_viewport_top() {
         let mut t = ScrollTracker::<u32>::default();
-        let out = t.end_frame(&column(0.0, 10..20), 250.0, false, 0.0);
+        let out = t.end_frame(&column(0.0, 10..20), 250.0, 300.0, false, 0.0);
         assert_eq!(
             out,
             FrameOutcome {
                 anchor: Some(12),
+                last_visible: Some(15), // область 250..550px доходит до сообщения 15
                 scroll_to: None
             }
         );
@@ -871,8 +1019,8 @@ mod tests {
     #[test]
     fn tracker_leaves_user_scrolling_alone() {
         let mut t = ScrollTracker::<u32>::default();
-        t.end_frame(&column(0.0, 10..20), 250.0, false, 0.0);
-        let out = t.end_frame(&column(0.0, 10..20), 420.0, false, 0.0);
+        t.end_frame(&column(0.0, 10..20), 250.0, 300.0, false, 0.0);
+        let out = t.end_frame(&column(0.0, 10..20), 420.0, 300.0, false, 0.0);
         assert_eq!(out.scroll_to, None);
         assert_eq!(out.anchor, Some(14));
     }
@@ -880,12 +1028,12 @@ mod tests {
     #[test]
     fn tracker_cancels_content_growing_above_the_anchor() {
         let mut t = ScrollTracker::<u32>::default();
-        t.end_frame(&column(0.0, 10..20), 250.0, false, 0.0); // якорь 12 на y=200
+        t.end_frame(&column(0.0, 10..20), 250.0, 300.0, false, 0.0); // якорь 12 на y=200
         // над якорем появилось 600px (подгруженное окно)
-        let out = t.end_frame(&column(600.0, 10..20), 250.0, false, 0.0);
+        let out = t.end_frame(&column(600.0, 10..20), 250.0, 300.0, false, 0.0);
         assert_eq!(out.scroll_to, Some(850.0));
         // на следующем кадре якорь на том же месте экрана (y=800, offset=850 → 200-250 как раньше)
-        let out = t.end_frame(&column(600.0, 10..20), 850.0, false, 0.0);
+        let out = t.end_frame(&column(600.0, 10..20), 850.0, 300.0, false, 0.0);
         assert_eq!(out.scroll_to, None);
         assert_eq!(out.anchor, Some(12));
     }
@@ -893,35 +1041,35 @@ mod tests {
     #[test]
     fn tracker_leaves_only_the_unpredicted_remainder() {
         let mut t = ScrollTracker::<u32>::default();
-        t.end_frame(&column(0.0, 10..20), 250.0, false, 0.0);
+        t.end_frame(&column(0.0, 10..20), 250.0, 300.0, false, 0.0);
         // контент над якорем вырос на 600px, из них 550px скомпенсированы до отрисовки
-        let out = t.end_frame(&column(600.0, 10..20), 800.0, false, 550.0);
+        let out = t.end_frame(&column(600.0, 10..20), 800.0, 300.0, false, 550.0);
         assert_eq!(out.scroll_to, Some(850.0), "осталось 50px невязки");
         // всё предсказано — ничего не делаем
         let mut t = ScrollTracker::<u32>::default();
-        t.end_frame(&column(0.0, 10..20), 250.0, false, 0.0);
-        let out = t.end_frame(&column(600.0, 10..20), 850.0, false, 600.0);
+        t.end_frame(&column(0.0, 10..20), 250.0, 300.0, false, 0.0);
+        let out = t.end_frame(&column(600.0, 10..20), 850.0, 300.0, false, 600.0);
         assert_eq!(out.scroll_to, None);
     }
 
     #[test]
     fn tracker_clamps_negative_target_to_zero() {
         let mut t = ScrollTracker::<u32>::default();
-        t.end_frame(&column(500.0, 10..15), 520.0, false, 0.0);
-        let out = t.end_frame(&column(0.0, 10..15), 20.0, false, 0.0);
+        t.end_frame(&column(500.0, 10..15), 520.0, 300.0, false, 0.0);
+        let out = t.end_frame(&column(0.0, 10..15), 20.0, 300.0, false, 0.0);
         assert_eq!(out.scroll_to, Some(0.0));
     }
 
     #[test]
     fn tracker_does_nothing_at_bottom_or_when_anchor_left_the_windows() {
         let mut t = ScrollTracker::<u32>::default();
-        t.end_frame(&column(0.0, 10..20), 250.0, false, 0.0);
-        let out = t.end_frame(&column(600.0, 10..20), 250.0, true, 0.0);
+        t.end_frame(&column(0.0, 10..20), 250.0, 300.0, false, 0.0);
+        let out = t.end_frame(&column(600.0, 10..20), 250.0, 300.0, true, 0.0);
         assert_eq!(out.scroll_to, None, "у низа ленту ведёт stick_to_bottom");
 
         let mut t = ScrollTracker::<u32>::default();
-        t.end_frame(&column(0.0, 10..20), 250.0, false, 0.0);
-        let out = t.end_frame(&column(0.0, 40..50), 250.0, false, 0.0);
+        t.end_frame(&column(0.0, 10..20), 250.0, 300.0, false, 0.0);
+        let out = t.end_frame(&column(0.0, 40..50), 250.0, 300.0, false, 0.0);
         assert_eq!(out.scroll_to, None, "якоря нет среди отрисованных");
         assert_eq!(out.anchor, Some(42));
     }
@@ -929,11 +1077,12 @@ mod tests {
     #[test]
     fn tracker_with_no_messages_has_no_anchor() {
         let mut t = ScrollTracker::<u32>::default();
-        let out = t.end_frame(&[], 0.0, false, 0.0);
+        let out = t.end_frame(&[], 0.0, 300.0, false, 0.0);
         assert_eq!(
             out,
             FrameOutcome {
                 anchor: None,
+                last_visible: None,
                 scroll_to: None
             }
         );

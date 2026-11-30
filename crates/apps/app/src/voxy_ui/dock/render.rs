@@ -532,6 +532,13 @@ impl eframe::App for VoxyApp {
         }
 
         let has_typing = self.state.data.chats.iter().any(|c| c.is_typing);
+        fn thread_has_typing_open(data: &DataManager, chats: &ChatsScreenState) -> bool {
+            let Some(chat_id) = chats.selected_chat_id else {
+                return false;
+            };
+            data.chats.iter().any(|c| c.id == chat_id && c.is_typing)
+        }
+        let typing_visible = thread_has_typing_open(&self.state.data, &self.state.chats);
         let has_loading =
             !self.state.data.auth.logged_in && self.state.auth_screen == AppScreen::Loading;
         let has_voice_play = self.state.chats.playing_voice_msg_id.is_some();
@@ -551,14 +558,10 @@ impl eframe::App for VoxyApp {
         let now_s = ctx.input(|i| i.time);
         let top_bar_timer = now_s <= self.state.top_bar_visible_until;
 
-        if has_typing
-            || has_loading
-            || has_voice_play
-            || has_video_play
-            || has_call
-            || top_bar_timer
-        {
-            ctx.request_repaint();
+        if has_loading || has_voice_play || has_video_play || top_bar_timer {
+            ctx.request_repaint(); // плавное, только пока это реально идёт
+        } else if typing_visible || has_typing || has_call {
+            ctx.request_repaint_after(lib_utils::time::Duration::from_millis(100));
         }
     }
 

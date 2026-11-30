@@ -35,6 +35,9 @@ pub struct ChatsScreenState {
     pub start_server_call: Option<(u64, String)>,
     pub open_call_screen_requested: bool,
     pub open_chat_from_mention: Option<u64>,
+    pub reactions_open_msg_id: Option<MessageId>,
+    pub reactions_popup_pos: Option<Pos2>,
+    pub last_feed_offset_y: f32,
     pub reset_call_requested: bool,
 }
 
@@ -58,6 +61,9 @@ impl Default for ChatsScreenState {
             start_server_call: None,
             open_call_screen_requested: false,
             open_chat_from_mention: None,
+            reactions_open_msg_id: None,
+            reactions_popup_pos: None,
+            last_feed_offset_y: 0.0,
             reset_call_requested: false,
         }
     }
@@ -2054,6 +2060,7 @@ fn draw_reaction_pill(
         })
         .response
         .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn apply_reaction_toggle(reactions: &mut Vec<(ReactionKind, u32, bool)>, kind: ReactionKind) {
@@ -2152,6 +2159,10 @@ fn own_message(
     }
 }
 
+/// Запас (px) вокруг видимой области, в котором сообщения ещё рисуются: так они уже
+/// разложены, когда въезжают в кадр, и не "выпрыгивают" при быстрой прокрутке.
+const FEED_CULL_MARGIN: f32 = 240.0;
+
 /// Невидимый проход: измеряет сообщения окон, у которых ещё нет высоты, с той же шириной
 /// переноса строк, что и при настоящей отрисовке, и пересчитывает спейсеры.
 fn measure_unseen_messages(
@@ -2171,6 +2182,7 @@ fn measure_unseen_messages(
         (ui.available_width() - 12.0).max(1.0)
     };
     let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(width, 100_000.0));
+    let viewport = ui.clip_rect().expand2(Vec2::new(0.0, FEED_CULL_MARGIN));
     let mut probe = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("message_measure_pass")
@@ -2192,8 +2204,10 @@ fn measure_unseen_messages(
     dm.refresh_message_view(key, frame);
 }
 
-/// Лента сообщений на оконной модели: рисуются три окна (pre, current, post), а вокруг них —
-/// спейсеры, благодаря которым полоса прокрутки выглядит как у длинного чата.
+/// Лента сообщений на оконной модели. Окна (pre, current, post) загружаются заранее, но
+/// рисуется только то, что уже показано пользователю: длина ленты и полосы прокрутки равна
+/// высоте показанного, а подготовленные окна подключаются, когда пользователь подходит к
+/// границе. Показанное остаётся в длине и после выгрузки окон (спейсеры по измеренным высотам).
 /// Логика окон — в `DataManager::{begin,end}_message_view` (см. `voxy_ui::messages`).
 fn draw_message_feed(
     ui: &mut Ui,
@@ -2228,6 +2242,13 @@ fn draw_message_feed(
     let mut positions = std::mem::take(&mut frame.positions);
     let mut toggle: Option<(MessageId, ReactionKind)> = None;
     let mut content_w = 0.0;
+    // Видимая область в координатах родителя (до входа в ScrollArea — внутри clip_rect
+    // уже контентный, а не вьюпорт). Расширяем на FEED_CULL_MARGIN, чтобы сообщения
+    // у границы уже были разложены, когда въезжают в кадр.
+    let viewport = ui
+        .clip_rect()
+        .intersect(ui.max_rect())
+        .expand2(Vec2::new(0.0, FEED_CULL_MARGIN));
     let output = area.show(ui, |ui| {
         // Координаты сообщений считаем от верха контента — они не зависят от прокрутки.
         let origin = ui.cursor().min.y;
@@ -2243,10 +2264,23 @@ fn draw_message_feed(
                 ui.label(RichText::new("Нет сообщений в этом чате.").color(theme.text_muted));
             });
         }
+        // Виртуализация: сообщения вне экрана (с запасом) не раскладываем, а резервируем место
+        // по измеренной высоте — размеры и позиции остаются теми же, но CPU не тратится на
+        // вёрстку и формы невидимых пузырей. Неизмеренные сообщения рисуются всегда.
+        let item_spacing = ui.spacing().item_spacing.y;
         for msg in frame.messages() {
-            let top = ui.cursor().min.y - origin;
-            if let Some(kind) = draw_message_bubble(ui, state, dm, msg, theme) {
-                toggle = Some((msg.id, kind));
+            let top_screen = ui.cursor().min.y;
+            let top = top_screen - origin;
+            let offscreen_height = dm
+                .known_height(key, msg.id)
+                .filter(|h| top_screen + h < viewport.min.y || top_screen > viewport.max.y);
+            if let Some(h) = offscreen_height {
+                ui.allocate_space(Vec2::new(width, h));
+                positions.push((msg.id, top, top + h));
+                continue;
+            }
+            if let Some(reaction) = draw_message_bubble(ui, state, dm, msg, theme) {
+                toggle = Some((msg.id, reaction));
             }
             ui.add_space(6.0);
             positions.push((msg.id, top, ui.cursor().min.y - origin));
@@ -2255,6 +2289,16 @@ fn draw_message_feed(
             ui.allocate_space(Vec2::new(width, frame.below_px));
         }
     });
+
+    // Скролл прячет попап реакций — детектим по фактическому изменению offset ленты.
+    // Работает для любого источника скролла: колесо мыши, трекпад, тач-drag (в wasm тоже), программный скролл.
+    // smooth_scroll_delta на таче часто нулевой (скролл идёт через touch-drag внутри ScrollArea), поэтому только offset.
+    let feed_moved = (output.state.offset.y - state.last_feed_offset_y).abs() > 0.5;
+    state.last_feed_offset_y = output.state.offset.y;
+    if feed_moved {
+        state.reactions_open_msg_id = None;
+        state.reactions_popup_pos = None;
+    }
 
     let needs_frame = dm.end_message_view(
         key,
@@ -2275,8 +2319,79 @@ fn draw_message_feed(
         ui.ctx().request_repaint();
     }
     if dm.history_pending() {
-        ui.ctx()
-            .request_repaint_after(Duration::from_millis(50));
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
+    }
+}
+
+/// Собирает pointer-состояние из ui.input() один раз за кадр и инкапсулирует все проверки
+/// хитбокса пузыря (ПКМ/ЛКМ/тап/мимо). Чтобы не размазывать ui.input() по всему телу функции.
+struct BubblePointerInput {
+    primary_clicked: bool,
+    secondary_clicked: bool,
+    any_click: bool,
+    pointer_in_bubble: bool,
+    is_touch: bool,
+    pointer_pos: Option<Pos2>,
+}
+
+impl BubblePointerInput {
+    fn new(ui: &mut Ui, bubble_rect: Rect) -> Self {
+        let (primary_clicked, secondary_clicked, any_click, pointer_pos, is_touch) =
+            ui.input(|i| {
+                (
+                    i.pointer.primary_clicked(),
+                    i.pointer.secondary_clicked(),
+                    i.pointer.any_click(),
+                    i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()),
+                    i.any_touches(),
+                )
+            });
+        let pointer_in_bubble = pointer_pos
+            .map(|p| bubble_rect.contains(p))
+            .unwrap_or(false);
+        Self {
+            primary_clicked,
+            secondary_clicked,
+            any_click,
+            pointer_in_bubble,
+            is_touch,
+            pointer_pos,
+        }
+    }
+
+    /// ПКМ мышью по пузырю (десктоп) — toggle попапа.
+    #[inline(always)]
+    const fn desktop_right_click_on_bubble(&self) -> bool {
+        self.secondary_clicked && self.pointer_in_bubble
+    }
+
+    /// Тап по пузырю на таче (ЛКМ + тач + в пузыре).
+    #[inline(always)]
+    const fn touch_tap_on_bubble(&self) -> bool {
+        self.is_touch && self.primary_clicked && self.pointer_in_bubble
+    }
+
+    /// ЛКМ мышью где угодно (десктоп; не тач) — закрыть попап.
+    #[inline(always)]
+    const fn desktop_left_click_anywhere(&self) -> bool {
+        !self.is_touch && self.primary_clicked
+    }
+
+    /// Тач-тап мимо пузыря — закрыть попап.
+    #[inline(always)]
+    const fn touch_tap_outside_bubble(&self) -> bool {
+        self.is_touch && self.any_click && !self.pointer_in_bubble
+    }
+
+    /// Клик мимо пузыря (любой) — для закрытия попапа.
+    #[inline(always)]
+    const fn click_outside_bubble(&self) -> bool {
+        self.any_click && !self.pointer_in_bubble
+    }
+
+    #[inline(always)]
+    const fn pointer_pos(&self) -> Option<Pos2> {
+        self.pointer_pos
     }
 }
 
@@ -2290,59 +2405,41 @@ fn draw_message_bubble(
     let mut toggled_kind = None;
     let max_bubble_w = (ui.available_width() * 0.72).clamp(200.0, 480.0);
     let align = if msg.is_own { Align::Max } else { Align::Min };
+    let is_mobile = cfg!(any(target_os = "android", target_os = "ios"));
 
-    ui.with_layout(Layout::top_down(align), |ui| {
-        let fill = if msg.is_own {
-            Color32::from_rgb(0x1e, 0x33, 0x28)
-        } else {
-            theme.bg_card
-        };
-        let stroke = if msg.is_own {
-            Stroke::new(1.0, Color32::from_rgb(0x2a, 0x48, 0x39))
-        } else {
-            Stroke::new(1.0, theme.border_subtle)
-        };
-        let rounding = if msg.is_own {
-            CornerRadius {
-                nw: 14,
-                ne: 14,
-                sw: 14,
-                se: 4,
-            }
-        } else {
-            CornerRadius {
-                nw: 14,
-                ne: 14,
-                se: 14,
-                sw: 4,
-            }
-        };
+    let fill = if msg.is_own {
+        Color32::from_rgb(0x1e, 0x33, 0x28)
+    } else {
+        theme.bg_card
+    };
+    let stroke = if msg.is_own {
+        Stroke::new(1.0, Color32::from_rgb(0x1e, 0x33, 0x28))
+    } else {
+        Stroke::new(1.0, theme.border_subtle)
+    };
+    let rounding = if msg.is_own {
+        CornerRadius {
+            nw: 14,
+            ne: 14,
+            sw: 14,
+            se: 4,
+        }
+    } else {
+        CornerRadius {
+            nw: 14,
+            ne: 14,
+            se: 14,
+            sw: 4,
+        }
+    };
 
-        // Полоска выбора реакций над сообщением
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for kind in ReactionKind::ALL {
-                let (r_rect, r_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                if r_resp.hovered() {
-                    ui.painter()
-                        .rect_filled(r_rect, CornerRadius::same(10), theme.bg_hover);
-                }
-                paint_icon(
-                    ui.painter(),
-                    r_rect.shrink(4.0),
-                    kind.icon(),
-                    kind.accent(theme),
-                );
-                if r_resp.clicked() {
-                    toggled_kind = Some(kind);
-                }
-            }
-        });
-        ui.add_space(2.0);
+    let mut inline_pill_hit = false;
+    let mut open_file_pair: Option<(String, String)> = None;
 
-        let mut open_file_pair: Option<(String, String)> = None;
-
-        Frame::new()
+    // Вся вёрстка пузыря — в child UI с нужным align. В конце добавляем interact(Sense::click())
+    // на фактический rect содержимого, чтобы ПКМ ловился по ВСЕМУ пузырю.
+    let bubble_interact_resp = ui.with_layout(Layout::top_down(align), |ui| {
+        let frame_inner = Frame::new()
             .fill(fill)
             .stroke(stroke)
             .corner_radius(rounding)
@@ -2481,6 +2578,7 @@ fn draw_message_bubble(
                     for &(kind, count, mine) in &msg.reactions {
                         if draw_reaction_pill(ui, kind, count, mine, msg.is_own, theme).clicked() {
                             toggled_kind = Some(kind);
+                            inline_pill_hit = true;
                         }
                     }
 
@@ -2502,17 +2600,124 @@ fn draw_message_bubble(
                 });
             });
 
-        if let Some((fname, fsize)) = open_file_pair {
-            let _pr = dm.active_dialog_rect.unwrap_or_else(|| {
-                let _mr = ui.clip_rect();
-                [_mr.min.x, _mr.min.y, _mr.max.x, _mr.max.y]
-            });
-            dm.open_file_preview(&fname, &fsize);
-            if let Some(_p) = dm.file_preview.as_mut() {
-                _p.context_rect = Some(_pr);
-            }
-        }
+        // Возвращаем rect фрейма + флаг «тап попал по встроенной плашке реакции».
+        (frame_inner.response.rect, inline_pill_hit)
     });
+
+    // Хитбокс пузыря — rect фрейма.
+    let (bubble_rect, inline_pill_hit) = bubble_interact_resp.inner;
+    let inp = BubblePointerInput::new(ui, bubble_rect);
+    let was_open = state.reactions_open_msg_id == Some(msg.id);
+
+    // Попап (если открыт) рендерим ДО обработки кликов пузыря.
+    if was_open {
+        let popup_pos = state
+            .reactions_popup_pos
+            .unwrap_or_else(|| bubble_rect.center_top());
+        egui::Area::new(ui.next_auto_id().with("reactions_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(popup_pos)
+            .show(ui.ctx(), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                egui::ScrollArea::both()
+                    .max_width(200.0)
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        egui::Frame::new()
+                            .fill(theme.bg_card)
+                            .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                            .corner_radius(egui::CornerRadius::same(0))
+                            .inner_margin(egui::Margin::symmetric(6, 4))
+                            .show(ui, |ui| {
+                                for kind in ReactionKind::ALL {
+                                    let already_set = msg
+                                        .reactions
+                                        .iter()
+                                        .any(|(k, _, mine)| k == &kind && *mine);
+                                    let (r_rect, r_resp) = ui
+                                        .allocate_exact_size(Vec2::new(36.0, 24.0), Sense::click());
+                                    if r_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        ui.painter().rect_filled(
+                                            r_rect,
+                                            CornerRadius::same(0),
+                                            theme.bg_hover,
+                                        );
+                                    }
+                                    if already_set {
+                                        ui.painter().rect_filled(
+                                            r_rect.shrink(2.0),
+                                            CornerRadius::same(0),
+                                            kind.accent(theme).linear_multiply(0.3),
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        r_rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        kind.emoji(),
+                                        FontId::proportional(16.0),
+                                        Color32::WHITE,
+                                    );
+                                    if r_resp.clicked() {
+                                        toggled_kind = Some(kind);
+                                        state.reactions_open_msg_id = None;
+                                        state.reactions_popup_pos = None;
+                                    }
+                                }
+                            });
+                    });
+            });
+    }
+
+    // Клик мимо попапа — закрыть (только если попап был открыт в начале кадра).
+    if inp.click_outside_bubble() && was_open {
+        state.reactions_open_msg_id = None;
+        state.reactions_popup_pos = None;
+    }
+
+    match inp {
+        inp if inp.desktop_right_click_on_bubble() => {
+            state.reactions_open_msg_id = if state.reactions_open_msg_id == Some(msg.id) {
+                None
+            } else {
+                Some(msg.id)
+            };
+            state.reactions_popup_pos = if state.reactions_open_msg_id.is_some() {
+                inp.pointer_pos()
+            } else {
+                None
+            };
+        }
+        // Тап по пузырю на таче (открыть, если был закрыт). Не срабатывает, если тап попал по встроенной плашке реакции — та сама обрабатывает клик (toggle).
+        inp if inp.touch_tap_on_bubble() && !was_open && !inline_pill_hit => {
+            state.reactions_open_msg_id = Some(msg.id);
+            state.reactions_popup_pos = inp.pointer_pos();
+        }
+        // Тап по пузырю на таче, когда попап уже открыт — закрыть (но не если тап по плашке реакции).
+        inp if inp.touch_tap_on_bubble() && was_open && !inline_pill_hit => {
+            state.reactions_open_msg_id = None;
+            state.reactions_popup_pos = None;
+        }
+        // ЛКМ мышью где угодно + тач-тап мимо пузыря — закрыть.
+        inp if (inp.desktop_left_click_anywhere() || inp.touch_tap_outside_bubble())
+            && state.reactions_open_msg_id == Some(msg.id) =>
+        {
+            state.reactions_open_msg_id = None;
+            state.reactions_popup_pos = None;
+        }
+        _ => {}
+    }
+
+    if let Some((fname, fsize)) = open_file_pair {
+        let _pr = dm.active_dialog_rect.unwrap_or_else(|| {
+            let _mr = ui.clip_rect();
+            [_mr.min.x, _mr.min.y, _mr.max.x, _mr.max.y]
+        });
+        dm.open_file_preview(&fname, &fsize);
+        if let Some(_p) = dm.file_preview.as_mut() {
+            _p.context_rect = Some(_pr);
+        }
+    }
 
     toggled_kind
 }
