@@ -22,12 +22,13 @@ pub use crate::voxy_ui::data::mock::{
 pub use crate::voxy_ui::data::types::{
     ActiveCallState, AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab,
     ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup,
-    MediaGalleryItem, MessageAttachment, MessageMaster, MessageView, NotificationItem,
-    PaneContextState, PreviewMediaKind, ReadReceipt, ReactionKind, ScreenNavAction,
+    MediaGalleryItem, MessageAttachment, MessageMaster, NotificationItem,
+    PaneContextState, PreviewMediaKind, ReactionKind, ReadReceipt, ScreenNavAction,
     SearchContext, ServerChannel, ServerChannelKind, ServerItem, UploadQueueItem, UserProfile,
-    ViewFrame, ViewKey, ViewReport, VoiceParticipant, master_ref, master_mut,
+    ViewFrame, ViewKey, ViewReport, VoiceParticipant, master_mut, master_ref,
 };
-use crate::voxy_ui::data_manager::store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
+use crate::voxy_ui::data::message_view::MessageView;
+use crate::voxy_ui::data_manager::store::{AuthStore, CallStore, ChatStore, MessageViewStore, ServerStore, UiStore};
 use crate::voxy_ui::TransferState;
 
 // ---------------------------------------------------------------------------
@@ -40,10 +41,7 @@ pub struct DataManager {
     call_store: CallStore,
     server_store: ServerStore,
     ui_store: UiStore,
-    /// Панели ленты, которые сейчас рисуются (см. [`MessageView`]).
-    message_views: FxHashMap<ViewKey, MessageView>,
-    /// Мок "сервера": сколько истории ещё не загружено.
-    history: FxHashMap<ConvKey, MockHistory>,
+    message_view_store: MessageViewStore,
 }
 
 // --- accessor methods -------------------------------------------------------
@@ -545,14 +543,18 @@ impl Default for DataManager {
             inspect_seq: 0,
         };
 
+        let message_view_store = MessageViewStore {
+            message_views: FxHashMap::default(),
+            history,
+        };
+
         Self {
             auth_store,
             chat_store,
             call_store,
             server_store,
             ui_store,
-            message_views: FxHashMap::default(),
-            history,
+            message_view_store,
         }
     }
 }
@@ -565,7 +567,7 @@ impl DataManager {
         self.ui_store.file_preview = None;
         self.ui_store.inspected_user = None;
         self.ui_store.group_profile_overlay_chat_id = None;
-        self.message_views.clear();
+        self.message_view_store.message_views.clear();
     }
 
     pub fn push_mention_notifications(&mut self, chat_id: u64, author: &str, text: &str) {
@@ -873,16 +875,14 @@ impl DataManager {
         self.prune_message_views(frame);
         self.seed_mock_history(conv);
 
-        let loading_older = self
-            .history
+        let loading_older = self.message_view_store.history
             .get(&conv)
             .is_some_and(|h| h.ready_at.is_some());
         let empty = MessageMaster::default();
         let master = master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, conv).unwrap_or(&empty);
         let len = master.len();
 
-        let view = self
-            .message_views
+        let view = self.message_view_store.message_views
             .entry(key)
             .or_insert_with(|| MessageView::new(conv));
         view.last_frame = frame;
@@ -920,13 +920,13 @@ impl DataManager {
     }
 
     pub fn is_height_known(&self, key: ViewKey, id: MessageId) -> bool {
-        self.message_views
+        self.message_view_store.message_views
             .get(&key)
             .is_some_and(|v| v.heights.is_known(&id))
     }
 
     pub fn record_heights(&mut self, key: ViewKey, heights: &[(MessageId, f32)]) {
-        if let Some(view) = self.message_views.get_mut(&key) {
+        if let Some(view) = self.message_view_store.message_views.get_mut(&key) {
             for &(id, h) in heights {
                 view.heights.record(id, h);
             }
@@ -943,7 +943,7 @@ impl DataManager {
         let empty = MessageMaster::default();
         let master = master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, conv).unwrap_or(&empty);
         let len = master.len();
-        let Some(view) = self.message_views.get_mut(&key) else {
+        let Some(view) = self.message_view_store.message_views.get_mut(&key) else {
             return;
         };
 
@@ -982,7 +982,7 @@ impl DataManager {
         } = report;
         let at_bottom = offset + viewport_h >= content_h - 1.0;
         let master = master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, key.0);
-        let Some(view) = self.message_views.get_mut(&key) else {
+        let Some(view) = self.message_view_store.message_views.get_mut(&key) else {
             return false;
         };
         for &(id, top, bottom) in &positions {
@@ -1023,7 +1023,7 @@ impl DataManager {
         master.insert(id, Arc::new(build(id)));
         let idx = master.len() - 1;
         let master = &*master;
-        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+        for view in self.message_view_store.message_views.values_mut().filter(|v| v.conv == conv) {
             view.view.on_append(master, idx);
         }
         Some(id)
@@ -1047,7 +1047,7 @@ impl DataManager {
         };
         edit(Arc::make_mut(slot));
         let updated = Arc::clone(slot);
-        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+        for view in self.message_view_store.message_views.values_mut().filter(|v| v.conv == conv) {
             view.view.on_update(idx, &updated);
         }
         true
@@ -1058,20 +1058,20 @@ impl DataManager {
     }
 
     pub fn has_older_messages(&self, conv: ConvKey) -> bool {
-        self.history.get(&conv).is_some_and(|h| h.remaining > 0)
+        self.message_view_store.history.get(&conv).is_some_and(|h| h.remaining > 0)
     }
 
     pub fn history_pending(&self) -> bool {
-        self.history.values().any(|h| h.ready_at.is_some())
+        self.message_view_store.history.values().any(|h| h.ready_at.is_some())
     }
 
     fn prune_message_views(&mut self, frame: u64) {
-        self.message_views
+        self.message_view_store.message_views
             .retain(|_, v| v.last_frame.saturating_add(1) >= frame);
     }
 
     fn request_older(&mut self, conv: ConvKey, now: f64) {
-        if let Some(h) = self.history.get_mut(&conv)
+        if let Some(h) = self.message_view_store.history.get_mut(&conv)
             && h.seeded
             && h.remaining > 0
             && h.ready_at.is_none()
@@ -1081,8 +1081,7 @@ impl DataManager {
     }
 
     fn poll_history(&mut self, now: f64) {
-        let ready: Vec<ConvKey> = self
-            .history
+        let ready: Vec<ConvKey> = self.message_view_store.history
             .iter()
             .filter(|(_, h)| h.ready_at.is_some_and(|t| t <= now))
             .map(|(k, _)| *k)
@@ -1093,7 +1092,7 @@ impl DataManager {
     }
 
     fn seed_mock_history(&mut self, conv: ConvKey) {
-        let Some(h) = self.history.get_mut(&conv) else {
+        let Some(h) = self.message_view_store.history.get_mut(&conv) else {
             return;
         };
         if h.seeded {
@@ -1119,7 +1118,7 @@ impl DataManager {
     }
 
     fn load_older_page(&mut self, conv: ConvKey) {
-        let Some(h) = self.history.get_mut(&conv) else {
+        let Some(h) = self.message_view_store.history.get_mut(&conv) else {
             return;
         };
         h.ready_at = None;
@@ -1141,7 +1140,7 @@ impl DataManager {
         }
         merged.extend(master.drain(..));
         *master = merged;
-        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+        for view in self.message_view_store.message_views.values_mut().filter(|v| v.conv == conv) {
             view.view.invalidate();
         }
     }
