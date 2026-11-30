@@ -4,7 +4,6 @@ pub mod data_manager;
 pub mod dock;
 pub mod messages;
 pub mod screens;
-pub mod store;
 pub mod theme;
 
 pub use data::types::{
@@ -22,7 +21,7 @@ pub use dock::node::{
 pub use dock::{DockArea, DockTree, DragState as Dock2DragState};
 pub use dock::{Component, DockRenderer, DragState, SurfaceKey};
 pub use messages::{MessageWindow, WINDOW_SIZE, WindowView};
-pub use store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
+pub use data_manager::store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
 pub use theme::{Palette, ThemePreset, VoxyTheme};
 
 // Re-export selected component types used at the crate root.

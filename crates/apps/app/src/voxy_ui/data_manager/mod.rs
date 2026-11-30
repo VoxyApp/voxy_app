@@ -5,6 +5,8 @@
 //! `UiStore`). This module keeps the legacy `DataManager` struct for backward
 //! compatibility during migration. The shared types live in `data::types`.
 
+pub mod store;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -25,59 +27,58 @@ use crate::voxy_ui::data::types::{
     SearchContext, ServerChannel, ServerChannelKind, ServerItem, UploadQueueItem, UserProfile,
     ViewFrame, ViewKey, ViewReport, VoiceParticipant, master_ref, master_mut,
 };
+use crate::voxy_ui::data_manager::store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
 use crate::voxy_ui::TransferState;
 
 // ---------------------------------------------------------------------------
-// DataManager — legacy facade (fields preserved for backward compat)
+// DataManager — composed facade over sub-stores
 // ---------------------------------------------------------------------------
 
 pub struct DataManager {
-    pub auth: AuthState,
-    pub profile: UserProfile,
-    pub chats: Vec<ChatPreview>,
-    pub messages_by_chat: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>>,
-    pub selected_chat_id: Option<u64>,
-    pub next_msg_id: u64,
-    pub contacts: Vec<ContactItem>,
-    pub search_context: SearchContext,
-    pub search_selected_chat_ids: HashSet<u64>,
-    pub search_query: String,
-    pub popup_context_rect: Option<[f32; 4]>,
-    pub green_outline_chat_id: Option<u64>,
-    pub local_search_chat_id: Option<u64>,
-    pub local_search_query: String,
-    pub local_file_chat_id: Option<u64>,
-    pub active_dialog_rect: Option<[f32; 4]>,
-    pub embedded_rects: FxHashMap<String, [f32; 4]>,
-    pub pane_contexts: FxHashMap<String, PaneContextState>,
-    pub active_surface_key: Option<String>,
-    pub joined_voice_channel_id: Option<u64>,
-    pub notifications: Vec<NotificationItem>,
-    pub next_notif_id: u64,
-    pub upload_queue: Vec<UploadQueueItem>,
-    pub media_gallery: Vec<MediaGalleryItem>,
-    pub next_upload_id: u64,
-    pub voice_channels: Vec<String>,
-    pub selected_voice_channel: String,
-    pub voice_participants: Vec<VoiceParticipant>,
-    pub servers: Vec<ServerItem>,
-    pub selected_server_id: Option<u64>,
-    pub server_list_collapsed: bool,
-    pub selected_server_channel_id: Option<u64>,
-    pub chat_drafts: FxHashMap<u64, String>,
-    pub chat_staged_files: FxHashMap<u64, Vec<(String, String)>>,
-    pub server_drafts: FxHashMap<u64, String>,
-    pub channel_staged_files: FxHashMap<u64, Vec<(String, String)>>,
-    pub call: ActiveCallState,
-    pub inspected_user: Option<InspectedUserPopup>,
-    pub inspect_seq: u64,
-    pub user_notes: FxHashMap<String, String>,
-    pub file_preview: Option<FilePreviewState>,
-    pub group_profile_overlay_chat_id: Option<u64>,
+    auth_store: AuthStore,
+    chat_store: ChatStore,
+    call_store: CallStore,
+    server_store: ServerStore,
+    ui_store: UiStore,
     /// Панели ленты, которые сейчас рисуются (см. [`MessageView`]).
-    pub message_views: FxHashMap<ViewKey, MessageView>,
+    message_views: FxHashMap<ViewKey, MessageView>,
     /// Мок "сервера": сколько истории ещё не загружено.
-    pub history: FxHashMap<ConvKey, MockHistory>,
+    history: FxHashMap<ConvKey, MockHistory>,
+}
+
+// --- accessor methods -------------------------------------------------------
+
+impl DataManager {
+    pub fn auth(&mut self) -> &mut AuthStore {
+        &mut self.auth_store
+    }
+
+    pub fn chats(&mut self) -> &mut ChatStore {
+        &mut self.chat_store
+    }
+
+    pub fn call(&mut self) -> &mut CallStore {
+        &mut self.call_store
+    }
+
+    pub fn server(&mut self) -> &mut ServerStore {
+        &mut self.server_store
+    }
+
+    pub fn ui(&mut self) -> &mut UiStore {
+        &mut self.ui_store
+    }
+
+    /// Returns a shared reference to the message master for a conversation.
+    /// Needed when a read-only view spans both `ChatStore` and `ServerStore`.
+    pub fn master_ref(&self, conv: ConvKey) -> Option<&MessageMaster> {
+        master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, conv)
+    }
+
+    /// Returns an exclusive reference to the message master for a conversation.
+    pub fn master_mut(&mut self, conv: ConvKey, create: bool) -> Option<&mut MessageMaster> {
+        master_mut(&mut self.chat_store.messages_by_chat, &mut self.server_store.servers, conv, create)
+    }
 }
 
 impl Default for DataManager {
@@ -113,7 +114,7 @@ impl Default for DataManager {
             "Архитектор транспорта и голосового движка.".into(),
         );
 
-        Self {
+        let auth_store = AuthStore {
             auth: AuthState {
                 logged_in: false,
                 login_email: "alex.design".into(),
@@ -140,9 +141,9 @@ impl Default for DataManager {
                 hw_accel: true,
                 notifications_enabled: true,
             },
-            selected_chat_id: None,
-            next_msg_id: 100,
-            messages_by_chat,
+        };
+
+        let chat_store = ChatStore {
             chats: vec![
                 ChatPreview {
                     id: 1,
@@ -263,6 +264,9 @@ impl Default for DataManager {
                     members: vec![],
                 },
             ],
+            messages_by_chat,
+            selected_chat_id: None,
+            next_msg_id: 100,
             contacts: vec![
                 ContactItem {
                     id: 1,
@@ -315,98 +319,14 @@ impl Default for DataManager {
                     linked_chat_id: Some(2),
                 },
             ],
-            search_context: SearchContext::ChatList,
+            chat_drafts: FxHashMap::default(),
+            chat_staged_files: FxHashMap::default(),
             search_selected_chat_ids: HashSet::new(),
-            search_query: String::new(),
-            popup_context_rect: None,
-            green_outline_chat_id: None,
-            local_search_chat_id: None,
-            local_search_query: String::new(),
-            local_file_chat_id: None,
-            active_dialog_rect: None,
-            embedded_rects: FxHashMap::default(),
-            pane_contexts: FxHashMap::default(),
-            active_surface_key: None,
+        };
+
+        let call_store = CallStore {
+            call: ActiveCallState::default(),
             joined_voice_channel_id: None,
-            notifications: vec![
-                NotificationItem {
-                    id: 1,
-                    initials: "КП".into(),
-                    is_system: false,
-                    title: "Кирилл Петров".into(),
-                    body: "Упомянул ".into(),
-                    mention_user: Some("@alex_dev".into()),
-                    chat_tag: Some("#Команда дизайна".into()),
-                    chat_id: Some(2),
-                    time_ago: "5м".into(),
-                    unread: true,
-                },
-                NotificationItem {
-                    id: 2,
-                    initials: "АС".into(),
-                    is_system: false,
-                    title: "Аня Соколова".into(),
-                    body: "Написала ".into(),
-                    mention_user: Some("@anya".into()),
-                    chat_tag: Some("#Аня Соколова".into()),
-                    chat_id: Some(1),
-                    time_ago: "14м".into(),
-                    unread: true,
-                },
-                NotificationItem {
-                    id: 3,
-                    initials: "SYS".into(),
-                    is_system: true,
-                    title: "Системное обновление".into(),
-                    body: "Успешно загружен профиль звука 48kHz".into(),
-                    mention_user: None,
-                    chat_tag: None,
-                    chat_id: None,
-                    time_ago: "1ч".into(),
-                    unread: false,
-                },
-            ],
-            next_notif_id: 10,
-            upload_queue: vec![
-                UploadQueueItem {
-                    id: 1,
-                    badge: "RS".into(),
-                    name: "audio_dsp_engine.rs".into(),
-                    size_label: "2.4 MB".into(),
-                    state: TransferState::InProgress,
-                },
-                UploadQueueItem {
-                    id: 2,
-                    badge: "JSON".into(),
-                    name: "design-tokens.tokens.json".into(),
-                    size_label: "20.5 KB".into(),
-                    state: TransferState::Completed,
-                },
-            ],
-            media_gallery: vec![
-                MediaGalleryItem {
-                    id: 1,
-                    name: "voxy_layout_preview.png".into(),
-                    size_label: "1.2 MB".into(),
-                    selected: true,
-                    failed: false,
-                },
-                MediaGalleryItem {
-                    id: 2,
-                    name: "voxy_ui_demo.mp4".into(),
-                    size_label: "14.2 MB".into(),
-                    selected: false,
-                    failed: false,
-                },
-                MediaGalleryItem {
-                    id: 3,
-                    name: "voice_spectrum.svg".into(),
-                    size_label: "320 KB".into(),
-                    selected: false,
-                    failed: false,
-                },
-            ],
-            next_upload_id: 10,
             voice_channels: vec!["General".into(), "Gaming".into(), "Music".into()],
             selected_voice_channel: "General".into(),
             voice_participants: vec![
@@ -423,6 +343,9 @@ impl Default for DataManager {
                     volume: 0.70,
                 },
             ],
+        };
+
+        let server_store = ServerStore {
             servers: vec![
                 ServerItem {
                     id: 1,
@@ -520,16 +443,114 @@ impl Default for DataManager {
             selected_server_id: None,
             server_list_collapsed: false,
             selected_server_channel_id: None,
-            chat_drafts: FxHashMap::default(),
-            chat_staged_files: FxHashMap::default(),
             server_drafts: FxHashMap::default(),
             channel_staged_files: FxHashMap::default(),
-            call: ActiveCallState::default(),
-            inspected_user: None,
-            inspect_seq: 0,
+        };
+
+        let ui_store = UiStore {
+            search_context: SearchContext::ChatList,
+            search_query: String::new(),
+            popup_context_rect: None,
+            green_outline_chat_id: None,
+            local_search_chat_id: None,
+            local_search_query: String::new(),
+            local_file_chat_id: None,
+            active_dialog_rect: None,
+            embedded_rects: FxHashMap::default(),
+            pane_contexts: FxHashMap::default(),
+            active_surface_key: None,
+            notifications: vec![
+                NotificationItem {
+                    id: 1,
+                    initials: "КП".into(),
+                    is_system: false,
+                    title: "Кирилл Петров".into(),
+                    body: "Упомянул ".into(),
+                    mention_user: Some("@alex_dev".into()),
+                    chat_tag: Some("#Команда дизайна".into()),
+                    chat_id: Some(2),
+                    time_ago: "5м".into(),
+                    unread: true,
+                },
+                NotificationItem {
+                    id: 2,
+                    initials: "АС".into(),
+                    is_system: false,
+                    title: "Аня Соколова".into(),
+                    body: "Написала ".into(),
+                    mention_user: Some("@anya".into()),
+                    chat_tag: Some("#Аня Соколова".into()),
+                    chat_id: Some(1),
+                    time_ago: "14м".into(),
+                    unread: true,
+                },
+                NotificationItem {
+                    id: 3,
+                    initials: "SYS".into(),
+                    is_system: true,
+                    title: "Системное обновление".into(),
+                    body: "Успешно загружен профиль звука 48kHz".into(),
+                    mention_user: None,
+                    chat_tag: None,
+                    chat_id: None,
+                    time_ago: "1ч".into(),
+                    unread: false,
+                },
+            ],
+            next_notif_id: 10,
+            upload_queue: vec![
+                UploadQueueItem {
+                    id: 1,
+                    badge: "RS".into(),
+                    name: "audio_dsp_engine.rs".into(),
+                    size_label: "2.4 MB".into(),
+                    state: TransferState::InProgress,
+                },
+                UploadQueueItem {
+                    id: 2,
+                    badge: "JSON".into(),
+                    name: "design-tokens.tokens.json".into(),
+                    size_label: "20.5 KB".into(),
+                    state: TransferState::Completed,
+                },
+            ],
+            media_gallery: vec![
+                MediaGalleryItem {
+                    id: 1,
+                    name: "voxy_layout_preview.png".into(),
+                    size_label: "1.2 MB".into(),
+                    selected: true,
+                    failed: false,
+                },
+                MediaGalleryItem {
+                    id: 2,
+                    name: "voxy_ui_demo.mp4".into(),
+                    size_label: "14.2 MB".into(),
+                    selected: false,
+                    failed: false,
+                },
+                MediaGalleryItem {
+                    id: 3,
+                    name: "voice_spectrum.svg".into(),
+                    size_label: "320 KB".into(),
+                    selected: false,
+                    failed: false,
+                },
+            ],
+            next_upload_id: 10,
             user_notes,
             file_preview: None,
             group_profile_overlay_chat_id: None,
+            inspected_user: None,
+            inspect_seq: 0,
+        };
+
+        Self {
+            auth_store,
+            chat_store,
+            call_store,
+            server_store,
+            ui_store,
             message_views: FxHashMap::default(),
             history,
         }
@@ -537,85 +558,19 @@ impl Default for DataManager {
 }
 
 impl DataManager {
-    pub fn try_login(&mut self) -> bool {
-        if self.auth.login_email.trim().is_empty() {
-            self.auth.login_error = Some("Введите email или имя пользователя".into());
-            return false;
-        }
-        if self.auth.login_password.is_empty() {
-            self.auth.login_error = Some("Введите пароль".into());
-            return false;
-        }
-        self.auth.login_error = None;
-        self.auth.totp_error = None;
-        true
-    }
-
-    pub fn try_verify_totp(&mut self) -> bool {
-        let digits: String = self
-            .auth
-            .totp_code
-            .chars()
-            .filter(|c| c.is_ascii_digit())
-            .collect();
-        if digits.len() < 6 {
-            self.auth.totp_error = Some("Введите 6-значный код TOTP".into());
-            return false;
-        }
-        self.auth.totp_error = None;
-        self.auth.loading_progress = 0.0;
-        self.auth.loading_step = 0;
-        self.auth.loading_status = "Проверка учётной записи...".into();
-        true
-    }
-
-    pub fn try_register(&mut self) -> bool {
-        if self.auth.reg_full_name.trim().is_empty() {
-            self.auth.reg_error = Some("Укажите имя и фамилию".into());
-            return false;
-        }
-        if self.auth.reg_username.trim().is_empty() {
-            self.auth.reg_error = Some("Укажите username".into());
-            return false;
-        }
-        if !self.auth.reg_accept_terms {
-            self.auth.reg_error = Some("Необходимо принять условия сервиса".into());
-            return false;
-        }
-        self.auth.reg_error = None;
-        self.profile.full_name = self.auth.reg_full_name.trim().to_string();
-        let uname = self.auth.reg_username.trim();
-        self.profile.username = if uname.starts_with('@') {
-            uname.to_string()
-        } else {
-            format!("@{uname}")
-        };
-        self.profile.initials = self
-            .profile
-            .full_name
-            .split_whitespace()
-            .filter_map(|w| w.chars().next())
-            .take(2)
-            .collect::<String>()
-            .to_uppercase();
-        self.auth.loading_progress = 0.0;
-        self.auth.loading_step = 0;
-        self.auth.loading_status = "Создание профиля...".into();
-        true
-    }
-
     pub fn logout(&mut self) {
-        self.auth.logged_in = false;
-        self.call.active = false;
-        self.joined_voice_channel_id = None;
-        self.file_preview = None;
-        self.inspected_user = None;
-        self.group_profile_overlay_chat_id = None;
+        self.auth_store.auth.logged_in = false;
+        self.call_store.call.active = false;
+        self.call_store.joined_voice_channel_id = None;
+        self.ui_store.file_preview = None;
+        self.ui_store.inspected_user = None;
+        self.ui_store.group_profile_overlay_chat_id = None;
         self.message_views.clear();
     }
 
     pub fn push_mention_notifications(&mut self, chat_id: u64, author: &str, text: &str) {
         let chat_title = self
+            .chat_store
             .chats
             .iter()
             .find(|c| c.id == chat_id)
@@ -632,15 +587,15 @@ impl DataManager {
             .collect();
 
         for mention in mentions {
-            let id = self.next_notif_id;
-            self.next_notif_id += 1;
+            let id = self.ui_store.next_notif_id;
+            self.ui_store.next_notif_id += 1;
             let initials: String = author
                 .split_whitespace()
                 .filter_map(|w| w.chars().next())
                 .take(2)
                 .collect::<String>()
                 .to_uppercase();
-            self.notifications.insert(
+            self.ui_store.notifications.insert(
                 0,
                 NotificationItem {
                     id,
@@ -662,43 +617,8 @@ impl DataManager {
         }
     }
 
-    pub fn start_call_internal(
-        &mut self,
-        chat_id: u64,
-        title: String,
-        is_server_call: bool,
-        overlay_over_chat: bool,
-        participants: Vec<String>,
-        now_secs: f64,
-    ) {
-        let initials: String = title
-            .split_whitespace()
-            .filter_map(|w| w.chars().next())
-            .take(2)
-            .collect::<String>()
-            .to_uppercase();
-        self.call.active = true;
-        self.call.is_server_call = is_server_call;
-        self.call.overlay_over_chat = overlay_over_chat;
-        self.call.chat_id = chat_id;
-        self.call.peer_name = title;
-        self.call.peer_initials = if initials.is_empty() {
-            "U".into()
-        } else {
-            initials
-        };
-        self.call.participants = participants;
-        self.call.started_at = now_secs;
-        self.call.mic_muted = false;
-    }
-
-    pub fn start_call(&mut self, chat_id: u64, title: String, now_secs: f64) {
-        let parts = vec![title.clone(), "Вы".into()];
-        self.start_call_internal(chat_id, title, false, true, parts, now_secs);
-    }
-
     pub fn start_server_call(&mut self, channel_id: u64, title: String, now_secs: f64) {
-        for s in &mut self.servers {
+        for s in &mut self.server_store.servers {
             for c in &mut s.channels {
                 if c.id == channel_id && !c.active_users.iter().any(|u| u == "Вы") {
                     c.active_users.push("Вы".into());
@@ -706,6 +626,7 @@ impl DataManager {
             }
         }
         let mut parts: Vec<String> = self
+            .server_store
             .servers
             .iter()
             .flat_map(|s| s.channels.iter())
@@ -715,27 +636,19 @@ impl DataManager {
         if !parts.iter().any(|u| u == "Вы") {
             parts.push("Вы".into());
         }
-        self.start_call_internal(channel_id, title, true, false, parts, now_secs);
+        self.call_store.start_call_internal(channel_id, title, true, false, parts, now_secs);
     }
 
     pub fn end_call(&mut self) {
-        self.call.active = false;
-        self.call.cam_setup_open = false;
-        self.call.participants.clear();
-        self.joined_voice_channel_id = None;
-        for s in &mut self.servers {
+        self.call_store.call.active = false;
+        self.call_store.call.cam_setup_open = false;
+        self.call_store.call.participants.clear();
+        self.call_store.joined_voice_channel_id = None;
+        for s in &mut self.server_store.servers {
             for c in &mut s.channels {
                 c.active_users.retain(|u| u != "Вы" && u != "Избранное");
             }
         }
-    }
-
-    pub fn current_speaker_name(&self, now_secs: f64) -> Option<String> {
-        if !self.call.active || self.call.participants.is_empty() {
-            return None;
-        }
-        let idx = ((now_secs / 2.6) as usize) % self.call.participants.len();
-        self.call.participants.get(idx).cloned()
     }
 
     pub fn inspect_user_by_handle_or_name(&mut self, handle_or_name: &str) {
@@ -747,13 +660,14 @@ impl DataManager {
         let is_self_user = clean == "me"
             || clean
                 == self
+                    .auth_store
                     .profile
                     .username
                     .trim()
                     .trim_start_matches('@')
                     .to_lowercase()
-            || clean == self.profile.full_name.to_lowercase();
-        let contact = self.contacts.iter().find(|c| {
+            || clean == self.auth_store.profile.full_name.to_lowercase();
+        let contact = self.chat_store.contacts.iter().find(|c| {
             c.name.to_lowercase() == clean
                 || c.username.trim_start_matches('@').to_lowercase() == clean
         });
@@ -780,7 +694,7 @@ impl DataManager {
             .map(|c| c.username.clone())
             .unwrap_or_else(|| format!("@{clean}"));
         let role = if is_self_user {
-            self.profile.role.clone()
+            self.auth_store.profile.role.clone()
         } else {
             contact
                 .map(|c| c.role_or_status.clone())
@@ -788,14 +702,15 @@ impl DataManager {
         };
         let linked_chat_id = contact.and_then(|c| c.linked_chat_id);
         let volume = self
+            .call_store
             .voice_participants
             .iter()
             .find(|p| p.name == display_name)
             .map(|p| p.volume)
             .unwrap_or(0.85);
 
-        self.inspect_seq = self.inspect_seq.wrapping_add(1);
-        self.inspected_user = Some(InspectedUserPopup {
+        self.ui_store.inspect_seq = self.ui_store.inspect_seq.wrapping_add(1);
+        self.ui_store.inspected_user = Some(InspectedUserPopup {
             name: display_name,
             username,
             initials,
@@ -813,6 +728,7 @@ impl DataManager {
         let trimmed = name.trim();
         let low = trimmed.trim_start_matches('@').to_lowercase();
         let self_handle = self
+            .auth_store
             .profile
             .username
             .trim()
@@ -822,19 +738,20 @@ impl DataManager {
             || low == "вы"
             || low == "избранное"
             || low == self_handle
-            || trimmed.eq_ignore_ascii_case(&self.profile.full_name);
+            || trimmed.eq_ignore_ascii_case(&self.auth_store.profile.full_name);
 
         if is_self {
             if let Some(ch) = self
+                .chat_store
                 .chats
                 .iter()
                 .find(|c| !c.is_group && c.title == "Избранное")
             {
-                self.selected_chat_id = Some(ch.id);
+                self.chat_store.selected_chat_id = Some(ch.id);
                 return ch.id;
             }
-            let fav_id = self.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-            self.chats.push(ChatPreview {
+            let fav_id = self.chat_store.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+            self.chat_store.chats.push(ChatPreview {
                 id: fav_id,
                 title: "Избранное".into(),
                 initials: Some("ИЗ".into()),
@@ -852,15 +769,15 @@ impl DataManager {
                 description: "Избранные заметки и черновики".into(),
                 members: vec![GroupMember {
                     name: "Избранное".into(),
-                    username: self.profile.username.clone(),
+                    username: self.auth_store.profile.username.clone(),
                     initials: "ИЗ".into(),
                     role: "Личные заметки".into(),
                     online: true,
                 }],
             });
-            self.messages_by_chat.entry(fav_id).or_insert_with(|| {
+            self.chat_store.messages_by_chat.entry(fav_id).or_insert_with(|| {
                 let mut map = IndexMap::new();
-                let msg_id = MessageId::from_u128(self.next_msg_id as u128);
+                let msg_id = MessageId::from_u128(self.chat_store.next_msg_id as u128);
                 map.insert(msg_id, Arc::new(ChatMessageItem {
                     id: msg_id,
                     author: "Избранное".into(),
@@ -872,21 +789,22 @@ impl DataManager {
                 }));
                 map
             });
-            self.next_msg_id += 1;
-            self.selected_chat_id = Some(fav_id);
+            self.chat_store.next_msg_id += 1;
+            self.chat_store.selected_chat_id = Some(fav_id);
             return fav_id;
         }
 
         if let Some(ch) = self
+            .chat_store
             .chats
             .iter()
             .find(|c| !c.is_group && c.title.eq_ignore_ascii_case(trimmed))
         {
-            self.selected_chat_id = Some(ch.id);
+            self.chat_store.selected_chat_id = Some(ch.id);
             return ch.id;
         }
 
-        let new_id = self.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let new_id = self.chat_store.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;
         let initials = trimmed
             .split_whitespace()
             .filter_map(|w| w.chars().next())
@@ -898,7 +816,7 @@ impl DataManager {
         } else {
             initials
         };
-        self.chats.push(ChatPreview {
+        self.chat_store.chats.push(ChatPreview {
             id: new_id,
             title: trimmed.to_string(),
             initials: Some(init_str.clone()),
@@ -931,65 +849,17 @@ impl DataManager {
                 },
                 GroupMember {
                     name: "Избранное".into(),
-                    username: self.profile.username.clone(),
+                    username: self.auth_store.profile.username.clone(),
                     initials: "ИЗ".into(),
                     role: "Участник".into(),
                     online: true,
                 },
             ],
         });
-        self.messages_by_chat.entry(new_id).or_default();
-        self.selected_chat_id = Some(new_id);
+        self.chat_store.messages_by_chat.entry(new_id).or_default();
+        self.chat_store.selected_chat_id = Some(new_id);
         new_id
     }
-
-    pub fn selected_server_index(&self) -> Option<usize> {
-        let sid = self.selected_server_id?;
-        self.servers.iter().position(|s| s.id == sid)
-    }
-
-    pub fn pane_context_mut(&mut self, key: &str) -> &mut PaneContextState {
-        self.pane_contexts.entry(key.to_string()).or_default()
-    }
-
-    pub fn register_embedded_surface(
-        &mut self,
-        key: &str,
-        rect: egui::Rect,
-        parent: Option<egui::Rect>,
-    ) -> [f32; 4] {
-        let mut r = rect;
-        if let Some(p) = parent {
-            let min_x = r.min.x.max(p.min.x);
-            let min_y = r.min.y.max(p.min.y);
-            let max_x = r.max.x.min(p.max.x).max(min_x);
-            let max_y = r.max.y.min(p.max.y).max(min_y);
-            r = egui::Rect::from_min_max(
-                egui::Pos2::new(min_x, min_y),
-                egui::Pos2::new(max_x, max_y),
-            );
-        }
-        let arr = [r.min.x, r.min.y, r.max.x, r.max.y];
-        self.embedded_rects.insert(key.to_string(), arr);
-        self.pane_contexts.entry(key.to_string()).or_default().rect = Some(arr);
-        self.active_surface_key = Some(key.to_string());
-        self.active_dialog_rect = Some(arr);
-        arr
-    }
-
-    pub fn open_file_preview(&mut self, name: &str, size_label: &str) {
-        self.file_preview = Some(FilePreviewState::from_file(name, size_label));
-    }
-
-    pub fn mark_all_notifications_read(&mut self) {
-        for n in &mut self.notifications {
-            n.unread = false;
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Оконная лента сообщений
-    // ------------------------------------------------------------------
 
     pub fn begin_message_view(
         &mut self,
@@ -1008,7 +878,7 @@ impl DataManager {
             .get(&conv)
             .is_some_and(|h| h.ready_at.is_some());
         let empty = MessageMaster::default();
-        let master = master_ref(&self.messages_by_chat, &self.servers, conv).unwrap_or(&empty);
+        let master = master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, conv).unwrap_or(&empty);
         let len = master.len();
 
         let view = self
@@ -1071,7 +941,7 @@ impl DataManager {
         let conv = key.0;
         let has_older = self.has_older_messages(conv);
         let empty = MessageMaster::default();
-        let master = master_ref(&self.messages_by_chat, &self.servers, conv).unwrap_or(&empty);
+        let master = master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, conv).unwrap_or(&empty);
         let len = master.len();
         let Some(view) = self.message_views.get_mut(&key) else {
             return;
@@ -1111,7 +981,7 @@ impl DataManager {
             content_w,
         } = report;
         let at_bottom = offset + viewport_h >= content_h - 1.0;
-        let master = master_ref(&self.messages_by_chat, &self.servers, key.0);
+        let master = master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, key.0);
         let Some(view) = self.message_views.get_mut(&key) else {
             return false;
         };
@@ -1148,7 +1018,7 @@ impl DataManager {
         conv: ConvKey,
         build: impl FnOnce(MessageId) -> ChatMessageItem,
     ) -> Option<MessageId> {
-        let master = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, true)?;
+        let master = master_mut(&mut self.chat_store.messages_by_chat, &mut self.server_store.servers, conv, true)?;
         let id = next_message_id(master);
         master.insert(id, Arc::new(build(id)));
         let idx = master.len() - 1;
@@ -1165,7 +1035,7 @@ impl DataManager {
         id: MessageId,
         edit: impl FnOnce(&mut ChatMessageItem),
     ) -> bool {
-        let Some(master) = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, false)
+        let Some(master) = master_mut(&mut self.chat_store.messages_by_chat, &mut self.server_store.servers, conv, false)
         else {
             return false;
         };
@@ -1184,7 +1054,7 @@ impl DataManager {
     }
 
     pub fn message_count(&self, conv: ConvKey) -> usize {
-        master_ref(&self.messages_by_chat, &self.servers, conv).map_or(0, |m| m.len())
+        master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, conv).map_or(0, |m| m.len())
     }
 
     pub fn has_older_messages(&self, conv: ConvKey) -> bool {
@@ -1230,7 +1100,7 @@ impl DataManager {
             return;
         }
         h.seeded = true;
-        let Some(master) = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, true)
+        let Some(master) = master_mut(&mut self.chat_store.messages_by_chat, &mut self.server_store.servers, conv, true)
         else {
             return;
         };
@@ -1257,7 +1127,7 @@ impl DataManager {
         if page == 0 {
             return;
         }
-        let Some(master) = master_mut(&mut self.messages_by_chat, &mut self.servers, conv, true)
+        let Some(master) = master_mut(&mut self.chat_store.messages_by_chat, &mut self.server_store.servers, conv, true)
         else {
             return;
         };
@@ -1274,10 +1144,6 @@ impl DataManager {
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.view.invalidate();
         }
-    }
-
-    pub fn unread_notifications_count(&self) -> usize {
-        self.notifications.iter().filter(|n| n.unread).count()
     }
 }
 

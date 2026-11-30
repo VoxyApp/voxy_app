@@ -5,19 +5,19 @@ use egui::{
 
 use lib_utils::time::Duration;
 
-use crate::media::{AudioStatus, MediaController};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::media::VideoStatus;
+use crate::media::{AudioStatus, MediaController};
 use crate::voxy_ui::VoxyTheme;
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{
     PresenceStatus, VoxyButton, VoxyPillSlider, voxy_checkbox, voxy_presence_avatar,
     voxy_segmented_tabs, voxy_status_tag, voxy_switch,
 };
-use crate::voxy_ui::{AppScreen, DataManager, ScreenNavAction};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::voxy_ui::screens::camera::CameraUiState;
 use crate::voxy_ui::theme::Palette;
+use crate::voxy_ui::{AppScreen, DataManager, ScreenNavAction};
 
 #[derive(Clone, Debug)]
 pub struct VoiceParticipant {
@@ -68,13 +68,13 @@ impl VoiceUiState {
     ) {
         let theme = VoxyTheme::current(ui);
 
-        if dm.call.cam_setup_open {
+        if dm.call().call.cam_setup_open {
             self.ui_camera_setup_screen(ui, media, dm, &theme);
             show_user_inspector_window(ui.ctx(), dm, &mut self.pending_nav);
             return;
         }
 
-        if dm.call.active {
+        if dm.call().call.active {
             self.ui_active_call_screen(
                 ui,
                 media,
@@ -88,15 +88,14 @@ impl VoiceUiState {
         }
 
         // Вкладка звонка не должна оставаться с заглушкой после выхода из звонка
-        dm.call.close_voice_tab_requested = true;
+        dm.call().call.close_voice_tab_requested = true;
         self.pending_nav = Some(ScreenNavAction::CloseScreen(
             crate::voxy_ui::AppScreen::Voice,
         ));
         return;
 
         show_user_inspector_window(ui.ctx(), dm, &mut self.pending_nav);
-        ui.ctx()
-            .request_repaint_after(Duration::from_millis(350));
+        ui.ctx().request_repaint_after(Duration::from_millis(350));
     }
 
     fn ui_camera_setup_screen(
@@ -107,8 +106,11 @@ impl VoiceUiState {
         theme: &VoxyTheme,
     ) {
         ui.horizontal(|ui| {
-            if ui.add(VoxyButton::new("< Назад в звонок").small()).clicked() {
-                dm.call.cam_setup_open = false;
+            if ui
+                .add(VoxyButton::new("< Назад в звонок").small())
+                .clicked()
+            {
+                dm.call().call.cam_setup_open = false;
             }
             ui.heading("Настройка камеры");
         });
@@ -138,14 +140,14 @@ impl VoiceUiState {
                 p.text(
                     cam_c,
                     Align2::CENTER_CENTER,
-                    &dm.profile.initials,
+                    &dm.auth().profile.initials,
                     FontId::proportional(15.0),
                     theme.text_highlight,
                 );
                 p.text(
                     Pos2::new(prev_r.center().x, prev_r.bottom() - 20.0),
                     Align2::CENTER_CENTER,
-                    if dm.call.cam_blur_bg {
+                    if dm.call().call.cam_blur_bg {
                         "Превью камеры • Размытие фона ВКЛ"
                     } else {
                         "Превью камеры • Готово к включению"
@@ -164,25 +166,25 @@ impl VoiceUiState {
                 );
                 egui::ComboBox::from_id_salt("call_cam_device")
                     .width(ui.available_width())
-                    .selected_text(devices[dm.call.cam_device_idx])
+                    .selected_text(devices[dm.call().call.cam_device_idx])
                     .show_ui(ui, |ui| {
                         for (i, d) in devices.iter().enumerate() {
-                            ui.selectable_value(&mut dm.call.cam_device_idx, i, *d);
+                            ui.selectable_value(&mut dm.call().call.cam_device_idx, i, *d);
                         }
                     });
 
                 ui.add_space(8.0);
                 voxy_segmented_tabs(
                     ui,
-                    &mut dm.call.cam_resolution_idx,
+                    &mut dm.call().call.cam_resolution_idx,
                     &[(0, "720p 30fps", None), (1, "1080p 60fps", None)],
                 );
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    voxy_checkbox(ui, &mut dm.call.cam_mirror, "Зеркалить видео");
+                    voxy_checkbox(ui, &mut dm.call().call.cam_mirror, "Зеркалить видео");
                     ui.add_space(12.0);
-                    voxy_switch(ui, &mut dm.call.cam_blur_bg);
+                    voxy_switch(ui, &mut dm.call().call.cam_blur_bg);
                     ui.label("Размытие фона");
                 });
 
@@ -195,8 +197,8 @@ impl VoiceUiState {
                     )
                     .clicked()
                 {
-                    dm.call.cam_enabled = true;
-                    dm.call.cam_setup_open = false;
+                    dm.call().call.cam_enabled = true;
+                    dm.call().call.cam_setup_open = false;
                     #[cfg(not(target_arch = "wasm32"))]
                     media.request_camera_connect();
                 }
@@ -213,16 +215,16 @@ impl VoiceUiState {
         theme: &VoxyTheme,
     ) {
         let now = ui.input(|i| i.time);
-        let elapsed = (now - dm.call.started_at).max(0.0) as u64;
+        let elapsed = (now - dm.call().call.started_at).max(0.0) as u64;
         let mins = elapsed / 60;
         let secs = elapsed % 60;
 
         ui.horizontal(|ui| {
             let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
             paint_icon(ui.painter(), ic_r, VoxyIcon::Phone, theme.status_online);
-            ui.heading(&dm.call.peer_name);
+            ui.heading(&dm.call().call.peer_name);
             voxy_status_tag(ui, &format!("{mins:02}:{secs:02}"), theme.status_online);
-            if dm.call.is_server_call {
+            if dm.call().call.is_server_call {
                 voxy_status_tag(ui, "СЕРВЕР", theme.info);
             }
         });
@@ -231,57 +233,57 @@ impl VoiceUiState {
         let controls_h = 46.0;
         let stage_h = (ui.available_height() - controls_h - 10.0).max(180.0);
 
-        let speaker_count = dm.call.participants.len().max(1);
+        let speaker_count = dm.call().call.participants.len().max(1);
         let speaking_idx = ((now / 2.6) as usize) % speaker_count;
 
-            // Основной режим: масштабируемая и выровненная по центру сетка участников (как в Discord)
-            Frame::new()
-                .fill(theme.bg_card)
-                .stroke(Stroke::new(1.0, theme.border_subtle))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(14))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.set_height((stage_h - 30.0).max(120.0));
-                    self.render_discord_centered_grid(ui, dm, speaking_idx, theme);
-                });
+        // Основной режим: масштабируемая и выровненная по центру сетка участников (как в Discord)
+        Frame::new()
+            .fill(theme.bg_card)
+            .stroke(Stroke::new(1.0, theme.border_subtle))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height((stage_h - 30.0).max(120.0));
+                self.render_discord_centered_grid(ui, dm, speaking_idx, theme);
+            });
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let mic_label = if dm.call.mic_muted {
+            let mic_label = if dm.call().call.mic_muted {
                 "Микрофон выкл"
             } else {
                 "Микрофон вкл"
             };
-            let mic_btn = if dm.call.mic_muted {
+            let mic_btn = if dm.call().call.mic_muted {
                 VoxyButton::new(mic_label).danger()
             } else {
                 VoxyButton::new(mic_label)
             };
             if ui.add(mic_btn).clicked() {
-                dm.call.mic_muted = !dm.call.mic_muted;
+                dm.call().call.mic_muted = !dm.call().call.mic_muted;
             }
 
-            let cam_label = if dm.call.cam_enabled {
+            let cam_label = if dm.call().call.cam_enabled {
                 "Выключить камеру"
             } else {
                 "Камера"
             };
-            let cam_btn = if dm.call.cam_enabled {
+            let cam_btn = if dm.call().call.cam_enabled {
                 VoxyButton::new(cam_label).primary()
             } else {
                 VoxyButton::new(cam_label)
             };
             if ui.add(cam_btn).clicked() {
-                if dm.call.cam_enabled {
-                    dm.call.cam_enabled = false;
+                if dm.call().call.cam_enabled {
+                    dm.call().call.cam_enabled = false;
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         media.disconnect_camera();
                         camera.detach();
                     }
                 } else {
-                    dm.call.cam_setup_open = true;
+                    dm.call().call.cam_setup_open = true;
                 }
             }
 
@@ -298,8 +300,7 @@ impl VoiceUiState {
             });
         });
 
-        ui.ctx()
-            .request_repaint_after(Duration::from_millis(250));
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
     /// Масштабируемая и выровненная по центру сетка карточек участников (как в Discord)
@@ -312,7 +313,7 @@ impl VoiceUiState {
     ) {
         let avail_w = ui.available_width();
         let avail_h = ui.available_height();
-        let total = dm.call.participants.len().max(1);
+        let total = dm.call().call.participants.len().max(1);
 
         let cols = if total <= 1 {
             1
@@ -346,7 +347,9 @@ impl VoiceUiState {
                 ui.spacing_mut().item_spacing.x = gap;
 
                 for idx in start..end {
-                    let name = &dm.call.participants[idx];
+                    let name = dm.call().call.participants[idx].clone();
+                    let cam_enabled = dm.call().call.cam_enabled;
+                    let cam_blur_bg = dm.call().call.cam_blur_bg;
                     let is_speaking = idx == speaking_idx;
                     let init: String = name
                         .split_whitespace()
@@ -378,7 +381,7 @@ impl VoiceUiState {
                             ui.vertical_centered(|ui| {
                                 let inner_top = ((tile_h - avatar_sz - 44.0) * 0.5).max(2.0);
                                 ui.add_space(inner_top);
-                                if idx == 0 && dm.call.cam_enabled {
+                                if idx == 0 && cam_enabled {
                                     let (cr, _) = ui.allocate_exact_size(
                                         Vec2::splat(avatar_sz + 14.0),
                                         Sense::hover(),
@@ -397,11 +400,7 @@ impl VoiceUiState {
                                     ui.painter().text(
                                         cr.center(),
                                         egui::Align2::CENTER_CENTER,
-                                        if dm.call.cam_blur_bg {
-                                            "CAM (BLUR)"
-                                        } else {
-                                            "CAM"
-                                        },
+                                        if cam_blur_bg { "CAM (BLUR)" } else { "CAM" },
                                         egui::FontId::proportional(11.5),
                                         theme.accent_light,
                                     );
@@ -419,7 +418,7 @@ impl VoiceUiState {
                                 }
                                 ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new(name)
+                                    RichText::new(&name)
                                         .strong()
                                         .size(12.5)
                                         .color(theme.text_highlight),
@@ -447,7 +446,7 @@ impl VoiceUiState {
                     }
                     if tile_resp.clicked() {
                         let c = tile_resp.rect.center();
-                        clicked_participant = Some((name.clone(), [c.x, c.y]));
+                        clicked_participant = Some((name, [c.x, c.y]));
                     }
                 }
             });
@@ -461,21 +460,20 @@ impl VoiceUiState {
             dm.inspect_user_at(&name, Some(pos));
         }
     }
-
 }
 pub fn show_user_inspector_window(
     ctx: &egui::Context,
     dm: &mut DataManager,
     pending_nav: &mut Option<ScreenNavAction>,
 ) {
-    let Some(mut popup) = dm.inspected_user.clone() else {
+    let Some(mut popup) = dm.ui().inspected_user.clone() else {
         return;
     };
 
     let mut open = true;
     let mut start_chat_with: Option<String> = None;
 
-    let win_id = egui::Id::new(("participant_card_win", &popup.name, dm.inspect_seq));
+    let win_id = egui::Id::new(("participant_card_win", &popup.name, dm.ui().inspect_seq));
     let mut win_builder = egui::Window::new("Карточка участника")
         .id(win_id)
         .order(egui::Order::Foreground)
@@ -542,7 +540,7 @@ pub fn show_user_inspector_window(
                 .color(theme.text_muted),
         );
         ui.add_space(4.0);
-        let note_entry = dm.user_notes.entry(popup.name.clone()).or_default();
+        let note_entry = dm.ui().user_notes.entry(popup.name.clone()).or_default();
         ui.add(
             egui::TextEdit::multiline(note_entry)
                 .desired_rows(2)
@@ -586,8 +584,8 @@ pub fn show_user_inspector_window(
 
     let seq_id = egui::Id::new("voxy_inspector_opened_seq");
     let prev_seq = ctx.memory(|m| m.data.get_temp::<u64>(seq_id)).unwrap_or(0);
-    if prev_seq != dm.inspect_seq {
-        ctx.memory_mut(|m| m.data.insert_temp(seq_id, dm.inspect_seq));
+    if prev_seq != dm.ui().inspect_seq {
+        ctx.memory_mut(|m| m.data.insert_temp(seq_id, dm.ui().inspect_seq));
     } else if open && start_chat_with.is_none() {
         if let Some(ir) = &inner_res {
             let card_rect = ir.response.rect;
@@ -607,13 +605,13 @@ pub fn show_user_inspector_window(
 
     if let Some(target_name) = start_chat_with {
         let cid = dm.open_or_create_chat_for_user(&target_name);
-        dm.inspected_user = None;
+        dm.ui().inspected_user = None;
         ctx.memory_mut(|m| m.surrender_focus(win_id));
         *pending_nav = Some(ScreenNavAction::OpenChat(cid));
     } else if open {
-        dm.inspected_user = Some(popup);
+        dm.ui().inspected_user = Some(popup);
     } else {
-        dm.inspected_user = None;
+        dm.ui().inspected_user = None;
         ctx.memory_mut(|m| m.surrender_focus(win_id));
     }
 }

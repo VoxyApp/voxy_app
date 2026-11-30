@@ -38,3 +38,48 @@ pub struct UiStore {
     pub inspected_user: Option<InspectedUserPopup>,
     pub inspect_seq: u64,
 }
+
+impl UiStore {
+    pub fn pane_context_mut(&mut self, key: &str) -> &mut PaneContextState {
+        self.pane_contexts.entry(key.to_string()).or_default()
+    }
+
+    pub fn register_embedded_surface(
+        &mut self,
+        key: &str,
+        rect: egui::Rect,
+        parent: Option<egui::Rect>,
+    ) -> [f32; 4] {
+        let mut r = rect;
+        if let Some(p) = parent {
+            let min_x = r.min.x.max(p.min.x);
+            let min_y = r.min.y.max(p.min.y);
+            let max_x = r.max.x.min(p.max.x).max(min_x);
+            let max_y = r.max.y.min(p.max.y).max(min_y);
+            r = egui::Rect::from_min_max(
+                egui::Pos2::new(min_x, min_y),
+                egui::Pos2::new(max_x, max_y),
+            );
+        }
+        let arr = [r.min.x, r.min.y, r.max.x, r.max.y];
+        self.embedded_rects.insert(key.to_string(), arr);
+        self.pane_contexts.entry(key.to_string()).or_default().rect = Some(arr);
+        self.active_surface_key = Some(key.to_string());
+        self.active_dialog_rect = Some(arr);
+        arr
+    }
+
+    pub fn open_file_preview(&mut self, name: &str, size_label: &str) {
+        self.file_preview = Some(FilePreviewState::from_file(name, size_label));
+    }
+
+    pub fn mark_all_notifications_read(&mut self) {
+        for n in &mut self.notifications {
+            n.unread = false;
+        }
+    }
+
+    pub fn unread_notifications_count(&self) -> usize {
+        self.notifications.iter().filter(|n| n.unread).count()
+    }
+}

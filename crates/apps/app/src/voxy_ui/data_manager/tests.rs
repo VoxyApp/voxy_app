@@ -36,7 +36,7 @@ mod message_view_tests {
     }
 
     fn oldest_id(dm: &DataManager, conv: ConvKey) -> MessageId {
-        let master = master_ref(&dm.messages_by_chat, &dm.servers, conv).expect("беседа есть");
+        let master = dm.master_ref(conv).expect("беседа есть");
         *master.get_index(0).expect("не пусто").0
     }
 
@@ -97,7 +97,7 @@ mod message_view_tests {
         let a = dm.push_message(CHAT, |id| item(id, "a")).expect("есть");
         let b = dm.push_message(CHAT, |id| item(id, "b")).expect("есть");
         assert!(a.as_uuid() < b.as_uuid());
-        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        let master = dm.master_ref(CHAT).expect("есть");
         assert!(
             master
                 .keys()
@@ -117,7 +117,7 @@ mod message_view_tests {
         let frame = dm.begin_message_view(KEY, 3, 0.0, 500.0);
         assert_eq!(last_text(&frame).as_deref(), Some("после"));
 
-        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        let master = dm.master_ref(CHAT).expect("есть");
         assert_eq!(master.get(&id).map(|m| m.text.as_str()), Some("после"));
         assert!(
             !dm.update_message(CHAT, MessageId::from_u128(1), |_| {}),
@@ -206,7 +206,7 @@ mod message_view_tests {
         assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE + MOCK_OLDER_PAGE);
         assert!(frame.messages().count() > 0);
 
-        let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+        let master = dm.master_ref(CHAT).expect("есть");
         assert!(
             master
                 .keys()
@@ -244,7 +244,7 @@ mod message_view_tests {
         let mut dm = DataManager::default();
         dm.begin_message_view(KEY, 1, 0.0, 500.0);
         let anchor = {
-            let master = master_ref(&dm.messages_by_chat, &dm.servers, CHAT).expect("есть");
+            let master = dm.master_ref(CHAT).expect("есть");
             *master.get_index(10).expect("есть").0
         };
         dm.end_message_view(

@@ -3,10 +3,10 @@ use crate::voxy_ui::components::{
     PresenceStatus, VoxyButton, VoxyPillSlider, VoxyTextInput, voxy_checkbox, voxy_empty_state,
     voxy_presence_avatar, voxy_status_tag, voxy_switch,
 };
+use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use crate::voxy_ui::{
     AppScreen, AuthState, DataManager, ScreenNavAction, SearchContext, ServerChannelKind,
 };
-use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText,
     ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -43,25 +43,28 @@ pub fn show_login_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNavA
                             );
                             ui.add_space(16.0);
 
-                            VoxyTextInput::new(&mut dm.auth.login_email)
+                            VoxyTextInput::new(&mut dm.auth().auth.login_email)
                                 .label("Email или Имя пользователя")
                                 .placeholder("alex.design")
                                 .show(ui);
                             ui.add_space(10.0);
 
-                            VoxyTextInput::new(&mut dm.auth.login_password)
+                            VoxyTextInput::new(&mut dm.auth().auth.login_password)
                                 .label("Пароль")
                                 .password()
                                 .show(ui);
 
-                            if let Some(err) = &dm.auth.login_error {
+                            if let Some(err) = &dm.auth().auth.login_error {
                                 ui.add_space(6.0);
                                 ui.label(RichText::new(err).size(11.5).color(theme.danger));
                             }
 
                             ui.add_space(16.0);
-                            if ui.add(VoxyButton::new("Войти").primary().full_width(ui)).clicked() {
-                                if dm.try_login() {
+                            if ui
+                                .add(VoxyButton::new("Войти").primary().full_width(ui))
+                                .clicked()
+                            {
+                                if dm.auth().try_login() {
                                     nav = Some(ScreenNavAction::OpenScreen(AppScreen::TwoFactor));
                                 }
                             }
@@ -119,9 +122,11 @@ pub fn show_two_factor_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<Scree
                                 });
                             });
                             ui.label(
-                                RichText::new("Введите 6-значный код из приложения аутентификатора")
-                                    .size(12.5)
-                                    .color(theme.text_muted),
+                                RichText::new(
+                                    "Введите 6-значный код из приложения аутентификатора",
+                                )
+                                .size(12.5)
+                                .color(theme.text_muted),
                             );
                             ui.add_space(18.0);
 
@@ -141,6 +146,7 @@ pub fn show_two_factor_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<Scree
                             });
 
                             let mut cur_digits: Vec<char> = dm
+                                .auth()
                                 .auth
                                 .totp_code
                                 .chars()
@@ -156,10 +162,11 @@ pub fn show_two_factor_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<Scree
                             if backspace_pressed && !cur_digits.is_empty() {
                                 cur_digits.pop();
                             }
-                            dm.auth.totp_code = cur_digits.iter().collect();
+                            dm.auth().auth.totp_code = cur_digits.iter().collect();
 
                             let mut cells = [' '; 6];
                             for (i, c) in dm
+                                .auth()
                                 .auth
                                 .totp_code
                                 .chars()
@@ -225,7 +232,7 @@ pub fn show_two_factor_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<Scree
                                 }
                             });
 
-                            if let Some(err) = &dm.auth.totp_error {
+                            if let Some(err) = &dm.auth().auth.totp_error {
                                 ui.add_space(8.0);
                                 ui.label(RichText::new(err).size(11.5).color(theme.danger));
                             }
@@ -235,13 +242,16 @@ pub fn show_two_factor_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<Scree
                                 .add(VoxyButton::new("Подтвердить").primary().full_width(ui))
                                 .clicked()
                             {
-                                if dm.try_verify_totp() {
+                                if dm.auth().try_verify_totp() {
                                     nav = Some(ScreenNavAction::OpenScreen(AppScreen::Loading));
                                 }
                             }
 
                             ui.add_space(12.0);
-                            if ui.add(VoxyButton::new("< Назад ко входу").ghost().small()).clicked() {
+                            if ui
+                                .add(VoxyButton::new("< Назад ко входу").ghost().small())
+                                .clicked()
+                            {
                                 nav = Some(ScreenNavAction::OpenScreen(AppScreen::Login));
                             }
                         });
@@ -283,19 +293,19 @@ pub fn show_register_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenN
                             );
                             ui.add_space(14.0);
 
-                            VoxyTextInput::new(&mut dm.auth.reg_full_name)
+                            VoxyTextInput::new(&mut dm.auth().auth.reg_full_name)
                                 .label("Имя и Фамилия")
                                 .placeholder("Алексей Смирнов")
                                 .show(ui);
                             ui.add_space(8.0);
 
-                            VoxyTextInput::new(&mut dm.auth.reg_username)
+                            VoxyTextInput::new(&mut dm.auth().auth.reg_username)
                                 .label("Username")
                                 .placeholder("@alex_dev")
                                 .show(ui);
                             ui.add_space(8.0);
 
-                            VoxyTextInput::new(&mut dm.auth.reg_password)
+                            VoxyTextInput::new(&mut dm.auth().auth.reg_password)
                                 .label("Пароль")
                                 .password()
                                 .show(ui);
@@ -303,11 +313,11 @@ pub fn show_register_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenN
                             ui.add_space(10.0);
                             voxy_checkbox(
                                 ui,
-                                &mut dm.auth.reg_accept_terms,
+                                &mut dm.auth().auth.reg_accept_terms,
                                 "Принимаю условия сервиса",
                             );
 
-                            if let Some(err) = &dm.auth.reg_error {
+                            if let Some(err) = &dm.auth().auth.reg_error {
                                 ui.add_space(6.0);
                                 ui.label(RichText::new(err).size(11.5).color(theme.danger));
                             }
@@ -317,7 +327,7 @@ pub fn show_register_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenN
                                 .add(VoxyButton::new("Продолжить").primary().full_width(ui))
                                 .clicked()
                             {
-                                if dm.try_register() {
+                                if dm.auth().try_register() {
                                     nav = Some(ScreenNavAction::OpenScreen(AppScreen::Loading));
                                 }
                             }
@@ -346,7 +356,7 @@ pub fn show_loading_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
     let theme = VoxyTheme::current(ui);
 
     let (dt, t) = ui.input(|i| (i.unstable_dt.clamp(0.004, 0.032), i.time as f32));
-    dm.auth.loading_progress = (dm.auth.loading_progress + dt * 0.30).min(1.0);
+    dm.auth().auth.loading_progress = (dm.auth().auth.loading_progress + dt * 0.30).min(1.0);
 
     let stages = [
         "Проверка учётной записи...",
@@ -356,12 +366,12 @@ pub fn show_loading_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
         "Открываем чаты...",
     ];
     let step_idx =
-        ((dm.auth.loading_progress * (stages.len() as f32)) as usize).min(stages.len() - 1);
-    dm.auth.loading_step = step_idx;
-    dm.auth.loading_status = stages[step_idx].to_string();
+        ((dm.auth().auth.loading_progress * (stages.len() as f32)) as usize).min(stages.len() - 1);
+    dm.auth().auth.loading_step = step_idx;
+    dm.auth().auth.loading_status = stages[step_idx].to_string();
 
-    if dm.auth.loading_progress >= 1.0 {
-        dm.auth.logged_in = true;
+    if dm.auth().auth.loading_progress >= 1.0 {
+        dm.auth().auth.logged_in = true;
         return Some(ScreenNavAction::OpenScreen(AppScreen::Chats));
     }
 
@@ -400,7 +410,12 @@ pub fn show_loading_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
                             Stroke::new(1.5, theme.accent),
                             StrokeKind::Inside,
                         );
-                        paint_icon(p, core_rect.shrink(14.0), VoxyIcon::Chat, theme.accent_light);
+                        paint_icon(
+                            p,
+                            core_rect.shrink(14.0),
+                            VoxyIcon::Chat,
+                            theme.accent_light,
+                        );
                     }
 
                     ui.add_space(10.0);
@@ -418,7 +433,8 @@ pub fn show_loading_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
                     {
                         let p = ui.painter();
                         p.rect_filled(bar_rect, CornerRadius::same(3), theme.bg_element);
-                        let fill_w = bar_rect.width() * dm.auth.loading_progress.clamp(0.04, 1.0);
+                        let fill_w =
+                            bar_rect.width() * dm.auth().auth.loading_progress.clamp(0.04, 1.0);
                         let fill_rect =
                             Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
                         p.rect_filled(fill_rect, CornerRadius::same(3), theme.accent);
@@ -430,14 +446,12 @@ pub fn show_loading_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
                         Layout::centered_and_justified(egui::Direction::LeftToRight),
                         |ui| {
                             ui.label(
-                                RichText::new(&dm.auth.loading_status)
+                                RichText::new(&dm.auth().auth.loading_status)
                                     .size(13.0)
                                     .color(theme.text_primary),
                             );
                         },
                     );
-
-
                 });
             });
     });
@@ -466,7 +480,7 @@ pub fn show_search_overlay_drawer(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            let ctx_title = dm.search_context.title(&dm.chats);
+            let ctx_title = dm.ui().search_context.title(&dm.chats().chats);
             ui.horizontal(|ui| {
                 voxy_status_tag(ui, &ctx_title, theme.accent);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -477,7 +491,7 @@ pub fn show_search_overlay_drawer(
             });
 
             ui.add_space(8.0);
-            let placeholder = match dm.search_context {
+            let placeholder = match dm.ui().search_context {
                 SearchContext::ChatList => "Поиск по названиям и сообщениям чатов...",
                 SearchContext::SingleChat(_) => "Поиск сообщений внутри этого чата...",
                 SearchContext::Servers => "Поиск сообщений, каналов и серверов...",
@@ -485,7 +499,7 @@ pub fn show_search_overlay_drawer(
                     "Поиск по пользователям (@user или имя) и чатам..."
                 }
             };
-            VoxyTextInput::new(&mut dm.search_query)
+            VoxyTextInput::new(&mut dm.ui().search_query)
                 .search()
                 .placeholder(placeholder)
                 .show(ui);
@@ -497,11 +511,12 @@ pub fn show_search_overlay_drawer(
                 .max_height(320.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let q = dm.search_query.trim().to_lowercase();
+                    let q = dm.ui().search_query.trim().to_lowercase();
 
-                    match dm.search_context {
+                    match dm.ui().search_context {
                         SearchContext::SingleChat(target_cid) => {
                             let msgs = dm
+                                .chats()
                                 .messages_by_chat
                                 .get(&target_cid)
                                 .cloned()
@@ -569,17 +584,17 @@ pub fn show_search_overlay_drawer(
 
                         SearchContext::ChatList => {
                             let mut found_any = false;
-                            for chat in &dm.chats {
+                            let chats = dm.chats().chats.clone();
+                            let msgs_by_chat = dm.chats().messages_by_chat.clone();
+                            for chat in &chats {
                                 let chat_matches = q.is_empty()
                                     || chat.title.to_lowercase().contains(&q)
                                     || chat.preview_text.to_lowercase().contains(&q);
-                                let matching_msg = dm
-                                    .messages_by_chat
+                                let matching_msg = msgs_by_chat
                                     .get(&chat.id)
                                     .and_then(|list| {
                                         list.values().find(|m| {
-                                            !q.is_empty()
-                                                && m.text.to_lowercase().contains(&q)
+                                            !q.is_empty() && m.text.to_lowercase().contains(&q)
                                         })
                                     })
                                     .map(|m| m.text.clone());
@@ -588,8 +603,8 @@ pub fn show_search_overlay_drawer(
                                     continue;
                                 }
                                 found_any = true;
-                                let subtitle = matching_msg
-                                    .unwrap_or_else(|| chat.preview_text.clone());
+                                let subtitle =
+                                    matching_msg.unwrap_or_else(|| chat.preview_text.clone());
                                 let resp = Frame::new()
                                     .fill(theme.bg_card)
                                     .stroke(Stroke::new(1.0, theme.border_subtle))
@@ -643,7 +658,7 @@ pub fn show_search_overlay_drawer(
 
                         SearchContext::Servers => {
                             let mut msg_results = Vec::new();
-                            for srv in &dm.servers {
+                            for srv in &dm.server().servers {
                                 for ch in &srv.channels {
                                     if let Some(msgs) = srv.messages_by_channel.get(&ch.id) {
                                         for m in msgs.values() {
@@ -727,9 +742,9 @@ pub fn show_search_overlay_drawer(
                             }
 
                             if let Some((sid, cid)) = pick_srv_ch {
-                                dm.selected_server_id = Some(sid);
-                                dm.selected_server_channel_id = Some(cid);
-                                dm.server_list_collapsed = true;
+                                dm.server().selected_server_id = Some(sid);
+                                dm.server().selected_server_channel_id = Some(cid);
+                                dm.server().server_list_collapsed = true;
                                 *open = false;
                                 nav = Some(ScreenNavAction::OpenScreen(AppScreen::Servers));
                             }
@@ -743,7 +758,7 @@ pub fn show_search_overlay_drawer(
                                     .color(theme.text_muted),
                             );
                             ui.add_space(4.0);
-                            for c in &dm.contacts {
+                            for c in &dm.chats().contacts {
                                 if !q.is_empty()
                                     && !c.name.to_lowercase().contains(&q)
                                     && !c.username.to_lowercase().contains(&q)
@@ -801,7 +816,7 @@ pub fn show_search_overlay_drawer(
                                     .color(theme.text_muted),
                             );
                             ui.add_space(4.0);
-                            for chat in &dm.chats {
+                            for chat in &dm.chats().chats {
                                 if !q.is_empty()
                                     && !chat.title.to_lowercase().contains(&q)
                                     && !chat.preview_text.to_lowercase().contains(&q)
@@ -863,15 +878,15 @@ pub fn show_notifications_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<Sc
                         .add(VoxyButton::new("Прочитать все").ghost().small())
                         .clicked()
                     {
-                        dm.mark_all_notifications_read();
+                        dm.ui().mark_all_notifications_read();
                     }
                 });
             });
             ui.separator();
             ui.add_space(6.0);
 
-            for idx in 0..dm.notifications.len() {
-                let n = dm.notifications[idx].clone();
+            for idx in 0..dm.ui().notifications.len() {
+                let n = dm.ui().notifications[idx].clone();
                 let row_resp = Frame::new()
                     .fill(if n.unread {
                         theme.bg_card
@@ -911,9 +926,7 @@ pub fn show_notifications_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<Sc
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     ui.label(
-                                        RichText::new(&n.body)
-                                            .size(12.0)
-                                            .color(theme.text_muted),
+                                        RichText::new(&n.body).size(12.0).color(theme.text_muted),
                                     );
                                     if let Some(mention) = &n.mention_user {
                                         ui.label(
@@ -946,7 +959,7 @@ pub fn show_notifications_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<Sc
                     .interact(Sense::click());
 
                 if row_resp.clicked() {
-                    dm.notifications[idx].unread = false;
+                    dm.ui().notifications[idx].unread = false;
                     if let Some(cid) = n.chat_id {
                         nav = Some(ScreenNavAction::OpenChat(cid));
                     } else {
@@ -976,11 +989,12 @@ pub fn show_profile_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.vertical_centered(|ui| {
+                        let auth = dm.auth();
                         voxy_presence_avatar(
                             ui,
-                            &dm.profile.initials,
+                            &auth.profile.initials,
                             64.0,
-                            if dm.profile.online {
+                            if auth.profile.online {
                                 PresenceStatus::Online
                             } else {
                                 PresenceStatus::Offline
@@ -988,15 +1002,18 @@ pub fn show_profile_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
                         );
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new(&dm.profile.full_name)
+                            RichText::new(&auth.profile.full_name)
                                 .strong()
                                 .size(18.0)
                                 .color(theme.text_highlight),
                         );
                         ui.label(
-                            RichText::new(format!("{} • {}", dm.profile.username, dm.profile.role))
-                                .size(12.0)
-                                .color(theme.accent_light),
+                            RichText::new(format!(
+                                "{} • {}",
+                                auth.profile.username, auth.profile.role
+                            ))
+                            .size(12.0)
+                            .color(theme.accent_light),
                         );
                     });
                 });
@@ -1011,14 +1028,14 @@ pub fn show_profile_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Уведомления и звуки").size(13.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            voxy_switch(ui, &mut dm.profile.notifications_enabled);
+                            voxy_switch(ui, &mut dm.auth().profile.notifications_enabled);
                         });
                     });
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Аппаратное ускорение").size(13.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            voxy_switch(ui, &mut dm.profile.hw_accel);
+                            voxy_switch(ui, &mut dm.auth().profile.hw_accel);
                         });
                     });
                 });
@@ -1035,19 +1052,20 @@ pub fn show_profile_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             voxy_status_tag(
                                 ui,
-                                &format!("{} kbps", dm.profile.audio_quality_kbps),
+                                &format!("{} kbps", dm.auth().profile.audio_quality_kbps),
                                 theme.accent,
                             );
                         });
                     });
                     ui.add_space(6.0);
-                    let mut q_pct =
-                        ((dm.profile.audio_quality_kbps as f32 / 256.0) * 100.0).clamp(10.0, 100.0);
+                    let mut q_pct = ((dm.auth().profile.audio_quality_kbps as f32 / 256.0) * 100.0)
+                        .clamp(10.0, 100.0);
                     if ui
                         .add(VoxyPillSlider::new(&mut q_pct, 10.0..=100.0, "Битрейт"))
                         .changed()
                     {
-                        dm.profile.audio_quality_kbps = ((q_pct / 100.0) * 256.0).round() as u32;
+                        dm.auth().profile.audio_quality_kbps =
+                            ((q_pct / 100.0) * 256.0).round() as u32;
                     }
                 });
 
@@ -1059,7 +1077,10 @@ pub fn show_profile_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNa
                 {
                     nav = Some(ScreenNavAction::OpenPreferences);
                 }
-                if ui.add(VoxyButton::new("Выйти из аккаунта").danger()).clicked() {
+                if ui
+                    .add(VoxyButton::new("Выйти из аккаунта").danger())
+                    .clicked()
+                {
                     dm.logout();
                     nav = Some(ScreenNavAction::OpenScreen(AppScreen::Login));
                 }
@@ -1077,7 +1098,7 @@ pub fn show_group_profile_screen(
     let theme = VoxyTheme::current(ui);
     let mut nav = None;
 
-    let Some(chat) = dm.chats.iter().find(|c| c.id == chat_id).cloned() else {
+    let Some(chat) = dm.chats().chats.iter().find(|c| c.id == chat_id).cloned() else {
         ui.label("Групповой чат не найден");
         return None;
     };
@@ -1091,7 +1112,10 @@ pub fn show_group_profile_screen(
                     nav = Some(ScreenNavAction::OpenChat(chat_id));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(VoxyButton::new("Позвонить группе").primary().small()).clicked() {
+                    if ui
+                        .add(VoxyButton::new("Позвонить группе").primary().small())
+                        .clicked()
+                    {
                         nav = Some(ScreenNavAction::StartCall {
                             chat_id,
                             title: chat.title.clone(),
@@ -1119,9 +1143,12 @@ pub fn show_group_profile_screen(
                                 .color(theme.text_highlight),
                         );
                         ui.label(
-                            RichText::new(format!("Групповой чат • {} участников", chat.members.len()))
-                                .size(12.0)
-                                .color(theme.text_muted),
+                            RichText::new(format!(
+                                "Групповой чат • {} участников",
+                                chat.members.len()
+                            ))
+                            .size(12.0)
+                            .color(theme.text_muted),
                         );
                         ui.add_space(8.0);
                         ui.label(
