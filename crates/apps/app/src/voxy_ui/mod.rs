@@ -6,13 +6,14 @@ pub mod messages;
 pub mod screens;
 pub mod theme;
 
+pub use data::message_view::{MessageView, ViewFrame, ViewReport};
 pub use data::types::{
     ActiveCallState, AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab,
     ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup,
-    MediaGalleryItem, MessageAttachment, MessageView, NotificationItem, PaneContextState,
+    MediaGalleryItem, MessageAttachment, NotificationItem, PaneContextState,
     PreviewMediaKind, ReactionKind, ReadReceipt, ScreenNavAction, SearchContext, ServerChannel,
-    ServerChannelKind, ServerItem, UploadQueueItem, UserProfile, ViewFrame, ViewKey,
-    ViewReport, VoiceParticipant,
+    ServerChannelKind, ServerItem, UploadQueueItem, UserProfile, ViewKey,
+    VoiceParticipant,
 };
 pub use data_manager::DataManager;
 pub use dock::node::{

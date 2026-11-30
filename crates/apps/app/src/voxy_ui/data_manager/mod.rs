@@ -19,15 +19,17 @@ pub use crate::voxy_ui::data::mock::{
     FAKE_HISTORY_MESSAGES, MOCK_FIRST_PAGE, MOCK_HISTORY_TOTAL, MOCK_ID_BASE, MOCK_LATENCY_SECS,
     MOCK_OLDER_PAGE, MockHistory, SimpleRng, mock_message, mock_message_id, next_message_id,
 };
+pub use crate::voxy_ui::data::message_view::{
+    MessageMaster, MessageView, ViewFrame, ViewReport, master_ref, master_mut,
+};
 pub use crate::voxy_ui::data::types::{
     ActiveCallState, AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab,
     ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup,
-    MediaGalleryItem, MessageAttachment, MessageMaster, NotificationItem,
-    PaneContextState, PreviewMediaKind, ReactionKind, ReadReceipt, ScreenNavAction,
-    SearchContext, ServerChannel, ServerChannelKind, ServerItem, UploadQueueItem, UserProfile,
-    ViewFrame, ViewKey, ViewReport, VoiceParticipant, master_mut, master_ref,
+    MediaGalleryItem, MessageAttachment, NotificationItem, PaneContextState,
+    PreviewMediaKind, ReactionKind, ReadReceipt, ScreenNavAction, SearchContext, ServerChannel,
+    ServerChannelKind, ServerItem, UploadQueueItem, UserProfile, ViewKey,
+    VoiceParticipant,
 };
-use crate::voxy_ui::data::message_view::MessageView;
 use crate::voxy_ui::data_manager::store::{AuthStore, CallStore, ChatStore, MessageViewStore, ServerStore, UiStore};
 use crate::voxy_ui::TransferState;
 

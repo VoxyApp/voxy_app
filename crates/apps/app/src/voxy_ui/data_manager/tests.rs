@@ -8,10 +8,10 @@ mod message_view_tests {
 
     use lib_protocol::identifiers::{IdUuid, MessageId};
 
-    use super::{
+    use crate::voxy_ui::data_manager::{
         ChatMessageItem, ConvKey, DataManager, FAKE_HISTORY_MESSAGES, MOCK_FIRST_PAGE,
         MOCK_HISTORY_TOTAL, MOCK_LATENCY_SECS, MOCK_OLDER_PAGE, MockHistory, MessageMaster,
-        MessageView, SimpleRng, ViewFrame, ViewReport, master_ref, mock_message, mock_message_id,
+        MessageView, SimpleRng, ViewFrame, ViewKey, ViewReport, master_ref, mock_message, mock_message_id,
         next_message_id,
     };
 
@@ -141,19 +141,19 @@ mod message_view_tests {
     fn view_that_stopped_drawing_is_dropped_and_no_longer_notified() {
         let mut dm = DataManager::default();
         dm.begin_message_view(KEY, 1, 0.0, 500.0);
-        assert!(dm.message_views.contains_key(&KEY));
+        assert!(dm.message_view_store.message_views.contains_key(&KEY));
 
         dm.begin_message_view((OTHER, 0), 2, 0.0, 500.0);
         assert!(
-            dm.message_views.contains_key(&KEY),
+            dm.message_view_store.message_views.contains_key(&KEY),
             "пропустила один кадр — ещё жива"
         );
         dm.begin_message_view((OTHER, 0), 3, 0.0, 500.0);
         assert!(
-            !dm.message_views.contains_key(&KEY),
+            !dm.message_view_store.message_views.contains_key(&KEY),
             "два кадра не рисовалась — отброшена"
         );
-        assert!(dm.message_views.contains_key(&(OTHER, 0)));
+        assert!(dm.message_view_store.message_views.contains_key(&(OTHER, 0)));
 
         assert!(dm.push_message(CHAT, |id| item(id, "z")).is_some());
         let frame = dm.begin_message_view(KEY, 4, 0.0, 500.0);
