@@ -1,7 +1,7 @@
 // region:    --- Modules
 
 // -- Modules
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 pub mod alloc;
 mod config;
 mod error;

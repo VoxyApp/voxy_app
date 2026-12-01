@@ -75,6 +75,10 @@ impl AllocHudState {
         }
     }
 
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
     /// Вызывать последней строкой `eframe::App::ui` (перед `return` в auth и в конце метода).
     pub(crate) fn end_frame_and_draw(&mut self, ctx: &egui::Context, now_secs: f64) {
         if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::A)) {

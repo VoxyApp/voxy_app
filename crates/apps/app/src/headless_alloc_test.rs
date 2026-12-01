@@ -1,119 +1,183 @@
 //! Headless allocation-counting test for the Voxy app frame loop.
 //!
-//! Runs the app's hot paths (dock tree, component labels, ui store)
-//! through repeated frames and measures allocations via the
-//! `CountingAllocator::thread_snapshot()` — the same mechanism the
-//! HUD uses.  Prints a report after the run.
+//! Runs real `VoxyApp` frames through `egui::Context::run_ui` and measures
+//! allocations via the `CountingAllocator::thread_snapshot()` — the same
+//! mechanism the HUD uses.  Prints a per-screen report after the run.
 //!
 //! Run with:
-//!   cargo test --lib headless_alloc_report -- --nocapture
+//!   cargo test --lib headless_screens_alloc_report -- --nocapture
 
 #[cfg(test)]
-mod headless_alloc_report {
-    use crate::alloc::tracker::{self, AllocSnapshot};
-    use crate::shared_str::SharedStr;
-    use crate::voxy_ui::dock::node::{Component, ComponentKind};
-    use crate::voxy_ui::dock::tree::DockTree;
+mod alloc_bench {
+    use super::*;
+    use crate::alloc::tracker::{self, ScopeStat};
+    use crate::voxy_ui::app::{BENCH_SCENARIO_COUNT, VoxyApp, apply_bench_scenario, bench_scenario_label};
+    use crate::voxy_ui::{AppScreen, Component, ComponentKind, DockTree};
+    use lib_utils::time::Instant;
 
-    /// Measure allocations on the current thread for a closure.
-    fn measure_allocs<F: FnOnce()>(f: F) -> (u64, u64) {
-        let before = tracker::thread_snapshot();
-        f();
-        let after = tracker::thread_snapshot();
-        (
-            after.count.saturating_sub(before.count),
-            after.bytes.saturating_sub(before.bytes),
-        )
+    struct ScreenReport {
+        label: &'static str,
+        fps: f64,
+        avg_ms: f64,
+        allocs_per_sec: f64,
+        kb_per_sec: f64,
+        avg_frame_allocs: u64,
+        avg_frame_bytes: u64,
+        peak_frame_allocs: u64,
+        top_scopes: [ScopeStat; 3],
+        top_len: usize,
     }
 
-    /// Run N frames of a simulated "main screen" (Chats tab open).
-    fn run_frames(n: usize) -> Vec<(u64, u64)> {
-        let mut results = Vec::with_capacity(n);
+    fn run_frames(
+        app: &mut VoxyApp,
+        ctx: &egui::Context,
+        raw_input: &egui::RawInput,
+        count: usize,
+        time_sec: &mut f64,
+    ) {
+        for _ in 0..count {
+            *time_sec += 1.0 / 75.0;
+            let mut input = raw_input.clone();
+            input.time = Some(*time_sec);
 
-        // Build a DockTree matching the "главный (без чата)" HUD state.
-        let initial = vec![Component::new(ComponentKind::Chats)];
-        let mut dock = DockTree::new(initial);
-
-        for _ in 0..n {
-            let (count, bytes) = measure_allocs(|| {
-                // --- hot path per frame ---
-                // 1. Find the Chats component (happens every frame for tab bar)
-                let _found = dock.find_kind(&ComponentKind::Chats);
-
-                // 2. Get label for the Chats component (happens every frame for tab bar)
-                let comp = Component::new(ComponentKind::Chats);
-                let _label: String = comp.label();
-
-                // 3. surface_mut lookup (happens when opening nested surfaces)
-                let _node = dock.surface_mut("main".to_string());
-
-                // 4. Label for a dynamic component (ChatThread) — format! path
-                let thread_comp = Component::new(ComponentKind::ChatThread(42));
-                let _thread_label: String = thread_comp.label();
-
-                // 5. Container with title
-                let container = Component::container("empty".to_string());
-                let _container_label: String = container.label();
+            let mut output = ctx.run_ui(input, |ui| {
+                app.tick_logic(ui.ctx());
+                app.draw_ui(ui);
             });
-            results.push((count, bytes));
+            output.textures_delta.clear();
         }
-        results
     }
 
-    #[test]
-    fn headless_alloc_report() {
-        // Warm up TLS
-        let _ = tracker::thread_snapshot();
+    fn measure_scenario(
+        label: &'static str,
+        app: &mut VoxyApp,
+        ctx: &egui::Context,
+        raw_input: &egui::RawInput,
+        time_sec: &mut f64,
+    ) -> ScreenReport {
+        // 1. Прогрев (5 кадров, чтобы стабилизировались окна и кеши)
+        run_frames(app, ctx, raw_input, 5, time_sec);
 
-        // Run 60 frames (roughly 1 second at 60 FPS)
-        let frames = run_frames(60);
+        // 2. Замер 20 стабильных кадров
+        const FRAMES: usize = 20;
+        let mut total_allocs = 0u64;
+        let mut total_bytes = 0u64;
+        let mut peak_allocs = 0u64;
+        let mut total_secs = 0.0f64;
+        let mut last_top = [ScopeStat {
+            name: "",
+            count: 0,
+            bytes: 0,
+        }; 3];
+        let mut last_top_len = 0;
 
-        let total_allocs: u64 = frames.iter().map(|(c, _)| c).sum();
-        let total_bytes: u64 = frames.iter().map(|(_, b)| b).sum();
-        let avg_allocs = total_allocs as f64 / frames.len() as f64;
-        let avg_bytes = total_bytes as f64 / frames.len() as f64;
-        let peak_allocs = frames.iter().map(|(c, _)| c).copied().max().unwrap_or(0);
-        let peak_bytes = frames.iter().map(|(_, b)| b).copied().max().unwrap_or(0);
+        for _ in 0..FRAMES {
+            let mut dummy = [ScopeStat {
+                name: "",
+                count: 0,
+                bytes: 0,
+            }; 1];
+            let _ = tracker::take_frame_top_scopes(&mut dummy);
 
-        // Also measure a single frame for the "frame: X (YB)" format
-        let single = run_frames(1);
-        let (frame_allocs, frame_bytes) = single[0];
+            *time_sec += 1.0 / 75.0;
+            let mut input = raw_input.clone();
+            input.time = Some(*time_sec);
 
-        println!();
-        println!("=== headless alloc report ===");
-        println!("frames: {}", frames.len());
-        println!("total: {} allocs, {} bytes", total_allocs, total_bytes);
-        println!(
-            "avg:   {:.1} allocs/frame, {:.0} B/frame",
-            avg_allocs, avg_bytes
-        );
-        println!("peak:  {} allocs, {} bytes", peak_allocs, peak_bytes);
-        println!(
-            "frame: {} ({}B, peak {})",
-            frame_allocs, frame_bytes, peak_allocs
-        );
-        println!("=============================");
+            let t0 = Instant::now();
+            let before = tracker::thread_snapshot();
 
-        // The assertion: we want 0 allocs per frame for the static paths.
-        // Dynamic paths (ChatThread label) may allocate — that's Phase 3 work.
-        // For now, just report; don't fail the test.
+            let mut output = ctx.run_ui(input, |ui| {
+                app.tick_logic(ui.ctx());
+                app.draw_ui(ui);
+            });
+            output.textures_delta.clear();
+
+            let after = tracker::thread_snapshot();
+            let elapsed = t0.elapsed().as_secs_f64();
+
+            let f_allocs = after.count.saturating_sub(before.count);
+            let f_bytes = after.bytes.saturating_sub(before.bytes);
+
+            total_allocs += f_allocs;
+            total_bytes += f_bytes;
+            peak_allocs = peak_allocs.max(f_allocs);
+            total_secs += elapsed;
+            last_top_len = tracker::take_frame_top_scopes(&mut last_top);
+        }
+
+        let avg_frame_allocs = total_allocs / FRAMES as u64;
+        let avg_frame_bytes = total_bytes / FRAMES as u64;
+        let avg_ms = (total_secs / FRAMES as f64) * 1000.0;
+        // Ограничиваем отображаемый FPS 75 как в v-sync HUD, либо считаем реальный 1000 / avg_ms
+        let fps = (1000.0 / avg_ms.max(0.001)).min(75.0);
+        let allocs_per_sec = avg_frame_allocs as f64 * fps;
+        let kb_per_sec = (avg_frame_bytes as f64 / 1024.0) * fps;
+
+        ScreenReport {
+            label,
+            fps,
+            avg_ms,
+            allocs_per_sec,
+            kb_per_sec,
+            avg_frame_allocs,
+            avg_frame_bytes,
+            peak_frame_allocs: peak_allocs,
+            top_scopes: last_top,
+            top_len: last_top_len,
+        }
     }
 
-    #[test]
-    fn shared_str_zero_alloc_report() {
-        let _ = tracker::thread_snapshot();
+    #[tokio::test]
+    async fn headless_screens_alloc_report() {
+        let ctx = egui::Context::default();
+        let mut raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut time_sec = 1.0;
+        raw_input.time = Some(time_sec);
 
-        let (c, b) = measure_allocs(|| {
-            let s = SharedStr::from_static("Chats");
-            let _ = s.clone();
-            let _ = s.as_str();
-        });
-        println!("SharedStr::Static clone+as_str: {} allocs, {} B", c, b);
+        let mut app = VoxyApp::new_with_ctx(&ctx, "127.0.0.1:0".to_string());
+        // Отключаем сам HUD на время бенчмарка, чтобы не мешал замерам
+        #[cfg(debug_assertions)]
+        {
+            app.alloc_hud.set_visible(false);
+        }
 
-        let s = SharedStr::from(String::from("dynamic_text"));
-        let (c2, b2) = measure_allocs(|| {
-            let _ = s.clone();
-        });
-        println!("SharedStr::Shared clone: {} allocs, {} B", c2, b2);
+        let mut reports = Vec::new();
+
+        for idx in 0..BENCH_SCENARIO_COUNT {
+            apply_bench_scenario(&mut app, idx);
+            reports.push(measure_scenario(
+                bench_scenario_label(idx),
+                &mut app,
+                &ctx,
+                &raw_input,
+                &mut time_sec,
+            ));
+        }
+
+        println!("\n=== HEADLESS ALLOCATION REPORT ===");
+        for r in &reports {
+            println!(
+                "{}: {:.0} FPS ({:.1}ms) | {:.0}/s ({:.1}KB/s) | frame: {} ({}B, peak {})",
+                r.label,
+                r.fps,
+                r.avg_ms,
+                r.allocs_per_sec,
+                r.kb_per_sec,
+                r.avg_frame_allocs,
+                r.avg_frame_bytes,
+                r.peak_frame_allocs,
+            );
+            for i in 0..r.top_len {
+                let s = r.top_scopes[i];
+                println!("    • {} — {} ({}B)", s.name, s.count, s.bytes);
+            }
+        }
+        println!("==================================\n");
     }
 }

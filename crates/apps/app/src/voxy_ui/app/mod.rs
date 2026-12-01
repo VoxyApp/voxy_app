@@ -336,6 +336,264 @@ impl<'a> DockRenderer<'a> {
 // VoxyApp — перенесено из docked.rs (struct, new, open_*, process_*)
 // ---------------------------------------------------------------------------
 
+/// Auto-advance demo mode that walks through the same screens the headless
+/// alloc benchmark measures, but in the real GUI so you can watch the app.
+///
+/// Enable with `--demo-screens` on the command line.
+/// The app will cycle through 8 scenarios, spending ~3 seconds on each.
+#[cfg(any(debug_assertions, test))]
+pub(crate) const BENCH_SCENARIO_COUNT: usize = 8;
+
+#[cfg(any(debug_assertions, test))]
+pub(crate) fn bench_scenario_label(idx: usize) -> &'static str {
+    match idx {
+        0 => "логин",
+        1 => "регистрация",
+        2 => "тотп",
+        3 => "главный (без чата)",
+        4 => "открытый чат",
+        5 => "открыты 2 чата (split)",
+        6 => "открыты 2 чата (вкладки)",
+        7 => "открыты 2 чата (вертикальный split)",
+        _ => "?",
+    }
+}
+
+#[cfg(debug_assertions)]
+pub struct BenchAllocState {
+    /// Current scenario index (0..BENCH_SCENARIO_COUNT).
+    pub idx: usize,
+    /// Frames spent on the current scenario so far.
+    pub frames_on_scenario: usize,
+    /// Whether demo mode is active.
+    pub active: bool,
+    /// Accumulated per-frame alloc counts for the current scenario.
+    pub frame_allocs: Vec<u64>,
+    pub frame_bytes: Vec<u64>,
+    /// Top scopes from the last frame.
+    pub last_top: [crate::alloc::tracker::ScopeStat; 3],
+    pub last_top_len: usize,
+    /// Snapshot before the current frame.
+    pub before: Option<crate::alloc::tracker::AllocSnapshot>,
+    /// Set by the "Next scenario" button; applied in tick_logic.
+    pub manual_advance: bool,
+}
+
+#[cfg(debug_assertions)]
+impl Default for BenchAllocState {
+    fn default() -> Self {
+        Self {
+            idx: 0,
+            frames_on_scenario: 0,
+            active: false,
+            frame_allocs: Vec::with_capacity(256),
+            frame_bytes: Vec::with_capacity(256),
+            last_top: [crate::alloc::tracker::ScopeStat { name: "", count: 0, bytes: 0 }; 3],
+            last_top_len: 0,
+            before: None,
+            manual_advance: false,
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl BenchAllocState {
+    /// Call at the start of each frame.
+    pub fn begin_frame(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.before = Some(crate::alloc::tracker::thread_snapshot());
+        let mut dummy = [crate::alloc::tracker::ScopeStat { name: "", count: 0, bytes: 0 }; 1];
+        let _ = crate::alloc::tracker::take_frame_top_scopes(&mut dummy);
+    }
+
+    /// Call at the end of each frame. Returns true if scenario changed.
+    pub fn end_frame(&mut self) -> bool {
+        if !self.active {
+            return false;
+        }
+        let after = crate::alloc::tracker::thread_snapshot();
+        if let Some(before) = self.before.take() {
+            // Skip first 5 warm-up frames of each scenario
+            if self.frames_on_scenario >= 5 {
+                self.frame_allocs.push(after.count.saturating_sub(before.count));
+                self.frame_bytes.push(after.bytes.saturating_sub(before.bytes));
+            }
+        }
+        let mut top = [crate::alloc::tracker::ScopeStat { name: "", count: 0, bytes: 0 }; 3];
+        self.last_top_len = crate::alloc::tracker::take_frame_top_scopes(&mut top);
+        self.last_top = top;
+
+        const FRAMES_PER_SCENARIO: usize = 225; // ~3 sec at 75 FPS
+        self.frames_on_scenario += 1;
+        if self.frames_on_scenario >= FRAMES_PER_SCENARIO {
+            // Only set the flag; the actual advance happens at the start of the next tick_logic
+            self.manual_advance = true;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn advance_scenario(&mut self) {
+        self.idx = (self.idx + 1) % BENCH_SCENARIO_COUNT;
+        self.frames_on_scenario = 0;
+        self.frame_allocs.clear();
+        self.frame_bytes.clear();
+    }
+
+    pub fn current_label(&self) -> &'static str {
+        bench_scenario_label(self.idx)
+    }
+
+    pub fn report(&self) -> Option<BenchReport> {
+        if self.frame_allocs.is_empty() {
+            return None;
+        }
+        let total_allocs: u64 = self.frame_allocs.iter().sum();
+        let total_bytes: u64 = self.frame_bytes.iter().sum();
+        let n = self.frame_allocs.len() as u64;
+        let avg_frame_allocs = total_allocs / n;
+        let avg_frame_bytes = total_bytes / n;
+        let peak = self.frame_allocs.iter().copied().max().unwrap_or(0);
+        let fps = 75.0;
+        let avg_ms = 1000.0 / fps;
+        let allocs_per_sec = avg_frame_allocs as f64 * fps;
+        let kb_per_sec = (avg_frame_bytes as f64 / 1024.0) * fps;
+        Some(BenchReport {
+            label: self.current_label(),
+            fps,
+            avg_ms,
+            allocs_per_sec,
+            kb_per_sec,
+            avg_frame_allocs,
+            avg_frame_bytes,
+            peak_frame_allocs: peak,
+            top_scopes: self.last_top,
+            top_len: self.last_top_len,
+        })
+    }
+}
+
+pub struct BenchReport {
+    pub label: &'static str,
+    pub fps: f64,
+    pub avg_ms: f64,
+    pub allocs_per_sec: f64,
+    pub kb_per_sec: f64,
+    pub avg_frame_allocs: u64,
+    pub avg_frame_bytes: u64,
+    pub peak_frame_allocs: u64,
+    pub top_scopes: [crate::alloc::tracker::ScopeStat; 3],
+    pub top_len: usize,
+}
+
+/// Apply the scenario state to the app (used by both GUI `--demo-screens` and headless test).
+#[cfg(any(debug_assertions, test))]
+pub(crate) fn apply_bench_scenario(app: &mut VoxyApp, idx: usize) {
+    use crate::voxy_ui::dock::tree::Node;
+
+    let chat1_id = app.state.data.chats().chats.first().map(|c| c.id).unwrap_or(1);
+    let chat2_id = app.state.data.chats().chats.get(1).map(|c| c.id).unwrap_or(2);
+
+    match idx {
+        0 => {
+            app.state.data.set_logged_in(false);
+            app.state.auth_screen = AppScreen::Login;
+        }
+        1 => {
+            app.state.data.set_logged_in(false);
+            app.state.auth_screen = AppScreen::Register;
+        }
+        2 => {
+            app.state.data.set_logged_in(false);
+            app.state.auth_screen = AppScreen::TwoFactor;
+        }
+        3 => {
+            app.state.data.set_logged_in(true);
+            app.state.chats.main_chats_selected_id = None;
+            app.state.chats.selected_chat_id = None;
+            app.dock = DockTree::new(vec![Component::new(ComponentKind::Chats)]);
+        }
+        4 => {
+            app.state.data.set_logged_in(true);
+            app.state.data.select_chat(chat1_id);
+            app.state.chats.main_chats_selected_id = Some(chat1_id);
+            app.state.chats.selected_chat_id = Some(chat1_id);
+            app.state.data.ui().green_outline_chat_id = Some(chat1_id);
+            app.dock = DockTree::new(vec![Component::new(ComponentKind::Chats)]);
+        }
+        5 => {
+            // База: главный экран с выбранным chat1 слева + chat2 в правом сплите
+            app.state.data.set_logged_in(true);
+            app.state.data.select_chat(chat1_id);
+            app.state.chats.main_chats_selected_id = Some(chat1_id);
+            app.state.chats.selected_chat_id = Some(chat1_id);
+            app.dock = DockTree::new(vec![Component::new(ComponentKind::Chats)]);
+            app.open_chat_thread(chat2_id, 1440.0);
+        }
+        6 => {
+                    // [главный с чатом] | [вкладки(чат1, чат2)]
+                    app.state.data.set_logged_in(true);
+                    app.state.data.select_chat(chat1_id);
+                    app.state.chats.main_chats_selected_id = Some(chat1_id);
+                    app.state.chats.selected_chat_id = Some(chat1_id);
+                    app.state.data.ui().green_outline_chat_id = Some(chat1_id);
+
+                    let right_tabs = Node::Stack {
+                                    children: vec![
+                                        Component::new(ComponentKind::ChatThread(chat1_id)),
+                                        Component::new(ComponentKind::ChatThread(chat2_id)),
+                                    ],
+                                    active: 1,
+                                    ratio: 0.5,
+                                };
+
+                    let root = Node::Split {
+                        horizontal: true,
+                        children: vec![
+                            Node::leaf(Component::new(ComponentKind::Chats)),
+                            right_tabs,
+                        ],
+                        ratios: vec![0.5],
+                    };
+
+                    app.dock = DockTree::new(vec![Component::new(ComponentKind::Chats)]);
+                    app.dock.main = root;
+                }
+                7 => {
+                    // [главный с чатом] | [чат1 / чат2] (вертикальный split справа)
+                    app.state.data.set_logged_in(true);
+                    app.state.data.select_chat(chat1_id);
+                    app.state.chats.main_chats_selected_id = Some(chat1_id);
+                    app.state.chats.selected_chat_id = Some(chat1_id);
+                    app.state.data.ui().green_outline_chat_id = Some(chat1_id);
+
+                    let right_vertical_split = Node::Split {
+                        horizontal: false,
+                        children: vec![
+                            Node::leaf(Component::new(ComponentKind::ChatThread(chat1_id))),
+                            Node::leaf(Component::new(ComponentKind::ChatThread(chat2_id))),
+                        ],
+                        ratios: vec![0.5],
+                    };
+
+                    let root = Node::Split {
+                        horizontal: true,
+                        children: vec![
+                            Node::leaf(Component::new(ComponentKind::Chats)),
+                            right_vertical_split,
+                        ],
+                        ratios: vec![0.5],
+                    };
+
+                    app.dock = DockTree::new(vec![Component::new(ComponentKind::Chats)]);
+                    app.dock.main = root;
+                }
+        _ => {}
+    }
+}
+
 pub struct VoxyApp {
     pub(crate) state: AppState,
     pub(crate) dock: DockTree,
@@ -343,7 +601,9 @@ pub struct VoxyApp {
     pub(crate) tab_manager: TabManager,
     pub(crate) drag: DragState,
     #[cfg(debug_assertions)]
-    alloc_hud: alloc::hud::AllocHudState,
+    pub(crate) alloc_hud: alloc::hud::AllocHudState,
+    #[cfg(debug_assertions)]
+    pub(crate) bench_alloc: Option<BenchAllocState>,
 }
 
 fn remove_all_voice_tabs(dock: &mut DockTree) {
@@ -352,6 +612,10 @@ fn remove_all_voice_tabs(dock: &mut DockTree) {
 
 impl VoxyApp {
     pub fn new(cc: &eframe::CreationContext, address: String) -> Self {
+        Self::new_with_ctx(&cc.egui_ctx, address)
+    }
+
+    pub(crate) fn new_with_ctx(ctx: &egui::Context, address: String) -> Self {
         let mut state = AppState::new();
         state.voice.address = address.clone();
 
@@ -360,169 +624,62 @@ impl VoxyApp {
         let tab_manager = TabManager::new(initial);
         let drag = DragState::default();
 
-        ThemePreset::Espresso.build().install(&cc.egui_ctx);
+        ThemePreset::Espresso.build().install(ctx);
 
-        Self {
+        #[cfg(debug_assertions)]
+        let demo_active = std::env::args().any(|a| a == "--demo-screens")
+            || std::env::var("VOXY_DEMO_SCREENS").is_ok();
+
+        let mut app = Self {
             state,
             dock,
             media: MediaController::spawn(address),
             tab_manager,
             drag,
             #[cfg(debug_assertions)]
-            alloc_hud: alloc::hud::AllocHudState::default(),
-        }
-    }
-
-    fn set_theme(&mut self, ctx: &egui::Context, preset: ThemePreset) {
-        self.state.active_theme = preset;
-        preset.build().install(ctx);
-    }
-
-    fn open_singleton_screen(&mut self, screen: AppScreen) {
-        self.state.show_guideline_overlay = false;
-        match screen {
-            AppScreen::Login | AppScreen::TwoFactor | AppScreen::Register | AppScreen::Loading => {
-                self.state.data.set_logged_in(false);
-                self.state.auth_screen = screen;
-            }
-            AppScreen::Search => {
-                self.state.search_drawer_open = true;
-            }
-            AppScreen::Servers => {
-                self.state.chats.active_nav = crate::voxy_ui::BottomNavTab::Servers;
-                self.dock.add_to_main(Component::new(ComponentKind::Chats));
-            }
-            // Панель звонка — отдельный split справа, а не вкладка рядом с чатами
-            AppScreen::Voice => self.open_voice_split(),
-            other => {
-                let target = Component::from_screen(&other);
-                self.dock.add_to_main(target);
-            }
-        }
-    }
-
-    /// Показать панель звонка split-ом (или активировать, если она уже открыта).
-    fn open_voice_split(&mut self) {
-        self.state.show_guideline_overlay = false;
-        self.dock
-            .open_as_split(0.6, Component::new(ComponentKind::Voice));
-    }
-
-    fn open_chat_thread(&mut self, chat_id: u64, _available_w: f32) {
-        self.state.show_guideline_overlay = false;
-        self.state.data.select_chat(chat_id);
-        self.state.chats.selected_chat_id = Some(chat_id);
-
-        let target = Component::new(ComponentKind::ChatThread(chat_id));
-
-        // Ищем уже открытую вкладку / панель
-        if self.dock.find_kind(&target.kind).is_some() {
-            self.dock.activate_kind(&target.kind);
-            self.state.data.set_green_outline_chat_id(Some(chat_id));
-            return;
-        }
-
-        // Разбить текущий экран справа, открыв чат в новой панели-сплите
-        self.dock.split_main_right(0.5, target);
-        self.state.data.set_green_outline_chat_id(Some(chat_id));
-    }
-
-    /// Открыть плеер — встроить в embeddable-вкладку или split.
-    pub fn open_media_player(&mut self, chat_id: Option<u64>, _available_w: f32) {
-        let target_kind = ComponentKind::MediaPlayer { chat_id };
-
-        // Уже открыт?
-        if self.dock.find_kind(&target_kind).is_some() {
-            return;
-        }
-
-        // Проверить, есть ли embeddable вкладка (Chats/ChatThread/Profile/Container)
-        let has_embeddable = self.has_embeddable_tab();
-
-        if has_embeddable {
-            // Встроить как вкладку в существующий Stack
-            self.dock.add_to_main(Component::new(target_kind));
-        } else {
-            // Split в main (если Leaf) или add_to_main (если Stack/Split)
-            self.dock.add_to_main(Component::new(target_kind));
-        }
-    }
-
-    fn has_embeddable_tab(&self) -> bool {
-        // Проверяем main дерево на наличие embeddable компонентов
-        self.dock.main_has_embeddable()
-    }
-
-    fn process_pending_nav(&mut self, available_w: f32, now_secs: f64) {
-        crate::alloc_scope!("app::process_nav");
-        let Some(action) = self.state.pending_nav.take() else {
-            return;
+            alloc_hud: crate::alloc::hud::AllocHudState::default(),
+            #[cfg(debug_assertions)]
+            bench_alloc: if demo_active {
+                let mut b = BenchAllocState::default();
+                b.active = true;
+                Some(b)
+            } else {
+                None
+            },
         };
-        match action {
-            ScreenNavAction::OpenScreen(screen) => self.open_singleton_screen(screen),
-            ScreenNavAction::OpenChat(chat_id) => {
-                self.open_chat_thread(chat_id, available_w);
-            }
-            ScreenNavAction::OpenGroupProfile(chat_id) => {
-                self.state.show_guideline_overlay = false;
-                self.dock
-                    .push_to_main(Component::new(ComponentKind::GroupProfile(chat_id)));
-            }
-            ScreenNavAction::StartCall { chat_id, title } => {
-                self.state.data.call().start_call(chat_id, title, now_secs);
-                self.media.request_audio_connect();
-                self.open_singleton_screen(AppScreen::Voice);
-            }
-            ScreenNavAction::OpenMediaPlayer(chat_id) => {
-                self.open_media_player(chat_id, available_w);
-            }
-            ScreenNavAction::StartServerCall { channel_id, title } => {
-                let already_in_channel = self.state.data.joined_voice_channel_id()
-                    == Some(channel_id)
-                    && self.state.data.call_active();
-                if !already_in_channel {
-                    self.state
-                        .data
-                        .start_server_call(channel_id, title, now_secs);
-                    self.state.data.call().joined_voice_channel_id = Some(channel_id);
-                    self.media.request_audio_connect();
-                }
-                // Панель звонка — split и при новом звонке, и при возврате в канал
-                self.open_voice_split();
-            }
-            ScreenNavAction::OpenPreferences => {
-                self.state.data.clear_popup_context();
-                self.state.prefs.open = true;
-            }
-            ScreenNavAction::CloseScreen(screen) => {
-                if screen == AppScreen::Voice {
-                    self.state.data.end_call();
-                    self.media.disconnect_audio();
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        self.media.disconnect_camera();
-                        self.state.camera.detach();
-                    }
-                }
-                if screen == AppScreen::Voice {
-                    remove_all_voice_tabs(&mut self.dock);
-                } else {
-                    let target = Component::from_screen(&screen);
-                    self.dock.remove_kind(&target.kind);
-                }
-            }
-        }
-    }
-}
 
-impl eframe::App for VoxyApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        if demo_active {
+            app.alloc_hud.set_visible(false);
+            apply_bench_scenario(&mut app, 0);
+        }
+
+        app
+    }
+
+    pub(crate) fn tick_logic(&mut self, ctx: &egui::Context) {
         #[cfg(debug_assertions)]
         self.alloc_hud.begin_frame(ctx.input(|i| i.time));
 
+        #[cfg(debug_assertions)]
+        let bench_idx_to_apply = self.bench_alloc.as_mut().and_then(|b| {
+            let next = if b.manual_advance {
+                b.manual_advance = false;
+                b.advance_scenario();
+                Some(b.idx)
+            } else {
+                None
+            };
+            b.begin_frame();
+            next
+        });
+        #[cfg(debug_assertions)]
+        if let Some(idx) = bench_idx_to_apply {
+            apply_bench_scenario(self, idx);
+        }
+
         crate::alloc_scope!("app::logic");
 
-        // Горячие клавиши — БЕЗ дублирования (исправлено)
         let (toggle_palette, toggle_prefs, toggle_player) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             (
@@ -581,7 +738,7 @@ impl eframe::App for VoxyApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub(crate) fn draw_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let (screen_w, now_secs, hover_top_y) = ui.input(|i| {
             let w = i.raw.screen_rect.map(|r| r.width()).unwrap_or(1280.0);
@@ -622,6 +779,12 @@ impl eframe::App for VoxyApp {
 
             #[cfg(debug_assertions)]
             self.alloc_hud.end_frame_and_draw(&ctx, now_secs);
+
+            #[cfg(debug_assertions)]
+            if let Some(bench) = &mut self.bench_alloc {
+                bench.end_frame();
+                self.draw_bench_overlay(ui);
+            }
             return;
         }
 
@@ -948,5 +1111,242 @@ impl eframe::App for VoxyApp {
 
         #[cfg(debug_assertions)]
         self.alloc_hud.end_frame_and_draw(&ctx, now_secs);
+
+        #[cfg(debug_assertions)]
+        if self.bench_alloc.is_some() {
+            self.draw_bench_overlay(ui);
+        }
+        #[cfg(debug_assertions)]
+        if let Some(bench) = &mut self.bench_alloc {
+            bench.end_frame();
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn draw_bench_overlay(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        let bench = match &mut self.bench_alloc {
+            Some(b) => b,
+            None => return,
+        };
+
+        egui::Window::new("📊 Bench Alloc")
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("bench_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Scenario:");
+                        ui.strong(bench.current_label());
+                        ui.end_row();
+
+                        ui.label("Frame:");
+                        ui.label(format!(
+                            "{}/{}",
+                            bench.frames_on_scenario,
+                            225
+                        ));
+                        ui.end_row();
+
+                        if let Some(report) = bench.report() {
+                            ui.label("FPS:");
+                            ui.label(format!("{:.0}", report.fps));
+                            ui.end_row();
+
+                            ui.label("Avg ms:");
+                            ui.label(format!("{:.1}", report.avg_ms));
+                            ui.end_row();
+
+                            ui.label("Allocs/s:");
+                            ui.label(format!("{:.0}", report.allocs_per_sec));
+                            ui.end_row();
+
+                            ui.label("KB/s:");
+                            ui.label(format!("{:.1}", report.kb_per_sec));
+                            ui.end_row();
+
+                            ui.label("Frame allocs:");
+                            ui.label(format!(
+                                "{} ({}B, peak {})",
+                                report.avg_frame_allocs,
+                                report.avg_frame_bytes,
+                                report.peak_frame_allocs
+                            ));
+                            ui.end_row();
+
+                            if report.top_len > 0 {
+                                ui.label("Top scopes:");
+                                let mut text = String::new();
+                                for i in 0..report.top_len {
+                                    let s = report.top_scopes[i];
+                                    if !s.name.is_empty() {
+                                        text.push_str(&format!("\n  {} — {} ({}B)", s.name, s.count, s.bytes));
+                                    }
+                                }
+                                ui.label(text.trim().to_string());
+                                ui.end_row();
+                            }
+                        }
+                    });
+
+                if ui.button("Next scenario").clicked() {
+                    bench.manual_advance = true;
+                }
+            });
+    }
+
+    fn set_theme(&mut self, ctx: &egui::Context, preset: ThemePreset) {
+        self.state.active_theme = preset;
+        preset.build().install(ctx);
+    }
+
+    fn open_singleton_screen(&mut self, screen: AppScreen) {
+        self.state.show_guideline_overlay = false;
+        match screen {
+            AppScreen::Login | AppScreen::TwoFactor | AppScreen::Register | AppScreen::Loading => {
+                self.state.data.set_logged_in(false);
+                self.state.auth_screen = screen;
+            }
+            AppScreen::Search => {
+                self.state.search_drawer_open = true;
+            }
+            AppScreen::Servers => {
+                self.state.chats.active_nav = crate::voxy_ui::BottomNavTab::Servers;
+                self.dock.add_to_main(Component::new(ComponentKind::Chats));
+            }
+            // Панель звонка — отдельный split справа, а не вкладка рядом с чатами
+            AppScreen::Voice => self.open_voice_split(),
+            other => {
+                let target = Component::from_screen(&other);
+                self.dock.add_to_main(target);
+            }
+        }
+    }
+
+    /// Показать панель звонка split-ом (или активировать, если она уже открыта).
+    fn open_voice_split(&mut self) {
+        self.state.show_guideline_overlay = false;
+        self.dock
+            .open_as_split(0.6, Component::new(ComponentKind::Voice));
+    }
+
+    pub(crate) fn open_chat_thread(&mut self, chat_id: u64, _available_w: f32) {
+        self.state.show_guideline_overlay = false;
+        self.state.data.select_chat(chat_id);
+        self.state.chats.selected_chat_id = Some(chat_id);
+
+        let target = Component::new(ComponentKind::ChatThread(chat_id));
+
+        // Ищем уже открытую вкладку / панель
+        if self.dock.find_kind(&target.kind).is_some() {
+            self.dock.activate_kind(&target.kind);
+            self.state.data.set_green_outline_chat_id(Some(chat_id));
+            return;
+        }
+
+        // Разбить текущий экран справа, открыв чат в новой панели-сплите
+        self.dock.split_main_right(0.5, target);
+        self.state.data.set_green_outline_chat_id(Some(chat_id));
+    }
+
+    /// Открыть плеер — встроить в embeddable-вкладку или split.
+    pub fn open_media_player(&mut self, chat_id: Option<u64>, _available_w: f32) {
+        let target_kind = ComponentKind::MediaPlayer { chat_id };
+
+        // Уже открыт?
+        if self.dock.find_kind(&target_kind).is_some() {
+            return;
+        }
+
+        // Проверить, есть ли embeddable вкладка (Chats/ChatThread/Profile/Container)
+        let has_embeddable = self.has_embeddable_tab();
+
+        if has_embeddable {
+            // Встроить как вкладку в существующий Stack
+            self.dock.add_to_main(Component::new(target_kind));
+        } else {
+            // Split в main (если Leaf) или add_to_main (если Stack/Split)
+            self.dock.add_to_main(Component::new(target_kind));
+        }
+    }
+
+    fn has_embeddable_tab(&self) -> bool {
+        // Проверяем main дерево на наличие embeddable компонентов
+        self.dock.main_has_embeddable()
+    }
+
+    fn process_pending_nav(&mut self, available_w: f32, now_secs: f64) {
+        crate::alloc_scope!("app::process_nav");
+        let Some(action) = self.state.pending_nav.take() else {
+            return;
+        };
+        match action {
+            ScreenNavAction::OpenScreen(screen) => self.open_singleton_screen(screen),
+            ScreenNavAction::OpenChat(chat_id) => {
+                self.open_chat_thread(chat_id, available_w);
+            }
+            ScreenNavAction::OpenGroupProfile(chat_id) => {
+                self.state.show_guideline_overlay = false;
+                self.dock
+                    .push_to_main(Component::new(ComponentKind::GroupProfile(chat_id)));
+            }
+            ScreenNavAction::StartCall { chat_id, title } => {
+                self.state.data.call().start_call(chat_id, title, now_secs);
+                self.media.request_audio_connect();
+                self.open_singleton_screen(AppScreen::Voice);
+            }
+            ScreenNavAction::OpenMediaPlayer(chat_id) => {
+                self.open_media_player(chat_id, available_w);
+            }
+            ScreenNavAction::StartServerCall { channel_id, title } => {
+                let already_in_channel = self.state.data.joined_voice_channel_id()
+                    == Some(channel_id)
+                    && self.state.data.call_active();
+                if !already_in_channel {
+                    self.state
+                        .data
+                        .start_server_call(channel_id, title, now_secs);
+                    self.state.data.call().joined_voice_channel_id = Some(channel_id);
+                    self.media.request_audio_connect();
+                }
+                // Панель звонка — split и при новом звонке, и при возврате в канал
+                self.open_voice_split();
+            }
+            ScreenNavAction::OpenPreferences => {
+                self.state.data.clear_popup_context();
+                self.state.prefs.open = true;
+            }
+            ScreenNavAction::CloseScreen(screen) => {
+                if screen == AppScreen::Voice {
+                    self.state.data.end_call();
+                    self.media.disconnect_audio();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.media.disconnect_camera();
+                        self.state.camera.detach();
+                    }
+                }
+                if screen == AppScreen::Voice {
+                    remove_all_voice_tabs(&mut self.dock);
+                } else {
+                    let target = Component::from_screen(&screen);
+                    self.dock.remove_kind(&target.kind);
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for VoxyApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw_ui(ui);
     }
 }
