@@ -1,0 +1,302 @@
+use crate::voxy_ui::components::{voxy_audio_waveform, WaveformStyle};
+use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
+use crate::voxy_ui::{ChatMessageItem, ChatsScreenState, DataManager, MessageAttachment, ReactionKind};
+use crate::voxy_ui::theme::VoxyTheme;
+use egui::{Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+
+pub fn draw_message_bubble(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    msg: &ChatMessageItem,
+    theme: &VoxyTheme,
+) -> Option<ReactionKind> {
+    let mut toggled_kind = None;
+    let max_bubble_w = (ui.available_width() * 0.72).clamp(200.0, 480.0);
+    let align = if msg.is_own { Align::Max } else { Align::Min };
+
+    ui.with_layout(Layout::top_down(align), |ui| {
+        let fill = if msg.is_own {
+            Color32::from_rgb(0x1e, 0x33, 0x28)
+        } else {
+            theme.bg_card
+        };
+        let stroke = if msg.is_own {
+            Stroke::new(1.0, Color32::from_rgb(0x2a, 0x48, 0x39))
+        } else {
+            Stroke::new(1.0, theme.border_subtle)
+        };
+        let rounding = if msg.is_own {
+            CornerRadius {
+                nw: 14, ne: 14, sw: 14, se: 4,
+            }
+        } else {
+            CornerRadius {
+                nw: 14, ne: 14, se: 14, sw: 4,
+            }
+        };
+
+        // Reaction picker strip
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for kind in ReactionKind::ALL {
+                let (r_rect, r_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                if r_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(r_rect, CornerRadius::same(10), theme.bg_hover);
+                }
+                paint_icon(
+                    ui.painter(),
+                    r_rect.shrink(4.0),
+                    kind.icon(),
+                    kind.accent(theme),
+                );
+                if r_resp.clicked() {
+                    toggled_kind = Some(kind);
+                }
+            }
+        });
+        ui.add_space(2.0);
+
+        let mut open_file_pair: Option<(String, String)> = None;
+
+        Frame::new()
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(rounding)
+            .inner_margin(Margin::symmetric(12, 7))
+            .show(ui, |ui| {
+                ui.set_max_width(max_bubble_w);
+
+                if !msg.is_own {
+                    ui.label(
+                        RichText::new(&msg.author)
+                            .strong()
+                            .size(11.5)
+                            .color(theme.accent_muted),
+                    );
+                    ui.add_space(1.0);
+                }
+
+                render_rich_message_text(ui, dm, &msg.text, theme);
+
+                if let Some(att) = &msg.attachment {
+                    ui.add_space(5.0);
+                    match att {
+                        MessageAttachment::VoiceNote {
+                            duration_secs,
+                            samples,
+                        } => {
+                            let is_playing = state.playing_voice_msg_id == Some(msg.id);
+                            Frame::new()
+                                .fill(theme.bg_element)
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (p_rect, p_resp) = ui
+                                            .allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                                        ui.painter().rect_filled(
+                                            p_rect,
+                                            CornerRadius::same(13),
+                                            theme.accent,
+                                        );
+                                        paint_icon(
+                                            ui.painter(),
+                                            p_rect.shrink(6.5),
+                                            if is_playing {
+                                                VoxyIcon::Pause
+                                            } else {
+                                                VoxyIcon::Play
+                                            },
+                                            theme.text_highlight,
+                                        );
+                                        if p_resp.clicked() {
+                                            state.playing_voice_msg_id =
+                                                if is_playing { None } else { Some(msg.id) };
+                                        }
+
+                                        let wave_w = (max_bubble_w - 108.0).max(96.0);
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(wave_w, 26.0),
+                                            Layout::top_down(Align::Min),
+                                            |ui| {
+                                                voxy_audio_waveform(
+                                                    ui,
+                                                    samples,
+                                                    WaveformStyle::SymmetricBars,
+                                                    is_playing,
+                                                    26.0,
+                                                );
+                                            },
+                                        );
+
+                                        ui.label(
+                                            RichText::new(format!("0:{duration_secs:02}"))
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(theme.text_muted),
+                                        );
+                                    });
+                                });
+                        }
+                        MessageAttachment::File { name, size_label } => {
+                            let (f_rect, f_resp) = ui.allocate_exact_size(
+                                Vec2::new((max_bubble_w - 24.0).clamp(160.0, 280.0), 40.0),
+                                Sense::click(),
+                            );
+                            if ui.is_rect_visible(f_rect) {
+                                let p = ui.painter();
+                                p.rect_filled(
+                                    f_rect,
+                                    CornerRadius::same(8),
+                                    if f_resp.hovered() {
+                                        theme.bg_hover
+                                    } else {
+                                        theme.bg_element
+                                    },
+                                );
+                                p.rect_stroke(
+                                    f_rect,
+                                    CornerRadius::same(8),
+                                    Stroke::new(1.0, theme.border_subtle),
+                                    StrokeKind::Inside,
+                                );
+                                paint_icon(
+                                    p,
+                                    Rect::from_center_size(
+                                        Pos2::new(f_rect.left() + 18.0, f_rect.center().y),
+                                        Vec2::splat(16.0),
+                                    ),
+                                    VoxyIcon::File,
+                                    theme.accent_muted,
+                                );
+                                p.text(
+                                    Pos2::new(f_rect.left() + 34.0, f_rect.top() + 8.0),
+                                    Align2::LEFT_TOP,
+                                    name,
+                                    FontId::proportional(12.0),
+                                    theme.text_highlight,
+                                );
+                                p.text(
+                                    Pos2::new(f_rect.left() + 34.0, f_rect.top() + 23.0),
+                                    Align2::LEFT_TOP,
+                                    format!("{size_label} • Открыть предпросмотр"),
+                                    FontId::proportional(10.5),
+                                    theme.accent_light,
+                                );
+                            }
+                            if f_resp.clicked() {
+                                open_file_pair = Some((name.clone(), size_label.clone()));
+                            }
+                        }
+                    }
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for &(kind, count, mine) in &msg.reactions {
+                        if super::reactions::draw_reaction_pill(ui, kind, count, mine, msg.is_own, theme).clicked() {
+                            toggled_kind = Some(kind);
+                        }
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(if msg.is_own {
+                                format!("{}  ✓✓", msg.timestamp)
+                            } else {
+                                msg.timestamp.clone()
+                            })
+                            .size(10.0)
+                            .color(if msg.is_own {
+                                theme.accent_muted
+                            } else {
+                                theme.text_muted
+                            }),
+                        );
+                    });
+                });
+            });
+
+        if let Some((fname, fsize)) = open_file_pair {
+            let _pr = dm.ui().active_dialog_rect.unwrap_or_else(|| {
+                let _mr = ui.clip_rect();
+                [_mr.min.x, _mr.min.y, _mr.max.x, _mr.max.y]
+            });
+            dm.ui().open_file_preview(&fname, &fsize);
+            if let Some(_p) = dm.ui().file_preview.as_mut() {
+                _p.context_rect = Some(_pr);
+            }
+        }
+    });
+
+    toggled_kind
+}
+
+pub fn render_rich_message_text(ui: &mut Ui, dm: &mut DataManager, text: &str, theme: &VoxyTheme) {
+    let my_handle = dm
+        .auth().profile
+        .username
+        .trim()
+        .trim_start_matches('@')
+        .to_lowercase();
+    let mut clicked_handle: Option<(String, [f32; 2])> = None;
+    let has_mention = text
+        .split_whitespace()
+        .any(|w| w.starts_with('@') && w.len() > 1);
+
+    if !has_mention {
+        ui.label(RichText::new(text).size(13.0).color(theme.text_primary));
+        return;
+    }
+
+    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for word in text.split_whitespace() {
+                if word.starts_with('@') && word.len() > 1 {
+                    let clean = word
+                        .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '@')
+                        .to_string();
+                    let clean_low = clean.trim_start_matches('@').to_lowercase();
+                    let is_me_alias = clean_low == "me" || clean_low == my_handle;
+                    let target_lookup = if clean_low == "me" {
+                        dm.auth().profile.username.clone()
+                    } else {
+                        clean.clone()
+                    };
+
+                    let lbl = Label::new(RichText::new(word).strong().size(13.0).color(
+                        if is_me_alias {
+                            theme.status_online
+                        } else {
+                            theme.accent_light
+                        },
+                    ));
+                    let resp = ui.add(lbl.sense(Sense::click()));
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        let r = resp.rect.expand2(Vec2::new(2.0, 0.0));
+                        ui.painter().rect_filled(
+                            r,
+                            CornerRadius::same(4),
+                            theme.accent.linear_multiply(0.18),
+                        );
+                    }
+                    if resp.clicked() {
+                        let p = resp.rect.center();
+                        clicked_handle = Some((target_lookup, [p.x, p.y]));
+                    }
+                } else {
+                    ui.label(RichText::new(word).size(13.0).color(theme.text_primary));
+                }
+            }
+        });
+    });
+
+    if let Some((handle, pos)) = clicked_handle {
+        dm.inspect_user_at(&handle, Some(pos));
+    }
+}
