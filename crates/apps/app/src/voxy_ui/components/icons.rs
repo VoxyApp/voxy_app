@@ -41,7 +41,7 @@ pub enum VoxyIcon {
     Phone,
 }
 
-pub fn paint_icon(painter: &Painter, rect: Rect, icon: VoxyIcon, color: Color32) {
+pub(crate) fn paint_icon(painter: &Painter, rect: Rect, icon: VoxyIcon, color: Color32) {
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.5;
     let stroke = Stroke::new((r * 0.19).max(1.3), color);

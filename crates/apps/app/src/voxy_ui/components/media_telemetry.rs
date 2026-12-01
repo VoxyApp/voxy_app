@@ -7,7 +7,7 @@ use egui::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum WaveformStyle {
+pub(crate) enum WaveformStyle {
     /// Симметричные капсулы спектра (как в Telegram / Discord Voice)
     SymmetricBars,
     /// Плавная осциллограмма реального времени с заполнением (GPU/DSP стиль)
@@ -17,7 +17,7 @@ pub enum WaveformStyle {
 }
 
 /// Современный визуализатор звуковой волны с 3 режимами отображения
-pub fn voxy_audio_waveform(
+pub(crate) fn voxy_audio_waveform(
     ui: &mut Ui,
     samples: &[f32],
     style: WaveformStyle,
@@ -135,13 +135,13 @@ pub fn voxy_audio_waveform(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum TelemetryHealth {
+pub(crate) enum TelemetryHealth {
     Good,
     Warn,
     Critical,
 }
 
-pub fn voxy_telemetry_card(
+pub(crate) fn voxy_telemetry_card(
     ui: &mut Ui,
     metric_name: &str,
     value_text: &str,
@@ -209,7 +209,7 @@ pub fn voxy_telemetry_card(
         .response
 }
 
-pub fn voxy_vu_meter(ui: &mut Ui, level: f32, segments: usize) -> Response {
+pub(crate) fn voxy_vu_meter(ui: &mut Ui, level: f32, segments: usize) -> Response {
     let theme = VoxyTheme::current(ui);
     let segs = segments.max(8);
     let (rect, resp) =
@@ -249,13 +249,13 @@ pub enum TransferState {
     Failed,
 }
 
-pub enum TransferAction {
+pub(crate) enum TransferAction {
     Cancel,
     Retry,
     Open,
 }
 
-pub fn voxy_file_transfer_card(
+pub(crate) fn voxy_file_transfer_card(
     ui: &mut Ui,
     file_name: &str,
     size_label: &str,

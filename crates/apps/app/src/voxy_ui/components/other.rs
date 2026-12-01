@@ -2,7 +2,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, S
 
 use crate::voxy_ui::{VoxyTheme, theme::Palette};
 
-pub fn voxy_switch(ui: &mut Ui, on: &mut bool) -> Response {
+pub(crate) fn voxy_switch(ui: &mut Ui, on: &mut bool) -> Response {
     let theme = VoxyTheme::current(ui);
     let desired_size = Vec2::new(38.0, 20.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
@@ -34,7 +34,7 @@ pub fn voxy_switch(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
-pub fn voxy_option_card(
+pub(crate) fn voxy_option_card(
     ui: &mut Ui,
     selected: bool,
     title: &str,
@@ -115,7 +115,7 @@ pub fn voxy_option_card(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PresenceStatus {
+pub(crate) enum PresenceStatus {
     Speaking,
     Online,
     Muted,
@@ -123,7 +123,7 @@ pub enum PresenceStatus {
     Offline,
 }
 
-pub fn voxy_presence_avatar(
+pub(crate) fn voxy_presence_avatar(
     ui: &mut Ui,
     initials: &str,
     size: f32,
@@ -174,7 +174,7 @@ pub fn voxy_presence_avatar(
 }
 
 /// Role Pill (OWNER, ADMIN, MOD, GUEST, BOT)
-pub fn voxy_role_pill(ui: &mut Ui, role: &str, color: Color32) -> Response {
+pub(crate) fn voxy_role_pill(ui: &mut Ui, role: &str, color: Color32) -> Response {
     let bg = color.linear_multiply(0.2);
     egui::Frame::new()
         .fill(bg)

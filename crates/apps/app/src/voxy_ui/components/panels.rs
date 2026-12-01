@@ -3,7 +3,7 @@ use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::{CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
-pub enum CallBannerAction {
+pub(crate) enum CallBannerAction {
     ToggleMic,
     ToggleCamera,
     ToggleScreen,
@@ -47,7 +47,7 @@ fn icon_action_button(
     resp.clicked()
 }
 
-pub fn voxy_call_banner(
+pub(crate) fn voxy_call_banner(
     ui: &mut Ui,
     channel_name: &str,
     duration: &str,
@@ -103,14 +103,14 @@ pub fn voxy_call_banner(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ToastKind {
+pub(crate) enum ToastKind {
     Info,
     Success,
     Warning,
     Danger,
 }
 
-pub fn voxy_toast(
+pub(crate) fn voxy_toast(
     ui: &mut Ui,
     kind: ToastKind,
     title: &str,
@@ -164,7 +164,7 @@ pub fn voxy_toast(
     closed
 }
 
-pub fn voxy_empty_state(
+pub(crate) fn voxy_empty_state(
     ui: &mut Ui,
     icon: VoxyIcon,
     title: &str,

@@ -31,32 +31,32 @@ use super::node::{Component, ComponentKind, DisplayMode, SurfaceKey};
 use super::tab_manager::{TabAction, TabEvent, TabManager};
 
 // Re-export from dock2 for use in VoxyApp
-use crate::voxy_ui::dock::{DockArea, DockCallbacks, DockTree, DragState as Dock2DragState};
+use crate::voxy_ui::dock::{DockArea, DockCallbacks, DockTree, DragState};
 
 // ---------------------------------------------------------------------------
 // AppState — перенесено из docked.rs без изменений
 // ---------------------------------------------------------------------------
 
-pub struct AppState {
-    pub data: DataManager,
-    pub auth_screen: AppScreen,
-    pub search_drawer_open: bool,
-    pub show_floating_window: bool,
-    pub show_guideline_overlay: bool,
-    pub active_theme: ThemePreset,
-    pub prefs: PreferencesState,
-    pub cmd_palette: CommandPaletteState,
-    pub chats: ChatsScreenState,
-    pub voice: VoiceUiState,
+pub(crate) struct AppState {
+    pub(crate) data: DataManager,
+    pub(crate) auth_screen: AppScreen,
+    pub(crate) search_drawer_open: bool,
+    pub(crate) show_floating_window: bool,
+    pub(crate) show_guideline_overlay: bool,
+    pub(crate) active_theme: ThemePreset,
+    pub(crate) prefs: PreferencesState,
+    pub(crate) cmd_palette: CommandPaletteState,
+    pub(crate) chats: ChatsScreenState,
+    pub(crate) voice: VoiceUiState,
     #[cfg(not(target_arch = "wasm32"))]
-    pub camera: CameraUiState,
+    pub(crate) camera: CameraUiState,
     #[cfg(target_os = "linux")]
-    pub screen: ScreenUiState,
-    pub ui_kit: UiKitState,
-    pub pending_nav: Option<ScreenNavAction>,
-    pub top_bar_visible_until: f64,
+    pub(crate) screen: ScreenUiState,
+    pub(crate) ui_kit: UiKitState,
+    pub(crate) pending_nav: Option<ScreenNavAction>,
+    pub(crate) top_bar_visible_until: f64,
     /// Активная вложенная поверхность (для совместимости — теперь это просто путь в дереве)
-    pub active_surface: Option<SurfaceKey>,
+    pub(crate) active_surface: Option<SurfaceKey>,
 }
 
 impl AppState {
@@ -84,7 +84,7 @@ impl AppState {
     }
 }
 
-struct PreferencesState {
+pub(crate) struct PreferencesState {
     open: bool,
     section: usize,
     input_device: usize,
@@ -108,7 +108,7 @@ impl Default for PreferencesState {
     }
 }
 
-struct CommandPaletteState {
+pub(crate) struct CommandPaletteState {
     open: bool,
     query: String,
 }
@@ -127,8 +127,8 @@ impl Default for CommandPaletteState {
 // ---------------------------------------------------------------------------
 
 pub struct DockRenderer<'a> {
-    pub state: &'a mut AppState,
-    pub media: &'a mut MediaController,
+    pub(crate) state: &'a mut AppState,
+    pub(crate) media: &'a mut MediaController,
 }
 
 impl<'a> crate::voxy_ui::dock::area::ComponentRenderer for DockRenderer<'a> {
@@ -280,7 +280,7 @@ impl<'a> DockRenderer<'a> {
         });
     }
 
-    pub fn collect_chat_events(state: &mut AppState) {
+    pub(crate) fn collect_chat_events(state: &mut AppState) {
         if state.chats.open_settings_requested {
             state.chats.open_settings_requested = false;
             state.prefs.open = true;
@@ -324,11 +324,11 @@ impl<'a> DockRenderer<'a> {
 // ---------------------------------------------------------------------------
 
 pub struct VoxyApp {
-    pub state: AppState,
-    pub dock: DockTree,
-    pub media: MediaController,
-    pub tab_manager: TabManager,
-    pub drag: Dock2DragState,
+    pub(crate) state: AppState,
+    pub(crate) dock: DockTree,
+    pub(crate) media: MediaController,
+    pub(crate) tab_manager: TabManager,
+    pub(crate) drag: DragState,
 }
 
 fn remove_all_voice_tabs(dock: &mut DockTree) {
@@ -343,7 +343,7 @@ impl VoxyApp {
         let initial = vec![Component::new(ComponentKind::Chats)];
         let dock = DockTree::new(initial.clone());
         let tab_manager = TabManager::new(initial);
-        let drag = Dock2DragState::default();
+        let drag = DragState::default();
 
         ThemePreset::Espresso.build().install(&cc.egui_ctx);
 

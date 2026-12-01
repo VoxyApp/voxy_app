@@ -5,7 +5,7 @@ use egui::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ButtonVariant {
+pub(crate) enum ButtonVariant {
     Primary,      // Confirm (#38A169)
     Secondary,    // Surface (#2E2A27)
     Danger,       // Delete (#CF5C5C)
@@ -14,14 +14,14 @@ pub enum ButtonVariant {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ForcedButtonState {
+pub(crate) enum ForcedButtonState {
     None,
     Hover,
     Active,
     Focus,
 }
 
-pub struct VoxyButton {
+pub(crate) struct VoxyButton {
     text: WidgetText,
     variant: ButtonVariant,
     min_size: Vec2,
@@ -30,7 +30,7 @@ pub struct VoxyButton {
 }
 
 impl VoxyButton {
-    pub fn new(text: impl Into<WidgetText>) -> Self {
+    pub(crate) fn new(text: impl Into<WidgetText>) -> Self {
         Self {
             text: text.into(),
             variant: ButtonVariant::Secondary,
@@ -40,62 +40,62 @@ impl VoxyButton {
         }
     }
 
-    pub fn primary(mut self) -> Self {
+    pub(crate) fn primary(mut self) -> Self {
         self.variant = ButtonVariant::Primary;
         self
     }
 
-    pub fn danger(mut self) -> Self {
+    pub(crate) fn danger(mut self) -> Self {
         self.variant = ButtonVariant::Danger;
         self
     }
 
-    pub fn danger_subtle(mut self) -> Self {
+    pub(crate) fn danger_subtle(mut self) -> Self {
         self.variant = ButtonVariant::DangerSubtle;
         self
     }
 
-    pub fn ghost(mut self) -> Self {
+    pub(crate) fn ghost(mut self) -> Self {
         self.variant = ButtonVariant::Ghost;
         self
     }
 
-    pub fn enabled(mut self, enabled: bool) -> Self {
+    pub(crate) fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
-    pub fn force_hover(mut self) -> Self {
+    pub(crate) fn force_hover(mut self) -> Self {
         self.forced_state = ForcedButtonState::Hover;
         self
     }
 
-    pub fn force_active(mut self) -> Self {
+    pub(crate) fn force_active(mut self) -> Self {
         self.forced_state = ForcedButtonState::Active;
         self
     }
 
-    pub fn force_focus(mut self) -> Self {
+    pub(crate) fn force_focus(mut self) -> Self {
         self.forced_state = ForcedButtonState::Focus;
         self
     }
 
-    pub fn small(mut self) -> Self {
+    pub(crate) fn small(mut self) -> Self {
         self.min_size = Vec2::new(24.0, 24.0);
         self
     }
 
-    pub fn icon(mut self) -> Self {
+    pub(crate) fn icon(mut self) -> Self {
         self.min_size = Vec2::splat(32.0);
         self
     }
 
-    pub fn full_width(mut self, ui: &Ui) -> Self {
+    pub(crate) fn full_width(mut self, ui: &Ui) -> Self {
         self.min_size = Vec2::new(ui.available_width(), self.min_size.y);
         self
     }
 
-    pub fn min_size(mut self, min_size: Vec2) -> Self {
+    pub(crate) fn min_size(mut self, min_size: Vec2) -> Self {
         self.min_size = min_size;
         self
     }

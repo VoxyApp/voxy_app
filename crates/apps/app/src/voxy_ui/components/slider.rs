@@ -2,7 +2,7 @@ use crate::voxy_ui::theme::VoxyTheme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, Widget};
 use std::ops::RangeInclusive;
 
-pub struct VoxyPillSlider<'a> {
+pub(crate) struct VoxyPillSlider<'a> {
     value: &'a mut f32,
     range: RangeInclusive<f32>,
     label: String,
@@ -12,7 +12,7 @@ pub struct VoxyPillSlider<'a> {
 }
 
 impl<'a> VoxyPillSlider<'a> {
-    pub fn new(value: &'a mut f32, range: RangeInclusive<f32>, label: impl Into<String>) -> Self {
+    pub(crate) fn new(value: &'a mut f32, range: RangeInclusive<f32>, label: impl Into<String>) -> Self {
         Self {
             value,
             range,
@@ -23,17 +23,17 @@ impl<'a> VoxyPillSlider<'a> {
         }
     }
 
-    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
+    pub(crate) fn suffix(mut self, suffix: impl Into<String>) -> Self {
         self.suffix = suffix.into();
         self
     }
 
-    pub fn fill_color(mut self, color: Color32) -> Self {
+    pub(crate) fn fill_color(mut self, color: Color32) -> Self {
         self.fill_color = Some(color);
         self
     }
 
-    pub fn enabled(mut self, enabled: bool) -> Self {
+    pub(crate) fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }

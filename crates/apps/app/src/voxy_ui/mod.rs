@@ -1,4 +1,4 @@
-pub mod components;
+pub(crate) mod components;
 pub mod data;
 pub mod data_manager;
 pub mod dock;
@@ -16,11 +16,8 @@ pub use data::types::{
     VoiceParticipant,
 };
 pub use data_manager::DataManager;
-pub use dock::node::{
-    Component as Dock2Component, ComponentKind as Dock2ComponentKind, SurfaceKey as Dock2SurfaceKey,
-};
-pub use dock::{DockArea, DockTree, DragState as Dock2DragState};
-pub use dock::{Component, DockRenderer, DragState, SurfaceKey};
+pub use dock::node::{Component, ComponentKind, SurfaceKey};
+pub use dock::{DockArea, DockTree, DragState, DockRenderer};
 pub use messages::{MessageWindow, WINDOW_SIZE, WindowView};
 pub use data_manager::store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
 pub use theme::{Palette, ThemePreset, VoxyTheme};

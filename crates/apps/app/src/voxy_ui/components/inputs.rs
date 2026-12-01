@@ -5,7 +5,7 @@ use egui::{
     StrokeKind, TextEdit, Ui, Vec2,
 };
 
-pub struct VoxyTextInput<'a> {
+pub(crate) struct VoxyTextInput<'a> {
     value: &'a mut String,
     placeholder: &'a str,
     label: Option<&'a str>,
@@ -18,7 +18,7 @@ pub struct VoxyTextInput<'a> {
 }
 
 impl<'a> VoxyTextInput<'a> {
-    pub fn new(value: &'a mut String) -> Self {
+    pub(crate) fn new(value: &'a mut String) -> Self {
         Self {
             value,
             placeholder: "",
@@ -32,43 +32,43 @@ impl<'a> VoxyTextInput<'a> {
         }
     }
 
-    pub fn placeholder(mut self, text: &'a str) -> Self {
+    pub(crate) fn placeholder(mut self, text: &'a str) -> Self {
         self.placeholder = text;
         self
     }
 
-    pub fn label(mut self, label: &'a str) -> Self {
+    pub(crate) fn label(mut self, label: &'a str) -> Self {
         self.label = Some(label);
         self
     }
 
-    pub fn error(mut self, error: Option<&'a str>) -> Self {
+    pub(crate) fn error(mut self, error: Option<&'a str>) -> Self {
         self.error = error;
         self
     }
 
-    pub fn search(mut self) -> Self {
+    pub(crate) fn search(mut self) -> Self {
         self.leading_icon = Some(VoxyIcon::Search);
         self.clearable = true;
         self
     }
 
-    pub fn password(mut self) -> Self {
+    pub(crate) fn password(mut self) -> Self {
         self.password = true;
         self
     }
 
-    pub fn width(mut self, w: f32) -> Self {
+    pub(crate) fn width(mut self, w: f32) -> Self {
         self.width = Some(w);
         self
     }
 
-    pub fn id_salt(mut self, id: impl std::hash::Hash + std::fmt::Debug) -> Self {
+    pub(crate) fn id_salt(mut self, id: impl std::hash::Hash + std::fmt::Debug) -> Self {
         self.id_salt = Some(egui::Id::new(id));
         self
     }
 
-    pub fn show(self, ui: &mut Ui) -> Response {
+    pub(crate) fn show(self, ui: &mut Ui) -> Response {
         let theme = VoxyTheme::current(ui);
         let mut inner_resp = None;
 
@@ -169,7 +169,7 @@ impl<'a> VoxyTextInput<'a> {
     }
 }
 
-pub fn voxy_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
+pub(crate) fn voxy_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
     let theme = VoxyTheme::current(ui);
     let box_size = 16.0;
     let galley = ui.painter().layout_no_wrap(
@@ -228,7 +228,7 @@ pub fn voxy_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
     resp
 }
 
-pub fn voxy_radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
+pub(crate) fn voxy_radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let theme = VoxyTheme::current(ui);
     let r = 8.0;
     let galley = ui.painter().layout_no_wrap(
@@ -272,7 +272,7 @@ pub fn voxy_radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
     resp
 }
 
-pub fn voxy_segmented_tabs<T: Copy + PartialEq>(
+pub(crate) fn voxy_segmented_tabs<T: Copy + PartialEq>(
     ui: &mut Ui,
     current: &mut T,
     items: &[(T, &str, Option<usize>)],
@@ -372,7 +372,7 @@ pub fn voxy_segmented_tabs<T: Copy + PartialEq>(
     changed
 }
 
-pub fn voxy_kbd(ui: &mut Ui, shortcut: &str) -> Response {
+pub(crate) fn voxy_kbd(ui: &mut Ui, shortcut: &str) -> Response {
     let theme = VoxyTheme::current(ui);
     Frame::new()
         .fill(theme.bg_element)

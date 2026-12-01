@@ -6,7 +6,7 @@ use egui::{
     StrokeKind, Ui, Vec2,
 };
 
-pub fn voxy_unread_badge(ui: &mut Ui, count: u32, muted: bool) -> Response {
+pub(crate) fn voxy_unread_badge(ui: &mut Ui, count: u32, muted: bool) -> Response {
     let theme = VoxyTheme::current(ui);
     let label = if count > 99 {
         "99+".to_string()
@@ -39,7 +39,7 @@ pub fn voxy_unread_badge(ui: &mut Ui, count: u32, muted: bool) -> Response {
     resp
 }
 
-pub fn voxy_status_tag(ui: &mut Ui, text: &str, color: Color32) -> Response {
+pub(crate) fn voxy_status_tag(ui: &mut Ui, text: &str, color: Color32) -> Response {
     Frame::new()
         .fill(color.linear_multiply(0.18))
         .stroke(Stroke::new(1.0, color.linear_multiply(0.45)))
@@ -56,7 +56,7 @@ pub fn voxy_status_tag(ui: &mut Ui, text: &str, color: Color32) -> Response {
         .response
 }
 
-pub fn voxy_avatar_group(
+pub(crate) fn voxy_avatar_group(
     ui: &mut Ui,
     members: &[(&str, PresenceStatus)],
     size: f32,
@@ -89,7 +89,7 @@ pub fn voxy_avatar_group(
     });
 }
 
-pub fn voxy_tree_item(
+pub(crate) fn voxy_tree_item(
     ui: &mut Ui,
     depth: usize,
     expanded: Option<bool>,
