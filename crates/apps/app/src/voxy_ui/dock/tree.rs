@@ -30,6 +30,36 @@ pub enum Node {
 }
 
 impl Node {
+    /// Convert a Leaf node into a Stack containing the existing component
+    /// and the new one. Panics if called on a non-Leaf node.
+    fn leaf_into_stack(&mut self, comp: Component) {
+        let existing = match self.clone() {
+            Node::Leaf { component, .. } => component,
+            _ => unreachable!(),
+        };
+        *self = Node::Stack {
+            children: vec![existing, comp],
+            active: 1,
+            ratio: 1.0,
+        };
+    }
+
+    /// Push `comp` into a Stack node with dedup-by-kind.
+    /// If a component with the same kind already exists, just activate it.
+    /// Panics if called on a non-Stack node.
+    fn stack_push(&mut self, comp: Component) {
+        let (children, active) = match self {
+            Node::Stack { children, active, .. } => (children, active),
+            _ => unreachable!(),
+        };
+        if !children.iter().any(|c| c.kind == comp.kind) {
+            children.push(comp);
+            *active = children.len() - 1;
+        } else {
+            *active = children.iter().position(|c| c.kind == comp.kind).unwrap_or(0);
+        }
+    }
+
     pub fn leaf(mut component: Component) -> Self {
         component.display = DisplayMode::Embedded;
         Node::Leaf {
@@ -581,24 +611,10 @@ impl DockTree {
     pub fn push_to_main(&mut self, comp: Component) {
         match &mut self.main {
             Node::Leaf { .. } => {
-                // Превратить лист в Stack
-                let existing = match self.main.clone() {
-                    Node::Leaf { component, .. } => component,
-                    _ => unreachable!(),
-                };
-                self.main = Node::Stack {
-                    children: vec![existing, comp],
-                    active: 1,
-                    ratio: 1.0,
-                };
+                self.main.leaf_into_stack(comp);
             }
-            Node::Stack { children, active, .. } => {
-                if !children.iter().any(|c| c.kind == comp.kind) {
-                    children.push(comp);
-                    *active = children.len() - 1;
-                } else {
-                    *active = children.iter().position(|c| c.kind == comp.kind).unwrap_or(0);
-                }
+            Node::Stack { .. } => {
+                self.main.stack_push(comp);
             }
             Node::Split { .. } => {
                 // В Split нельзя push — создаём Stack рядом
@@ -635,23 +651,10 @@ impl DockTree {
         }
         match &mut self.main {
             Node::Leaf { .. } => {
-                let existing = match self.main.clone() {
-                    Node::Leaf { component, .. } => component,
-                    _ => unreachable!(),
-                };
-                self.main = Node::Stack {
-                    children: vec![existing, comp],
-                    active: 1,
-                    ratio: 1.0,
-                };
+                self.main.leaf_into_stack(comp);
             }
-            Node::Stack { children, active, .. } => {
-                if !children.iter().any(|c| c.kind == comp.kind) {
-                    children.push(comp);
-                    *active = children.len() - 1;
-                } else {
-                    *active = children.iter().position(|c| c.kind == comp.kind).unwrap_or(0);
-                }
+            Node::Stack { .. } => {
+                self.main.stack_push(comp);
             }
             Node::Split { children, .. } => {
                 // Найти первый Leaf в Split и превратить в Stack

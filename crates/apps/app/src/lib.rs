@@ -4,7 +4,7 @@
 mod config;
 mod error;
 
-pub mod media;
+pub(crate) mod media;
 pub mod voxy_ui;
 
 // -- Flatten

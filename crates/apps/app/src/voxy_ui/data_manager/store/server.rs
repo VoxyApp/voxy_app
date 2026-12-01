@@ -1,11 +1,6 @@
 //! Server-related state: server list, channels, per-channel messages.
 
-use std::sync::Arc;
-
-use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
-
-use lib_protocol::identifiers::MessageId;
 
 pub use crate::voxy_ui::data::types::{
     ServerChannel, ServerChannelKind, ServerItem,

@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 use crate::voxy_ui::data::message_view;
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
 use egui::Color32;
-use lib_protocol::identifiers::{IdUuid, MessageId, Uuid};
+use lib_protocol::identifiers::MessageId;
 
 // ---------------------------------------------------------------------------
 // Screens / navigation

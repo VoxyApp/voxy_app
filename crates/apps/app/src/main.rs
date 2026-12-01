@@ -1,5 +1,5 @@
 use app::Result;
-use app::voxy_ui::app::VoxyApp;
+use app::voxy_ui::VoxyApp;
 use eframe::egui;
 use lib_media::runtime::*;
 use tracing::info;

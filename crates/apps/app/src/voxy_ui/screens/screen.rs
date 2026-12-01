@@ -58,6 +58,27 @@ struct LiveShare {
     media_backed: bool,
 }
 
+impl LiveShare {
+    fn from_plan(vp: VideoPlan, media_backed: bool) -> Self {
+        LiveShare {
+            title: if vp.title.is_empty() {
+                vp.source_id.clone()
+            } else {
+                vp.title.clone()
+            },
+            original_title: vp.title,
+            source_id: vp.source_id,
+            source_kind: vp.source_kind,
+            view: VideoView::new(),
+            col_span: 1,
+            height: 220.0,
+            quality_committed: vp.quality,
+            quality_draft: vp.quality,
+            media_backed,
+        }
+    }
+}
+
 impl ScreenUiState {
     pub fn new() -> Self {
         let audio = ScreenAudioSettings::new_stub();
@@ -599,40 +620,10 @@ impl ScreenUiState {
                     let mut iter = plan.videos.into_iter();
 
                     if let Some(vp) = iter.next() {
-                        self.live.push(LiveShare {
-                            title: if vp.title.is_empty() {
-                                vp.source_id.clone()
-                            } else {
-                                vp.title.clone()
-                            },
-                            original_title: vp.title,
-                            source_id: vp.source_id,
-                            source_kind: vp.source_kind,
-                            view: VideoView::new(),
-                            col_span: 1,
-                            height: 220.0,
-                            quality_committed: vp.quality,
-                            quality_draft: vp.quality,
-                            media_backed: was_empty,
-                        });
+                        self.live.push(LiveShare::from_plan(vp, was_empty));
                     }
                     for vp in iter {
-                        self.live.push(LiveShare {
-                            title: if vp.title.is_empty() {
-                                vp.source_id.clone()
-                            } else {
-                                vp.title.clone()
-                            },
-                            original_title: vp.title,
-                            source_id: vp.source_id,
-                            source_kind: vp.source_kind,
-                            view: VideoView::new(),
-                            col_span: 1,
-                            height: 220.0,
-                            quality_committed: vp.quality,
-                            quality_draft: vp.quality,
-                            media_backed: false,
-                        });
+                        self.live.push(LiveShare::from_plan(vp, false));
                     }
 
                     if was_empty && !self.live.is_empty() {

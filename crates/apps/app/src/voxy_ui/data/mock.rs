@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, ReactionKind, ServerItem, MessageAttachment};
+use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, ReactionKind, MessageAttachment};
 use lib_protocol::identifiers::{IdUuid, MessageId};
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
 

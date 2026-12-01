@@ -1,0 +1,97 @@
+services:
+  # clickhouse:
+  #   image: clickhouse/clickhouse-server:24.6
+  #   container_name: clickhouse-server
+  #   ports:
+  #     - "127.0.0.1:8123:8123"   # HTTP-интерфейс
+  #     - "127.0.0.1:9000:9000"   # TCP-интерфейс (для clickhouse-client)
+  #   environment:
+  #     - CLICKHOUSE_USER=default
+  #     - CLICKHOUSE_PASSWORD=default
+  #     - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+  #   volumes:
+  #     - clickhouse_data:/var/lib/clickhouse
+  #     - clickhouse_logs:/var/log/clickhouse-server
+  #   ulimits:
+  #     nofile:
+  #       soft: 262144
+  #       hard: 262144
+  #   restart: unless-stopped
+
+  postgres:
+      image: postgres:17
+      container_name: postgres-voxy
+      restart: unless-stopped
+      ports:
+        - "127.0.0.1:5434:5432"
+      environment:
+        POSTGRES_USER: app_user
+        POSTGRES_PASSWORD: dev_only_pwd
+        POSTGRES_DB: app_db
+        # Кодировка и локаль
+        POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8"
+      volumes:
+        - postgres_data:/var/lib/postgresql/data
+        # Опционально: SQL-скрипты, которые выполнятся при первом старте
+        # - ./crates/services/service_auth/database/postgres/init:/docker-entrypoint-initdb.d:ro
+      healthcheck:
+        test: ["CMD-SHELL", "pg_isready -U app_user -d app_db"]
+        interval: 5s
+        timeout: 5s
+        retries: 10
+        start_period: 10s
+      networks:
+        - my_network
+
+  valkey:
+    image: valkey/valkey:latest
+    container_name: valkey-voxy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - my_network
+
+  # scylla:
+  #   image: scylladb/scylla:latest
+  #   container_name: scylla-voxy
+  #   restart: unless-stopped
+  #   ports:
+  #     - "127.0.0.1:9042:9042"
+  #   command: --smp 2
+  #   volumes:
+  #     - scylla_data:/var/lib/scylla
+  #   networks:
+  #     - my_network
+
+  nats:
+    image: nats:latest
+    container_name: nats-voxy
+    restart: unless-stopped
+    ports:
+      - "4222:4222" # для клиентов
+      - "8222:8222" # для мониторинга
+    command: "-js" # JetStream включен
+    networks:
+      - my_network
+
+  nats-box:
+    image: natsio/nats-box:latest
+    container_name: nats-box-voxy
+    networks:
+      - my_network
+    command: tail -f /dev/null
+
+networks:
+  my_network:
+     driver: bridge
+
+volumes:
+  scylla_data:
+
+  postgres_data:
+
+  pgadmin_data:
+
+  clickhouse_data:
+  clickhouse_logs:
