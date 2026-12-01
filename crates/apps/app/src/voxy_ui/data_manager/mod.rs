@@ -49,6 +49,80 @@ pub struct DataManager {
 // --- accessor methods -------------------------------------------------------
 
 impl DataManager {
+    // --- facade methods (replace &mut getter access) --------------------------
+
+    pub fn is_logged_in(&self) -> bool {
+        self.auth_store.auth.logged_in
+    }
+
+    pub fn set_logged_in(&mut self, logged: bool) {
+        self.auth_store.auth.logged_in = logged;
+    }
+
+    pub fn select_chat(&mut self, chat_id: u64) {
+        self.chat_store.selected_chat_id = Some(chat_id);
+    }
+
+    pub fn selected_chat_id(&self) -> Option<u64> {
+        self.chat_store.selected_chat_id
+    }
+
+    pub fn set_green_outline_chat_id(&mut self, chat_id: Option<u64>) {
+        self.ui_store.green_outline_chat_id = chat_id;
+    }
+
+    pub fn green_outline_chat_id(&self) -> Option<u64> {
+        self.ui_store.green_outline_chat_id
+    }
+
+    pub fn set_search_context(&mut self, ctx: SearchContext) {
+        self.ui_store.search_context = ctx;
+    }
+
+    pub fn clear_popup_context(&mut self) {
+        self.ui_store.popup_context_rect = None;
+    }
+
+    pub fn unread_notifications_count(&self) -> usize {
+        self.ui_store.unread_notifications_count()
+    }
+
+    pub fn call_active(&self) -> bool {
+        self.call_store.call.active
+    }
+
+    pub fn set_call_overlay_over_chat(&mut self, v: bool) {
+        self.call_store.call.overlay_over_chat = v;
+    }
+
+    pub fn set_call_active(&mut self, active: bool) {
+        self.call_store.call.active = active;
+    }
+
+    pub fn call_mic_muted(&self) -> bool {
+        self.call_store.call.mic_muted
+    }
+
+    pub fn toggle_call_mic(&mut self) {
+        self.call_store.call.mic_muted = !self.call_store.call.mic_muted;
+    }
+
+    pub fn close_voice_tab_requested(&self) -> bool {
+        self.call_store.call.close_voice_tab_requested
+    }
+
+    pub fn set_close_voice_tab_requested(&mut self, v: bool) {
+        self.call_store.call.close_voice_tab_requested = v;
+    }
+
+    pub fn joined_voice_channel_id(&self) -> Option<u64> {
+        self.call_store.joined_voice_channel_id
+    }
+
+    pub fn set_joined_voice_channel_id(&mut self, id: Option<u64>) {
+        self.call_store.joined_voice_channel_id = id;
+    }
+
     pub fn auth(&mut self) -> &mut AuthStore {
         &mut self.auth_store
     }

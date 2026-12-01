@@ -9,7 +9,6 @@
 pub mod context;
 pub mod drag;
 pub mod node;
-pub mod render;
 pub mod tab_manager;
 pub mod tree;
 pub mod area;
@@ -17,7 +16,6 @@ pub mod area;
 pub use context::{ExtraState, PopupKind, PopupState, Selection, TabContext, TabContextStore, TabId};
 pub use drag::DragState;
 pub use node::{Component, ComponentKind, SurfaceKey};
-pub use render::DockRenderer;
 pub use tab_manager::{EventKind, TabAction, TabEvent, TabManager};
 pub use area::{ComponentRenderer, DockArea, DockCallbacks};
 pub use node::DropEdge;

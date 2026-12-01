@@ -2,6 +2,7 @@ pub(crate) mod components;
 pub mod data;
 pub mod data_manager;
 pub mod dock;
+pub mod app;
 pub mod messages;
 pub mod screens;
 pub mod theme;
@@ -17,7 +18,8 @@ pub use data::types::{
 };
 pub use data_manager::DataManager;
 pub use dock::node::{Component, ComponentKind, SurfaceKey};
-pub use dock::{DockArea, DockTree, DragState, DockRenderer};
+pub use dock::{DockArea, DockTree, DragState};
+pub use app::{DockRenderer, VoxyApp};
 pub use messages::{MessageWindow, WINDOW_SIZE, WindowView};
 pub use data_manager::store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
 pub use theme::{Palette, ThemePreset, VoxyTheme};

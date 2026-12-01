@@ -1,3 +1,13 @@
+//! Application logic — VoxyApp, AppState, DockRenderer.
+//!
+//! This module owns the eframe::App implementation, the application state
+//! (AppState, PreferencesState, CommandPaletteState), and the
+//! ComponentRenderer impl (DockRenderer) that maps ComponentKind → screen.
+//!
+//! The dock module (voxy_ui::dock) is a pure UI library: it knows about
+//! DockTree, Component, DragState, and the ComponentRenderer trait — but
+//! NOT about AppState, MediaController, or any screen.
+
 use rustc_hash::FxHashMap;
 
 use egui::{Align, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -25,12 +35,10 @@ use crate::voxy_ui::screens::ui_kit::{GuidelinePage, UiKitState};
 use crate::voxy_ui::screens::voice::VoiceUiState;
 use crate::voxy_ui::{ThemePreset, VoxyTheme};
 
-use super::context::{PopupKind, TabContext, TabId};
-// Используем типы из новой dock2-системы
-use super::node::{Component, ComponentKind, DisplayMode, SurfaceKey};
-use super::tab_manager::{TabAction, TabEvent, TabManager};
+use crate::voxy_ui::dock::context::{PopupKind, TabContext, TabId};
+use crate::voxy_ui::dock::node::{Component, ComponentKind, DisplayMode, SurfaceKey};
+use crate::voxy_ui::dock::tab_manager::{TabAction, TabEvent, TabManager};
 
-// Re-export from dock2 for use in VoxyApp
 use crate::voxy_ui::dock::{DockArea, DockCallbacks, DockTree, DragState};
 
 // ---------------------------------------------------------------------------
@@ -286,7 +294,7 @@ impl<'a> DockRenderer<'a> {
             state.prefs.open = true;
         }
         if let Some(ctx) = state.chats.requested_search_context.take() {
-            state.data.ui().search_context = ctx;
+            state.data.set_search_context(ctx);
             state.search_drawer_open = true;
         }
         if let Some(gid) = state.chats.open_group_profile_id.take() {
@@ -306,7 +314,7 @@ impl<'a> DockRenderer<'a> {
         }
         if state.chats.open_call_screen_requested {
             state.chats.open_call_screen_requested = false;
-            state.data.call().call.overlay_over_chat = false;
+            state.data.set_call_overlay_over_chat(false);
             state.pending_nav = Some(ScreenNavAction::OpenScreen(AppScreen::Voice));
         }
         if state.chats.reset_call_requested {
@@ -365,7 +373,7 @@ impl VoxyApp {
         self.state.show_guideline_overlay = false;
         match screen {
             AppScreen::Login | AppScreen::TwoFactor | AppScreen::Register | AppScreen::Loading => {
-                self.state.data.auth().auth.logged_in = false;
+                self.state.data.set_logged_in(false);
                 self.state.auth_screen = screen;
             }
             AppScreen::Search => {
@@ -393,7 +401,7 @@ impl VoxyApp {
 
     fn open_chat_thread(&mut self, chat_id: u64, _available_w: f32) {
         self.state.show_guideline_overlay = false;
-        self.state.data.chats().selected_chat_id = Some(chat_id);
+        self.state.data.select_chat(chat_id);
         self.state.chats.selected_chat_id = Some(chat_id);
 
         let target = Component::new(ComponentKind::ChatThread(chat_id));
@@ -401,13 +409,13 @@ impl VoxyApp {
         // Ищем уже открытую вкладку / панель
         if self.dock.find_kind(&target.kind).is_some() {
             self.dock.activate_kind(&target.kind);
-            self.state.data.ui().green_outline_chat_id = Some(chat_id);
+            self.state.data.set_green_outline_chat_id(Some(chat_id));
             return;
         }
 
         // Разбить текущий экран справа, открыв чат в новой панели-сплите
         self.dock.split_main_right(0.5, target);
-        self.state.data.ui().green_outline_chat_id = Some(chat_id);
+        self.state.data.set_green_outline_chat_id(Some(chat_id));
     }
 
     /// Открыть плеер — встроить в embeddable-вкладку или split.
@@ -459,9 +467,9 @@ impl VoxyApp {
                 self.open_media_player(chat_id, available_w);
             }
             ScreenNavAction::StartServerCall { channel_id, title } => {
-                let already_in_channel = self.state.data.call().joined_voice_channel_id
+                let already_in_channel = self.state.data.joined_voice_channel_id()
                     == Some(channel_id)
-                    && self.state.data.call().call.active;
+                    && self.state.data.call_active();
                 if !already_in_channel {
                     self.state
                         .data
@@ -473,7 +481,7 @@ impl VoxyApp {
                 self.open_voice_split();
             }
             ScreenNavAction::OpenPreferences => {
-                self.state.data.ui().popup_context_rect = None;
+                self.state.data.clear_popup_context();
                 self.state.prefs.open = true;
             }
             ScreenNavAction::CloseScreen(screen) => {
@@ -508,14 +516,14 @@ impl eframe::App for VoxyApp {
                 cmd && i.key_pressed(Key::P),
             )
         });
-        if toggle_palette && self.state.data.auth().auth.logged_in {
+        if toggle_palette && self.state.data.is_logged_in() {
             self.state.cmd_palette.open = !self.state.cmd_palette.open;
             self.state.cmd_palette.query.clear();
         }
-        if toggle_prefs && self.state.data.auth().auth.logged_in {
+        if toggle_prefs && self.state.data.is_logged_in() {
             self.state.prefs.open = !self.state.prefs.open;
         }
-        if toggle_player && self.state.data.auth().auth.logged_in {
+        if toggle_player && self.state.data.is_logged_in() {
             self.state.pending_nav = Some(ScreenNavAction::OpenMediaPlayer(None));
         }
 
@@ -533,12 +541,12 @@ impl eframe::App for VoxyApp {
 
         let has_typing = self.state.data.chats().chats.iter().any(|c| c.is_typing);
         let has_loading =
-            !self.state.data.auth().auth.logged_in && self.state.auth_screen == AppScreen::Loading;
+            !self.state.data.is_logged_in() && self.state.auth_screen == AppScreen::Loading;
         let has_voice_play = self.state.chats.playing_voice_msg_id.is_some();
         let has_video_play = self
             .state
             .data
-.ui().file_preview
+            .ui().file_preview
             .as_ref()
             .map(|p| {
                 matches!(
@@ -547,7 +555,7 @@ impl eframe::App for VoxyApp {
                 ) && p.video_playing
             })
             .unwrap_or(false);
-        let has_call = self.state.data.call().call.active;
+        let has_call = self.state.data.call_active();
         let now_s = ctx.input(|i| i.time);
         let top_bar_timer = now_s <= self.state.top_bar_visible_until;
 
@@ -571,7 +579,7 @@ impl eframe::App for VoxyApp {
             (w, t, hy)
         });
 
-        if !self.state.data.auth().auth.logged_in {
+        if !self.state.data.is_logged_in() {
             let bg_col = crate::voxy_ui::theme::VoxyTheme::current(ui).bg_canvas;
             egui::CentralPanel::default()
                 .frame(
@@ -590,7 +598,7 @@ impl eframe::App for VoxyApp {
                     if let Some(act) = nav {
                         match act {
                             ScreenNavAction::OpenScreen(AppScreen::Chats) => {
-                                self.state.data.auth().auth.logged_in = true;
+                                self.state.data.set_logged_in(true);
                                 self.dock.add_to_main(Component::new(ComponentKind::Chats));
                             }
                             ScreenNavAction::OpenScreen(next_auth) => {
@@ -603,8 +611,8 @@ impl eframe::App for VoxyApp {
             return;
         }
 
-        if self.state.data.call().call.close_voice_tab_requested {
-            self.state.data.call().call.close_voice_tab_requested = false;
+        if self.state.data.close_voice_tab_requested() {
+            self.state.data.set_close_voice_tab_requested(false);
             self.state.data.end_call();
             self.media.disconnect_audio();
             #[cfg(not(target_arch = "wasm32"))]
@@ -721,7 +729,7 @@ impl eframe::App for VoxyApp {
                         });
                     });
 
-                    if self.media.audio_is_connected() && !self.state.data.call().call.active {
+                    if self.media.audio_is_connected() && !self.state.data.call_active() {
                         ui.add_space(4.0);
                         let screen_on = {
                             #[cfg(target_os = "linux")]
@@ -753,8 +761,7 @@ impl eframe::App for VoxyApp {
                         ) {
                             match act {
                                 CallBannerAction::ToggleMic => {
-                                    self.state.data.call().call.mic_muted =
-                                        !self.state.data.call().call.mic_muted;
+                                    self.state.data.toggle_call_mic();
                                 }
                                 CallBannerAction::ToggleCamera => {
                                     #[cfg(not(target_arch = "wasm32"))]
@@ -854,7 +861,7 @@ impl eframe::App for VoxyApp {
                 // Применить отложенные мутации дерева
                 if let Some(idx) = tab_switch.into_inner() {
                     let max_active = self.dock.main.stack_len().saturating_sub(1);
-                    if let super::tree::Node::Stack { active, .. } = &mut self.dock.main {
+                    if let crate::voxy_ui::dock::tree::Node::Stack { active, .. } = &mut self.dock.main {
                         *active = idx.min(max_active);
                     }
                 }
