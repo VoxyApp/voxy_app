@@ -1,8 +1,13 @@
-use crate::voxy_ui::components::{voxy_audio_waveform, WaveformStyle};
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
-use crate::voxy_ui::{ChatMessageItem, ChatsScreenState, DataManager, MessageAttachment, ReactionKind};
+use crate::voxy_ui::components::{WaveformStyle, voxy_audio_waveform};
 use crate::voxy_ui::theme::VoxyTheme;
-use egui::{Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use crate::voxy_ui::{
+    ChatMessageItem, ChatsScreenState, DataManager, MessageAttachment, ReactionKind,
+};
+use egui::{
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Pos2,
+    Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 
 pub fn draw_message_bubble(
     ui: &mut Ui,
@@ -11,6 +16,7 @@ pub fn draw_message_bubble(
     msg: &ChatMessageItem,
     theme: &VoxyTheme,
 ) -> Option<ReactionKind> {
+    crate::alloc_scope!("feed::bubble");
     let mut toggled_kind = None;
     let max_bubble_w = (ui.available_width() * 0.72).clamp(200.0, 480.0);
     let align = if msg.is_own { Align::Max } else { Align::Min };
@@ -28,11 +34,17 @@ pub fn draw_message_bubble(
         };
         let rounding = if msg.is_own {
             CornerRadius {
-                nw: 14, ne: 14, sw: 14, se: 4,
+                nw: 14,
+                ne: 14,
+                sw: 14,
+                se: 4,
             }
         } else {
             CornerRadius {
-                nw: 14, ne: 14, se: 14, sw: 4,
+                nw: 14,
+                ne: 14,
+                se: 14,
+                sw: 4,
             }
         };
 
@@ -46,12 +58,7 @@ pub fn draw_message_bubble(
                         .rect_filled(r_rect, CornerRadius::same(10), theme.bg_hover);
                 }
                 let visual = kind.visual(theme);
-                paint_icon(
-                    ui.painter(),
-                    r_rect.shrink(4.0),
-                    visual.icon,
-                    visual.accent,
-                );
+                paint_icon(ui.painter(), r_rect.shrink(4.0), visual.icon, visual.accent);
                 if r_resp.clicked() {
                     toggled_kind = Some(kind);
                 }
@@ -198,7 +205,11 @@ pub fn draw_message_bubble(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     for &(kind, count, mine) in &msg.reactions {
-                        if super::reactions::draw_reaction_pill(ui, kind, count, mine, msg.is_own, theme).clicked() {
+                        if super::reactions::draw_reaction_pill(
+                            ui, kind, count, mine, msg.is_own, theme,
+                        )
+                        .clicked()
+                        {
                             toggled_kind = Some(kind);
                         }
                     }
@@ -237,8 +248,10 @@ pub fn draw_message_bubble(
 }
 
 pub fn render_rich_message_text(ui: &mut Ui, dm: &mut DataManager, text: &str, theme: &VoxyTheme) {
+    crate::alloc_scope!("feed::rich_text");
     let my_handle = dm
-        .auth().profile
+        .auth()
+        .profile
         .username
         .trim()
         .trim_start_matches('@')

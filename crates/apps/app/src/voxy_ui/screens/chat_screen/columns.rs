@@ -3,14 +3,13 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::voxy_ui::components::{VoxyButton, voxy_presence_avatar, voxy_status_tag};
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
-use crate::voxy_ui::{
-    ChatPreview, ChatTab, ChatsScreenState, ConvKey, DataManager, MessageAttachment,
-    MessageView, PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind,
-    VoxyTheme,
-};
+use crate::voxy_ui::components::{VoxyButton, voxy_presence_avatar, voxy_status_tag};
 use crate::voxy_ui::theme::Palette;
+use crate::voxy_ui::{
+    ChatPreview, ChatTab, ChatsScreenState, ConvKey, DataManager, MessageAttachment, MessageView,
+    PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind, VoxyTheme,
+};
 
 pub fn show_chat_list_column(
     ui: &mut Ui,
@@ -19,6 +18,7 @@ pub fn show_chat_list_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
+    crate::alloc_scope!("chat::list_col");
     super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
     ui.horizontal(|ui| {
@@ -66,7 +66,8 @@ pub fn show_chat_list_column(
                     let mut clicked_id = None;
 
                     let filtered: Vec<&ChatPreview> = dm
-                        .chats().chats
+                        .chats()
+                        .chats
                         .iter()
                         .filter(|c| match state.active_filter {
                             ChatTab::All => true,
@@ -79,8 +80,13 @@ pub fn show_chat_list_column(
                         filtered.iter().filter(|c| !c.pinned).collect();
 
                     for chat in &pinned {
-                        if super::list_items::show_chat_row(ui, chat, state.selected_chat_id == Some(chat.id), theme)
-                            .clicked()
+                        if super::list_items::show_chat_row(
+                            ui,
+                            chat,
+                            state.selected_chat_id == Some(chat.id),
+                            theme,
+                        )
+                        .clicked()
                         {
                             clicked_id = Some(chat.id);
                         }
@@ -97,8 +103,13 @@ pub fn show_chat_list_column(
                     }
 
                     for chat in regular {
-                        if super::list_items::show_chat_row(ui, chat, state.selected_chat_id == Some(chat.id), theme)
-                            .clicked()
+                        if super::list_items::show_chat_row(
+                            ui,
+                            chat,
+                            state.selected_chat_id == Some(chat.id),
+                            theme,
+                        )
+                        .clicked()
                         {
                             clicked_id = Some(chat.id);
                         }
@@ -131,6 +142,7 @@ pub fn show_servers_list_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
+    crate::alloc_scope!("chat::servers_col");
     super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
     ui.horizontal(|ui| {
@@ -297,7 +309,8 @@ pub fn show_servers_list_column(
                                             .find(|c| c.kind == ServerChannelKind::Text)
                                             .or_else(|| srv.channels.first())
                                         {
-                                            dm.server().selected_server_channel_id = Some(first_ch.id);
+                                            dm.server().selected_server_channel_id =
+                                                Some(first_ch.id);
                                         }
                                     }
                                     ui.add_space(6.0);
@@ -306,7 +319,8 @@ pub fn show_servers_list_column(
                         });
 
                     let srv_idx = dm
-                        .server().selected_server_id
+                        .server()
+                        .selected_server_id
                         .and_then(|id| dm.server().servers.iter().position(|s| s.id == id))
                         .unwrap_or(0);
                     let srv_name = dm.server().servers[srv_idx].name.clone();
@@ -339,7 +353,8 @@ pub fn show_servers_list_column(
                                         .iter()
                                         .filter(|c| c.kind == ServerChannelKind::Text)
                                     {
-                                        let active = dm.server().selected_server_channel_id == Some(ch.id);
+                                        let active =
+                                            dm.server().selected_server_channel_id == Some(ch.id);
                                         let (r, resp) = ui.allocate_exact_size(
                                             Vec2::new(ui.available_width(), 34.0),
                                             Sense::click(),
@@ -393,7 +408,8 @@ pub fn show_servers_list_column(
                                         .iter()
                                         .filter(|c| c.kind == ServerChannelKind::Voice)
                                     {
-                                        let active_v = dm.call().call.active && dm.call().call.chat_id == ch.id;
+                                        let active_v = dm.call().call.active
+                                            && dm.call().call.chat_id == ch.id;
                                         let (r, resp) = ui.allocate_exact_size(
                                             Vec2::new(ui.available_width(), 34.0),
                                             Sense::click(),
@@ -542,6 +558,7 @@ pub fn show_server_channel_dialog_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
+    crate::alloc_scope!("chat::channel_col");
     let Some(srv_idx) = dm.server().selected_server_index() else {
         Frame::new()
             .fill(theme.bg_surface)
@@ -565,7 +582,11 @@ pub fn show_server_channel_dialog_column(
 
     let srv_name = dm.server().servers[srv_idx].name.clone();
     let selected_ch_id = dm.server().selected_server_channel_id;
-    let channels: Vec<_> = dm.server().servers[srv_idx].channels.iter().cloned().collect();
+    let channels: Vec<_> = dm.server().servers[srv_idx]
+        .channels
+        .iter()
+        .cloned()
+        .collect();
     let active_ch = channels
         .iter()
         .find(|c| Some(c.id) == selected_ch_id)
@@ -622,6 +643,7 @@ pub fn show_active_dialog_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
+    crate::alloc_scope!("chat::dialog_col");
     let _pane_r = ui.max_rect();
     let _cid = state.selected_chat_id.unwrap_or(0);
     let _surf_key = format!("dialog_col_{_cid}_{}", ui.id().value());

@@ -3,12 +3,12 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
+use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{
     PresenceStatus, VoxyButton, voxy_presence_avatar, voxy_status_tag,
 };
-use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
-use crate::voxy_ui::{DataManager, VoxyTheme};
 use crate::voxy_ui::theme::Palette;
+use crate::voxy_ui::{DataManager, VoxyTheme};
 
 pub fn show_in_screen_user_popup(
     ui: &mut Ui,
@@ -16,6 +16,7 @@ pub fn show_in_screen_user_popup(
     dm: &mut DataManager,
     theme: &VoxyTheme,
 ) {
+    crate::alloc_scope!("chat::user_popup");
     let Some(mut popup) = dm.ui().inspected_user.clone() else {
         return;
     };
@@ -453,6 +454,7 @@ pub fn show_active_call_top_pill(
     dm: &mut DataManager,
     theme: &VoxyTheme,
 ) {
+    crate::alloc_scope!("chat::call_pill");
     if !dm.call().call.active {
         return;
     }

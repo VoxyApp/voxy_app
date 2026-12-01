@@ -5,10 +5,8 @@ use egui::{
 
 use crate::voxy_ui::components::VoxyButton;
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
-use crate::voxy_ui::{
-    ChatPreview, ChatTab, ChatsScreenState, VoxyTheme,
-};
 use crate::voxy_ui::theme::Palette;
+use crate::voxy_ui::{ChatPreview, ChatTab, ChatsScreenState, VoxyTheme};
 
 pub fn paint_typing_dots(ui: &mut Ui, color: Color32) {
     let t = ui.input(|i| i.time) as f32;
@@ -129,7 +127,13 @@ pub fn show_filter_tabs(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyT
         });
 }
 
-pub fn show_chat_row(ui: &mut Ui, chat: &ChatPreview, selected: bool, theme: &VoxyTheme) -> Response {
+pub fn show_chat_row(
+    ui: &mut Ui,
+    chat: &ChatPreview,
+    selected: bool,
+    theme: &VoxyTheme,
+) -> Response {
+    crate::alloc_scope!("chat::row");
     let row_height = 64.0;
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
@@ -328,7 +332,12 @@ pub fn show_chat_row(ui: &mut Ui, chat: &ChatPreview, selected: bool, theme: &Vo
 
 pub fn show_floating_bottom_nav(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyTheme) {
     let items = [
-        (Some(crate::voxy_ui::BottomNavTab::Chats), VoxyIcon::Chat, "Чаты", Some(8)),
+        (
+            Some(crate::voxy_ui::BottomNavTab::Chats),
+            VoxyIcon::Chat,
+            "Чаты",
+            Some(8),
+        ),
         (
             Some(crate::voxy_ui::BottomNavTab::Servers),
             VoxyIcon::Server,

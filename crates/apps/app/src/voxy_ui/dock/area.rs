@@ -60,6 +60,7 @@ impl<'a> DockArea<'a> {
 
     /// Показать дерево внутри `ui`.
     pub fn show_inside(&mut self, ui: &mut egui::Ui) {
+        crate::alloc_scope!("dock::area");
         let rect = ui.available_rect_before_wrap();
         // Структура дерева могла измениться (drop/закрытие) — держим display в актуальном виде
         // и схлопываем Stack из одной вкладки в встроенный блок без таб-бара.

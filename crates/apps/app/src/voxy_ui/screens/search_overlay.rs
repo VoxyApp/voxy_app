@@ -18,6 +18,7 @@ pub fn show_search_overlay_drawer(
     dm: &mut DataManager,
     open: &mut bool,
 ) -> Option<ScreenNavAction> {
+    crate::alloc_scope!("screen::search_drawer");
     if !*open {
         return None;
     }

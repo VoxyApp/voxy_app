@@ -5,8 +5,8 @@ pub mod reactions;
 
 pub use conversation::draw_chat_conversation_pane;
 
-use crate::voxy_ui::{ChatsScreenState, ConvKey, DataManager, ReactionKind, ViewKey, ViewReport};
 use crate::voxy_ui::theme::VoxyTheme;
+use crate::voxy_ui::{ChatsScreenState, ConvKey, DataManager, ReactionKind, ViewKey, ViewReport};
 use egui::{RichText, ScrollArea, Ui, Vec2};
 use lib_protocol::identifiers::MessageId;
 use lib_utils::time::Duration;
@@ -21,6 +21,7 @@ pub fn draw_message_feed(
     ctx_num_id: u64,
     is_server_channel: bool,
 ) {
+    crate::alloc_scope!("feed::draw");
     let key: ViewKey = (conv, ctx_num_id);
     let pass = ui.ctx().cumulative_pass_nr();
     let now = ui.input(|i| i.time);
@@ -81,13 +82,14 @@ pub fn draw_message_feed(
         },
     );
     if let Some((id, kind)) = toggle {
-        dm.update_message(conv, id, |m| reactions::apply_reaction_toggle(&mut m.reactions, kind));
+        dm.update_message(conv, id, |m| {
+            reactions::apply_reaction_toggle(&mut m.reactions, kind)
+        });
     }
     if needs_frame {
         ui.ctx().request_repaint();
     }
     if dm.history_pending() {
-        ui.ctx()
-            .request_repaint_after(Duration::from_millis(50));
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
 }

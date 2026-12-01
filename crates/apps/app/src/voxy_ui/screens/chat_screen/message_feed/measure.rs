@@ -1,5 +1,5 @@
-use crate::voxy_ui::{ChatsScreenState, DataManager, ViewFrame, ViewKey};
 use crate::voxy_ui::theme::VoxyTheme;
+use crate::voxy_ui::{ChatsScreenState, DataManager, ViewFrame, ViewKey};
 use egui::{Align, Layout, Rect, Ui, Vec2};
 use lib_protocol::identifiers::MessageId;
 
@@ -12,6 +12,7 @@ pub fn measure_unseen_messages(
     key: ViewKey,
     frame: &mut ViewFrame,
 ) {
+    crate::alloc_scope!("feed::measure");
     if frame.messages().all(|m| dm.is_height_known(key, m.id)) {
         return;
     }

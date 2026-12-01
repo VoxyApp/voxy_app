@@ -4,6 +4,11 @@ use eframe::egui;
 use lib_media::runtime::*;
 use tracing::info;
 
+#[cfg(debug_assertions)]
+#[global_allocator]
+static GLOBAL_ALLOC: app::alloc::tracker::CountingAllocator =
+    app::alloc::tracker::CountingAllocator;
+
 #[cfg(not(target_arch = "wasm32"))]
 fn run_native(address: String) -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {

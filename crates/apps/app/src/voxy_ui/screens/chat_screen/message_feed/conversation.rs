@@ -1,8 +1,11 @@
-use crate::voxy_ui::components::{PresenceStatus, VoxyButton, VoxyTextInput, voxy_presence_avatar};
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
-use crate::voxy_ui::{ChatsScreenState, ConvKey, DataManager, MessageAttachment, SearchContext};
+use crate::voxy_ui::components::{PresenceStatus, VoxyButton, VoxyTextInput, voxy_presence_avatar};
 use crate::voxy_ui::theme::VoxyTheme;
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2};
+use crate::voxy_ui::{ChatsScreenState, ConvKey, DataManager, MessageAttachment, SearchContext};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use lib_protocol::identifiers::MessageId;
 
 pub fn draw_chat_conversation_pane(
@@ -23,6 +26,7 @@ pub fn draw_chat_conversation_pane(
     is_group: bool,
     members_count: usize,
 ) {
+    crate::alloc_scope!("feed::conv_pane");
     let initials: String = title.chars().take(2).collect();
     let pane_total_h = ui.available_height().max(140.0);
     let frame_margin: f32 = 10.0;
@@ -134,7 +138,10 @@ pub fn draw_chat_conversation_pane(
                                                 .size(11.0)
                                                 .color(theme.accent_muted),
                                         );
-                                        super::super::list_items::paint_typing_dots(ui, theme.accent_muted);
+                                        super::super::list_items::paint_typing_dots(
+                                            ui,
+                                            theme.accent_muted,
+                                        );
                                     });
                                 } else if is_group {
                                     ui.label(
@@ -152,11 +159,13 @@ pub fn draw_chat_conversation_pane(
                                             "был(а) недавно"
                                         })
                                         .size(11.0)
-                                        .color(if is_online {
-                                            Color32::from_rgb(0x6b, 0x9e, 0x82)
-                                        } else {
-                                            theme.text_muted
-                                        }),
+                                        .color(
+                                            if is_online {
+                                                Color32::from_rgb(0x6b, 0x9e, 0x82)
+                                            } else {
+                                                theme.text_muted
+                                            },
+                                        ),
                                     );
                                 }
                             })
@@ -170,13 +179,14 @@ pub fn draw_chat_conversation_pane(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let (call_r, call_resp) =
                                 ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                            let call_bg = if dm.call().call.active && dm.call().call.chat_id == chat_id {
-                                theme.accent
-                            } else if call_resp.hovered() {
-                                theme.bg_hover
-                            } else {
-                                theme.bg_element
-                            };
+                            let call_bg =
+                                if dm.call().call.active && dm.call().call.chat_id == chat_id {
+                                    theme.accent
+                                } else if call_resp.hovered() {
+                                    theme.bg_hover
+                                } else {
+                                    theme.bg_element
+                                };
                             ui.painter()
                                 .rect_filled(call_r, CornerRadius::same(8), call_bg);
                             paint_icon(
@@ -235,12 +245,14 @@ pub fn draw_chat_conversation_pane(
             };
             let is_picker_here = state.attach_menu_chat_id == Some(picker_key);
             let has_staged_here = if is_server_channel {
-                dm.server().channel_staged_files
+                dm.server()
+                    .channel_staged_files
                     .get(&ch_id)
                     .map(|v| !v.is_empty())
                     .unwrap_or(false)
             } else {
-                dm.chats().chat_staged_files
+                dm.chats()
+                    .chat_staged_files
                     .get(&chat_id)
                     .map(|v| !v.is_empty())
                     .unwrap_or(false)
@@ -279,7 +291,15 @@ pub fn draw_chat_conversation_pane(
                     } else {
                         ConvKey::Chat(chat_id)
                     };
-                    super::draw_message_feed(ui, state, dm, theme, conv, ctx_num_id, is_server_channel);
+                    super::draw_message_feed(
+                        ui,
+                        state,
+                        dm,
+                        theme,
+                        conv,
+                        ctx_num_id,
+                        is_server_channel,
+                    );
                 },
             );
 
@@ -291,12 +311,14 @@ pub fn draw_chat_conversation_pane(
                     |_| {},
                 );
                 let staged_snapshot: Vec<(String, String)> = if is_server_channel {
-                    dm.server().channel_staged_files
+                    dm.server()
+                        .channel_staged_files
                         .get(&ch_id)
                         .cloned()
                         .unwrap_or_default()
                 } else {
-                    dm.chats().chat_staged_files
+                    dm.chats()
+                        .chat_staged_files
                         .get(&chat_id)
                         .cloned()
                         .unwrap_or_default()
@@ -409,7 +431,10 @@ pub fn draw_chat_conversation_pane(
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                                             for up in &dm.ui().upload_queue {
-                                                if !matches!(up.state, crate::voxy_ui::TransferState::Failed) {
+                                                if !matches!(
+                                                    up.state,
+                                                    crate::voxy_ui::TransferState::Failed
+                                                ) {
                                                     let lbl =
                                                         format!("{} • {}", up.name, up.size_label);
                                                     if ui
@@ -445,12 +470,14 @@ pub fn draw_chat_conversation_pane(
                 );
                 if let Some(file_pair) = picked_file {
                     if is_server_channel {
-                        dm.server().channel_staged_files
+                        dm.server()
+                            .channel_staged_files
                             .entry(ch_id)
                             .or_default()
                             .push(file_pair);
                     } else {
-                        dm.chats().chat_staged_files
+                        dm.chats()
+                            .chat_staged_files
                             .entry(chat_id)
                             .or_default()
                             .push(file_pair);
@@ -468,12 +495,14 @@ pub fn draw_chat_conversation_pane(
             );
 
             let has_files_now = if is_server_channel {
-                dm.server().channel_staged_files
+                dm.server()
+                    .channel_staged_files
                     .get(&ch_id)
                     .map(|v| !v.is_empty())
                     .unwrap_or(false)
             } else {
-                dm.chats().chat_staged_files
+                dm.chats()
+                    .chat_staged_files
                     .get(&chat_id)
                     .map(|v| !v.is_empty())
                     .unwrap_or(false)
@@ -544,12 +573,14 @@ pub fn draw_chat_conversation_pane(
 
             if let Some(text) = submitted_text {
                 let files = if is_server_channel {
-                    dm.server().channel_staged_files
+                    dm.server()
+                        .channel_staged_files
                         .get_mut(&ch_id)
                         .map(std::mem::take)
                         .unwrap_or_default()
                 } else {
-                    dm.chats().chat_staged_files
+                    dm.chats()
+                        .chat_staged_files
                         .get_mut(&chat_id)
                         .map(std::mem::take)
                         .unwrap_or_default()

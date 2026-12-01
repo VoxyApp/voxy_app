@@ -13,6 +13,7 @@ use egui::{
 };
 
 pub fn show_profile_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNavAction> {
+    crate::alloc_scope!("screen::profile");
     let theme = VoxyTheme::current(ui);
     let mut nav = None;
 

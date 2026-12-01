@@ -208,6 +208,7 @@ fn section_card<R>(
 
 impl UiKitState {
     pub fn ui(&mut self, ui: &mut Ui) {
+        crate::alloc_scope!("screen::ui_kit");
         let theme = VoxyTheme::current(ui);
 
         Frame::new()
@@ -284,9 +285,15 @@ impl UiKitState {
                         ui.add_space(14.0);
 
                         match self.page {
-                            GuidelinePage::BasicControls => UiKitState::ui_page_basic(self, ui, &theme),
-                            GuidelinePage::AvatarsIdeBadges => UiKitState::ui_page_avatars_ide(self, ui, &theme),
-                            GuidelinePage::AddonsPanels => UiKitState::ui_page_addons_panels(self, ui, &theme),
+                            GuidelinePage::BasicControls => {
+                                UiKitState::ui_page_basic(self, ui, &theme)
+                            }
+                            GuidelinePage::AvatarsIdeBadges => {
+                                UiKitState::ui_page_avatars_ide(self, ui, &theme)
+                            }
+                            GuidelinePage::AddonsPanels => {
+                                UiKitState::ui_page_addons_panels(self, ui, &theme)
+                            }
                             GuidelinePage::MediaTelemetryUploads => {
                                 UiKitState::ui_page_media_telemetry(self, ui, &theme)
                             }
@@ -296,9 +303,9 @@ impl UiKitState {
     }
 }
 
-pub mod basic;
-pub mod avatars;
 pub mod addons;
+pub mod avatars;
+pub mod basic;
 pub mod media;
 
 fn draw_guideline_toast(

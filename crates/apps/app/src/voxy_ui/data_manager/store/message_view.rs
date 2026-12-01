@@ -32,9 +32,7 @@ impl MessageViewStore {
         &self.message_views
     }
 
-    pub fn message_views_mut(
-        &mut self,
-    ) -> &mut FxHashMap<ViewKey, MessageView> {
+    pub fn message_views_mut(&mut self) -> &mut FxHashMap<ViewKey, MessageView> {
         &mut self.message_views
     }
 
@@ -55,6 +53,7 @@ impl MessageViewStore {
         now: f64,
         width: f32,
     ) -> ViewFrame {
+        crate::alloc_scope!("dm::begin_view");
         let conv = key.0;
         self.poll_history(chat_store, server_store, now);
         self.prune_message_views(frame);
@@ -107,21 +106,13 @@ impl MessageViewStore {
         out
     }
 
-    pub fn is_height_known(
-        &self,
-        key: ViewKey,
-        id: MessageId,
-    ) -> bool {
+    pub fn is_height_known(&self, key: ViewKey, id: MessageId) -> bool {
         self.message_views
             .get(&key)
             .is_some_and(|v| v.heights.is_known(&id))
     }
 
-    pub fn record_heights(
-        &mut self,
-        key: ViewKey,
-        heights: &[(MessageId, f32)],
-    ) {
+    pub fn record_heights(&mut self, key: ViewKey, heights: &[(MessageId, f32)]) {
         if let Some(view) = self.message_views.get_mut(&key) {
             for &(id, h) in heights {
                 view.heights.record(id, h);
@@ -136,6 +127,7 @@ impl MessageViewStore {
         key: ViewKey,
         frame: &mut ViewFrame,
     ) {
+        crate::alloc_scope!("dm::refresh_view");
         self.layout_message_view(chat_store, server_store, key, frame);
     }
 
@@ -188,6 +180,7 @@ impl MessageViewStore {
         key: ViewKey,
         report: ViewReport,
     ) -> bool {
+        crate::alloc_scope!("dm::end_view");
         let ViewReport {
             mut positions,
             offset,
@@ -313,7 +306,12 @@ impl MessageViewStore {
         }
     }
 
-    fn poll_history(&mut self, chat_store: &mut ChatStore, server_store: &mut ServerStore, now: f64) {
+    fn poll_history(
+        &mut self,
+        chat_store: &mut ChatStore,
+        server_store: &mut ServerStore,
+        now: f64,
+    ) {
         let ready: Vec<ConvKey> = self
             .history
             .iter()
@@ -360,7 +358,12 @@ impl MessageViewStore {
         }
     }
 
-    fn load_older_page(&mut self, chat_store: &mut ChatStore, server_store: &mut ServerStore, conv: ConvKey) {
+    fn load_older_page(
+        &mut self,
+        chat_store: &mut ChatStore,
+        server_store: &mut ServerStore,
+        conv: ConvKey,
+    ) {
         let Some(h) = self.history.get_mut(&conv) else {
             return;
         };

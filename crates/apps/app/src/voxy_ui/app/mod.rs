@@ -12,17 +12,14 @@ use rustc_hash::FxHashMap;
 
 use egui::{Align, CornerRadius, Frame, Key, Layout, Margin, RichText, Sense, Stroke, Vec2};
 
+#[cfg(debug_assertions)]
+use crate::alloc;
 use crate::media::MediaController;
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{
     CallBannerAction, PresenceStatus, VoxyButton, VoxyPillSlider, VoxyTextInput, voxy_call_banner,
     voxy_empty_state, voxy_kbd, voxy_presence_avatar, voxy_status_tag, voxy_switch, voxy_tree_item,
     voxy_unread_badge,
-};
-use crate::voxy_ui::{AppScreen, DataManager, ScreenNavAction, SearchContext};
-use crate::voxy_ui::screens::{
-    show_group_profile_screen, show_loading_screen, show_login_screen, show_notifications_screen,
-    show_profile_screen, show_register_screen, show_two_factor_screen,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::voxy_ui::screens::camera::CameraUiState;
@@ -33,6 +30,11 @@ use crate::voxy_ui::screens::chat_screen::{
 use crate::voxy_ui::screens::screen::ScreenUiState;
 use crate::voxy_ui::screens::ui_kit::{GuidelinePage, UiKitState};
 use crate::voxy_ui::screens::voice::VoiceUiState;
+use crate::voxy_ui::screens::{
+    show_group_profile_screen, show_loading_screen, show_login_screen, show_notifications_screen,
+    show_profile_screen, show_register_screen, show_two_factor_screen,
+};
+use crate::voxy_ui::{AppScreen, DataManager, ScreenNavAction, SearchContext};
 use crate::voxy_ui::{ThemePreset, VoxyTheme};
 
 use crate::voxy_ui::dock::context::{PopupKind, TabContext, TabId};
@@ -154,6 +156,7 @@ impl<'a> crate::voxy_ui::dock::area::ComponentRenderer for DockRenderer<'a> {
 impl<'a> DockRenderer<'a> {
     /// Рендер содержимого компонента внутри заданного rect.
     pub fn render_component_content(&mut self, ui: &mut egui::Ui, component: &mut Component) {
+        crate::alloc_scope!("app::render_component");
         match &component.kind {
             ComponentKind::Chats => {
                 show_chats_screen(ui, &mut self.state.chats, &mut self.state.data);
@@ -339,6 +342,8 @@ pub struct VoxyApp {
     pub(crate) media: MediaController,
     pub(crate) tab_manager: TabManager,
     pub(crate) drag: DragState,
+    #[cfg(debug_assertions)]
+    alloc_hud: alloc::hud::AllocHudState,
 }
 
 fn remove_all_voice_tabs(dock: &mut DockTree) {
@@ -363,6 +368,8 @@ impl VoxyApp {
             media: MediaController::spawn(address),
             tab_manager,
             drag,
+            #[cfg(debug_assertions)]
+            alloc_hud: alloc::hud::AllocHudState::default(),
         }
     }
 
@@ -447,6 +454,7 @@ impl VoxyApp {
     }
 
     fn process_pending_nav(&mut self, available_w: f32, now_secs: f64) {
+        crate::alloc_scope!("app::process_nav");
         let Some(action) = self.state.pending_nav.take() else {
             return;
         };
@@ -509,6 +517,11 @@ impl VoxyApp {
 
 impl eframe::App for VoxyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        self.alloc_hud.begin_frame(ctx.input(|i| i.time));
+
+        crate::alloc_scope!("app::logic");
+
         // Горячие клавиши — БЕЗ дублирования (исправлено)
         let (toggle_palette, toggle_prefs, toggle_player) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
@@ -548,14 +561,10 @@ impl eframe::App for VoxyApp {
         let has_video_play = self
             .state
             .data
-            .ui().file_preview
+            .ui()
+            .file_preview
             .as_ref()
-            .map(|p| {
-                matches!(
-                    p.kind,
-                    crate::voxy_ui::PreviewMediaKind::Video
-                ) && p.video_playing
-            })
+            .map(|p| matches!(p.kind, crate::voxy_ui::PreviewMediaKind::Video) && p.video_playing)
             .unwrap_or(false);
         let has_call = self.state.data.call_active();
         let now_s = ctx.input(|i| i.time);
@@ -610,6 +619,9 @@ impl eframe::App for VoxyApp {
                         }
                     }
                 });
+
+            #[cfg(debug_assertions)]
+            self.alloc_hud.end_frame_and_draw(&ctx, now_secs);
             return;
         }
 
@@ -863,7 +875,9 @@ impl eframe::App for VoxyApp {
                 // Применить отложенные мутации дерева
                 if let Some(idx) = tab_switch.into_inner() {
                     let max_active = self.dock.main.stack_len().saturating_sub(1);
-                    if let crate::voxy_ui::dock::tree::Node::Stack { active, .. } = &mut self.dock.main {
+                    if let crate::voxy_ui::dock::tree::Node::Stack { active, .. } =
+                        &mut self.dock.main
+                    {
                         *active = idx.min(max_active);
                     }
                 }
@@ -931,7 +945,8 @@ impl eframe::App for VoxyApp {
         if let Some(preset) = requested_theme {
             self.set_theme(&ctx, preset);
         }
+
+        #[cfg(debug_assertions)]
+        self.alloc_hud.end_frame_and_draw(&ctx, now_secs);
     }
 }
-
-// Popup-окна — вынесены в app/popups.rs (Шаг 2.3)

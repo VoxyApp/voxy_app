@@ -11,14 +11,14 @@ use crate::voxy_ui::components::{
     PresenceStatus, TransferState, VoxyButton, VoxyTextInput, WaveformStyle, voxy_audio_waveform,
     voxy_presence_avatar, voxy_status_tag,
 };
-use crate::voxy_ui::{
-    AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab,
-    ContactItem, ConvKey, DataManager, FilePreviewState, GroupMember, InspectedUserPopup,
-    MediaGalleryItem, MessageAttachment, MessageView, NotificationItem, PreviewMediaKind,
-    ReactionKind, ReadReceipt, ScreenNavAction, SearchContext, ServerChannel, ServerChannelKind,
-    ServerItem, UploadQueueItem, UserProfile, ViewFrame, ViewKey, ViewReport, VoiceParticipant,
-};
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
+use crate::voxy_ui::{
+    AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab, ContactItem,
+    ConvKey, DataManager, FilePreviewState, GroupMember, InspectedUserPopup, MediaGalleryItem,
+    MessageAttachment, MessageView, NotificationItem, PreviewMediaKind, ReactionKind, ReadReceipt,
+    ScreenNavAction, SearchContext, ServerChannel, ServerChannelKind, ServerItem, UploadQueueItem,
+    UserProfile, ViewFrame, ViewKey, ViewReport, VoiceParticipant,
+};
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, Response,
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -71,11 +71,13 @@ impl Default for ChatsScreenState {
 }
 
 pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut DataManager) {
+    crate::alloc_scope!("chat::screen");
     let theme = VoxyTheme::current(ui);
     state.selected_chat_id = state.main_chats_selected_id;
 
     let has_inline_preview = dm
-        .ui().file_preview
+        .ui()
+        .file_preview
         .as_ref()
         .map(|p| matches!(p.kind, PreviewMediaKind::Text))
         .unwrap_or(false);
@@ -131,9 +133,13 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         if state.active_nav == BottomNavTab::Servers {
-                                            columns::show_servers_list_column(ui, state, dm, &theme, false);
+                                            columns::show_servers_list_column(
+                                                ui, state, dm, &theme, false,
+                                            );
                                         } else {
-                                            columns::show_chat_list_column(ui, state, dm, &theme, false);
+                                            columns::show_chat_list_column(
+                                                ui, state, dm, &theme, false,
+                                            );
                                         }
                                     },
                                 );
@@ -146,7 +152,9 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                                 ui, state, dm, &theme, false,
                                             );
                                         } else {
-                                            columns::show_active_dialog_column(ui, state, dm, &theme, false);
+                                            columns::show_active_dialog_column(
+                                                ui, state, dm, &theme, false,
+                                            );
                                         }
                                     },
                                 );
@@ -160,7 +168,9 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                                 ui, state, dm, &theme, true,
                                             );
                                         } else {
-                                            columns::show_active_dialog_column(ui, state, dm, &theme, true);
+                                            columns::show_active_dialog_column(
+                                                ui, state, dm, &theme, true,
+                                            );
                                         }
                                     },
                                 );
@@ -170,9 +180,13 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         if state.active_nav == BottomNavTab::Servers {
-                                            columns::show_servers_list_column(ui, state, dm, &theme, true);
+                                            columns::show_servers_list_column(
+                                                ui, state, dm, &theme, true,
+                                            );
                                         } else {
-                                            columns::show_chat_list_column(ui, state, dm, &theme, true);
+                                            columns::show_chat_list_column(
+                                                ui, state, dm, &theme, true,
+                                            );
                                         }
                                     },
                                 );
@@ -202,7 +216,8 @@ pub fn show_single_chat_thread_screen(
     state.selected_chat_id = Some(chat_id);
 
     let has_inline_preview = dm
-        .ui().file_preview
+        .ui()
+        .file_preview
         .as_ref()
         .map(|p| matches!(p.kind, PreviewMediaKind::Text))
         .unwrap_or(false);

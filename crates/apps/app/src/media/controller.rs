@@ -187,6 +187,7 @@ impl MediaController {
     /// Стримы забираются через `take_camera_stream()` / `take_screen_stream()`.
     /// Вызывается каждый кадр из `logic()`.
     pub fn poll(&mut self) {
+        crate::alloc_scope!("media::poll");
         while let Ok(update) = self.update_rx.try_recv() {
             match update {
                 Update::AudioReady => {
