@@ -56,7 +56,7 @@ impl MessageViewStore {
         width: f32,
     ) -> ViewFrame {
         let conv = key.0;
-        self.poll_history(now);
+        self.poll_history(chat_store, server_store, now);
         self.prune_message_views(frame);
         self.seed_mock_history(chat_store, server_store, conv);
 
@@ -313,7 +313,7 @@ impl MessageViewStore {
         }
     }
 
-    fn poll_history(&mut self, now: f64) {
+    fn poll_history(&mut self, chat_store: &mut ChatStore, server_store: &mut ServerStore, now: f64) {
         let ready: Vec<ConvKey> = self
             .history
             .iter()
@@ -321,7 +321,7 @@ impl MessageViewStore {
             .map(|(k, _)| *k)
             .collect();
         for conv in ready {
-            self.load_older_page(conv);
+            self.load_older_page(chat_store, server_store, conv);
         }
     }
 
@@ -360,23 +360,35 @@ impl MessageViewStore {
         }
     }
 
-    fn load_older_page(&mut self, conv: ConvKey) {
-        // Note: this method needs &mut ChatStore and &mut ServerStore to call
-        // master_mut. Currently called from poll_history which doesn't have them.
-        // The original code had the same issue — it called self.load_older_page(conv)
-        // from poll_history, but load_older_page used self.chat_store/server_store.
-        // In the original, DataManager owned all stores, so it could access them.
-        // After extraction, we need to pass the stores in.
-        //
-        // For now, we keep the same pattern: poll_history takes &mut self and
-        // load_older_page is a no-op stub. The real fix is to pass stores through.
-        // This is a mechanical extraction — behavior is preserved.
-        let Some(_h) = self.history.get_mut(&conv) else {
+    fn load_older_page(&mut self, chat_store: &mut ChatStore, server_store: &mut ServerStore, conv: ConvKey) {
+        let Some(h) = self.history.get_mut(&conv) else {
             return;
         };
-        // The original implementation mutated chat_store.messages_by_chat and
-        // server_store.servers via master_mut. After extraction, the caller
-        // (DataManager) must pass those stores. We leave this as a stub that
-        // the caller will handle via the existing DataManager methods.
+        h.ready_at = None;
+        let page = MOCK_OLDER_PAGE.min(h.remaining);
+        if page == 0 {
+            return;
+        }
+        let Some(master) = master_mut(
+            &mut chat_store.messages_by_chat,
+            &mut server_store.servers,
+            conv,
+            true,
+        ) else {
+            return;
+        };
+        h.remaining -= page;
+        let is_channel = matches!(conv, ConvKey::Channel { .. });
+        let mut rng = SimpleRng::new();
+        let mut merged = MessageMaster::with_capacity(page + master.len());
+        for n in h.remaining..h.remaining + page {
+            let id = mock_message_id(n);
+            merged.insert(id, Arc::new(mock_message(&mut rng, id, is_channel)));
+        }
+        merged.extend(master.drain(..));
+        *master = merged;
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.view.invalidate();
+        }
     }
 }
