@@ -45,11 +45,12 @@ pub fn draw_message_bubble(
                     ui.painter()
                         .rect_filled(r_rect, CornerRadius::same(10), theme.bg_hover);
                 }
+                let visual = kind.visual(theme);
                 paint_icon(
                     ui.painter(),
                     r_rect.shrink(4.0),
-                    kind.icon(),
-                    kind.accent(theme),
+                    visual.icon,
+                    visual.accent,
                 );
                 if r_resp.clicked() {
                     toggled_kind = Some(kind);

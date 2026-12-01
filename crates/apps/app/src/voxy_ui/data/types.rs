@@ -9,10 +9,8 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
-use crate::voxy_ui::components::icons::VoxyIcon;
 use crate::voxy_ui::data::message_view;
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
-use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::Color32;
 use lib_protocol::identifiers::{IdUuid, MessageId, Uuid};
 
@@ -118,26 +116,6 @@ impl ReactionKind {
         ReactionKind::Laugh,
         ReactionKind::Rocket,
     ];
-
-    pub fn icon(self) -> VoxyIcon {
-        match self {
-            ReactionKind::Like => VoxyIcon::ThumbUp,
-            ReactionKind::Heart => VoxyIcon::Heart,
-            ReactionKind::Fire => VoxyIcon::Flame,
-            ReactionKind::Laugh => VoxyIcon::SmilePlus,
-            ReactionKind::Rocket => VoxyIcon::Rocket,
-        }
-    }
-
-    pub fn accent(self, theme: &VoxyTheme) -> Color32 {
-        match self {
-            ReactionKind::Like => theme.accent,
-            ReactionKind::Heart => Palette::RED_500,
-            ReactionKind::Fire => Palette::AMBER_500,
-            ReactionKind::Laugh => Palette::AMBER_500,
-            ReactionKind::Rocket => Palette::BLUE_500,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -315,7 +293,7 @@ pub enum ConvKey {
 /// Вью ленты: беседа + контекст панели (один чат может быть открыт в нескольких панелях).
 pub type ViewKey = (ConvKey, u64);
 
-pub use message_view::{MessageMaster, MessageView, ViewFrame, ViewReport, master_ref, master_mut};
+pub use message_view::{master_mut, master_ref, MessageMaster, MessageView, ViewFrame, ViewReport};
 
 /// Id следующего сообщения. Мок: последний id + 1. В реальном приложении id приходит с сервера.
 #[derive(Clone, Debug)]
@@ -509,4 +487,12 @@ impl Default for ActiveCallState {
             cam_blur_bg: false,
         }
     }
+}
+
+/// State of a file transfer (upload/download).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransferState {
+    InProgress,
+    Completed,
+    Failed,
 }

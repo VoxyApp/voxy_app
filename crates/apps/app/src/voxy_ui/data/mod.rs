@@ -19,5 +19,5 @@ pub use types::{
     ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup, MediaGalleryItem,
     MessageAttachment, NotificationItem, PaneContextState, PreviewMediaKind, ReadReceipt,
     ReactionKind, ScreenNavAction, SearchContext, ServerChannel, ServerChannelKind, ServerItem,
-    UploadQueueItem, UserProfile, ViewKey, VoiceParticipant,
+    TransferState, UploadQueueItem, UserProfile, ViewKey, VoiceParticipant,
 };

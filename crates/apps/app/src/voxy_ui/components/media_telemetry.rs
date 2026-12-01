@@ -1,5 +1,5 @@
+use crate::voxy_ui::components::icons::{paint_icon, VoxyIcon};
 use crate::voxy_ui::components::VoxyButton;
-use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke, Ui,
@@ -7,7 +7,7 @@ use egui::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaveformStyle {
+pub enum WaveformStyle {
     /// Симметричные капсулы спектра (как в Telegram / Discord Voice)
     SymmetricBars,
     /// Плавная осциллограмма реального времени с заполнением (GPU/DSP стиль)
@@ -44,7 +44,8 @@ pub(crate) fn voxy_audio_waveform(
         match style {
             WaveformStyle::SymmetricBars => {
                 let gap = 3.0;
-                let bar_w = ((inner.width() - gap * (count as f32 - 1.0)) / count as f32).clamp(2.5, 6.0);
+                let bar_w =
+                    ((inner.width() - gap * (count as f32 - 1.0)) / count as f32).clamp(2.5, 6.0);
                 let total_bars_w = count as f32 * bar_w + (count as f32 - 1.0) * gap;
                 let start_x = inner.center().x - total_bars_w * 0.5;
                 let cy = inner.center().y;
@@ -53,8 +54,10 @@ pub(crate) fn voxy_audio_waveform(
                     let amp = if active { s.clamp(0.08, 1.0) } else { 0.08 };
                     let bh = (inner.height() * amp).max(3.0);
                     let x = start_x + i as f32 * (bar_w + gap);
-                    let bar_rect =
-                        Rect::from_center_size(Pos2::new(x + bar_w * 0.5, cy), Vec2::new(bar_w, bh));
+                    let bar_rect = Rect::from_center_size(
+                        Pos2::new(x + bar_w * 0.5, cy),
+                        Vec2::new(bar_w, bh),
+                    );
                     let col = if !active {
                         theme.border_default
                     } else if amp > 0.85 {
@@ -88,7 +91,10 @@ pub(crate) fn voxy_audio_waveform(
                     } else {
                         theme.text_muted
                     };
-                    painter.add(egui::Shape::line(top_pts.clone(), Stroke::new(2.0, line_col)));
+                    painter.add(egui::Shape::line(
+                        top_pts.clone(),
+                        Stroke::new(2.0, line_col),
+                    ));
 
                     let bot_pts: Vec<Pos2> = top_pts
                         .iter()
@@ -105,7 +111,11 @@ pub(crate) fn voxy_audio_waveform(
                 let gap = 2.5;
                 let seg_w = ((inner.width() - gap * (segs as f32 - 1.0)) / segs as f32).max(2.0);
                 let avg = if active {
-                    samples.iter().copied().fold(0.0_f32, f32::max).clamp(0.0, 1.0)
+                    samples
+                        .iter()
+                        .copied()
+                        .fold(0.0_f32, f32::max)
+                        .clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
@@ -113,8 +123,10 @@ pub(crate) fn voxy_audio_waveform(
 
                 for i in 0..segs {
                     let x = inner.left() + i as f32 * (seg_w + gap);
-                    let seg_rect =
-                        Rect::from_min_size(Pos2::new(x, inner.top()), Vec2::new(seg_w, inner.height()));
+                    let seg_rect = Rect::from_min_size(
+                        Pos2::new(x, inner.top()),
+                        Vec2::new(seg_w, inner.height()),
+                    );
                     let ratio = i as f32 / segs as f32;
                     let color = if i >= active_segs {
                         theme.bg_surface
@@ -135,7 +147,7 @@ pub(crate) fn voxy_audio_waveform(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TelemetryHealth {
+pub enum TelemetryHealth {
     Good,
     Warn,
     Critical,
@@ -242,12 +254,7 @@ pub(crate) fn voxy_vu_meter(ui: &mut Ui, level: f32, segments: usize) -> Respons
     resp
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TransferState {
-    InProgress,
-    Completed,
-    Failed,
-}
+pub(crate) use crate::voxy_ui::data::types::TransferState;
 
 pub(crate) enum TransferAction {
     Cancel,
@@ -318,15 +325,13 @@ pub(crate) fn voxy_file_transfer_card(
                         });
                     });
 
-                    ui.label(
-                        egui::RichText::new(size_label)
-                            .size(11.0)
-                            .color(if state == TransferState::Failed {
-                                theme.danger
-                            } else {
-                                theme.text_muted
-                            }),
-                    );
+                    ui.label(egui::RichText::new(size_label).size(11.0).color(
+                        if state == TransferState::Failed {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        },
+                    ));
 
                     if state != TransferState::Completed {
                         ui.add_space(4.0);

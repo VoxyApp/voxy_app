@@ -13,8 +13,8 @@ pub use data::types::{
     ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup,
     MediaGalleryItem, MessageAttachment, NotificationItem, PaneContextState,
     PreviewMediaKind, ReactionKind, ReadReceipt, ScreenNavAction, SearchContext, ServerChannel,
-    ServerChannelKind, ServerItem, UploadQueueItem, UserProfile, ViewKey,
-    VoiceParticipant,
+    ServerChannelKind, ServerItem, TransferState, UploadQueueItem, UserProfile,
+    ViewKey, VoiceParticipant,
 };
 pub use data_manager::DataManager;
 pub use dock::node::{Component, ComponentKind, SurfaceKey};
@@ -26,4 +26,4 @@ pub use theme::{Palette, ThemePreset, VoxyTheme};
 pub use screens::chat_screen::ChatsScreenState;
 
 // Re-export selected component types used at the crate root.
-pub use components::media_telemetry::TransferState;
+pub use components::media_telemetry::{TelemetryHealth, WaveformStyle};
