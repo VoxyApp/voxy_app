@@ -5,6 +5,8 @@
 pub mod alloc;
 mod config;
 mod error;
+#[cfg(test)]
+mod headless_alloc_test;
 
 pub(crate) mod media;
 pub mod shared_str;
