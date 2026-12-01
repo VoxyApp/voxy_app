@@ -41,6 +41,8 @@ use crate::voxy_ui::dock::tab_manager::{TabAction, TabEvent, TabManager};
 
 use crate::voxy_ui::dock::{DockArea, DockCallbacks, DockTree, DragState};
 
+mod popups;
+
 // ---------------------------------------------------------------------------
 // AppState — перенесено из docked.rs без изменений
 // ---------------------------------------------------------------------------
@@ -932,24 +934,4 @@ impl eframe::App for VoxyApp {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Popup-окна — заглушки (полный перенос — Шаг 2)
-// ---------------------------------------------------------------------------
-
-impl VoxyApp {
-    pub fn show_preferences_popup(&mut self, _ctx: &egui::Context) -> Option<ThemePreset> {
-        None
-    }
-    pub fn show_command_palette_popup(&mut self, _ctx: &egui::Context) -> Option<ThemePreset> {
-        None
-    }
-    pub fn show_search_popup(&mut self, _ctx: &egui::Context) -> Option<ScreenNavAction> {
-        None
-    }
-    pub fn show_media_overlay_window(&mut self, _ctx: &egui::Context) {
-        // заглушка
-    }
-    pub fn show_floating_popup(&mut self, _ctx: &egui::Context) {
-        // заглушка
-    }
-}
+// Popup-окна — вынесены в app/popups.rs (Шаг 2.3)

@@ -3,293 +3,16 @@ use std::collections::HashMap;
 use egui::{AsIdSalt, Color32, RichText};
 
 use crate::voxy_ui::components::VoxyButton;
+use crate::voxy_ui::components::screen_share::models::{
+    AudioMix, AudioMode, AudioTrack, Quality, ScreenAudioSettings, ScreenSharePlan, VideoPlan,
+    VideoSourceEntry, VideoSourceKind,
+};
 use crate::voxy_ui::components::video::VideoView;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Quality {
-    Native60,
-    Native30,
-    P1080_60,
-    P1080_30,
-    P720_60,
-    P720_30,
-}
-
-impl Quality {
-    pub const ALL: [Quality; 6] = [
-        Quality::Native60,
-        Quality::Native30,
-        Quality::P1080_60,
-        Quality::P1080_30,
-        Quality::P720_60,
-        Quality::P720_30,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            Quality::Native60 => "Native @ 60",
-            Quality::Native30 => "Native @ 30",
-            Quality::P1080_60 => "1080p @ 60",
-            Quality::P1080_30 => "1080p @ 30",
-            Quality::P720_60 => "720p @ 60",
-            Quality::P720_30 => "720p @ 30",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VideoSourceKind {
-    Monitor,
-    Window,
-}
-
-impl VideoSourceKind {
-    pub fn icon(self) -> &'static str {
-        match self {
-            VideoSourceKind::Monitor => "MON",
-            VideoSourceKind::Window => "WIN",
-        }
-    }
-    fn default_quality(self) -> Quality {
-        match self {
-            VideoSourceKind::Monitor => Quality::P1080_30,
-            VideoSourceKind::Window => Quality::Native30,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct VideoSourceEntry {
-    id: String,
-    name: String,
-    kind: VideoSourceKind,
-    title: String,
-    quality: Quality,
-    locked: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AudioTrack {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-    pub gain: f32,
-    pub title: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AudioMode {
-    All,
-    Selected,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AudioMix {
-    Merged,
-    Separate,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ScreenAudioSettings {
-    pub mode: AudioMode,
-    pub mix: AudioMix,
-    pub merged_title: String,
-    pub merged_gain: f32,
-    pub tracks: Vec<AudioTrack>,
-}
-
-impl ScreenAudioSettings {
-    pub fn new_stub() -> Self {
-        Self {
-            mode: AudioMode::All,
-            mix: AudioMix::Merged,
-            merged_title: "Screen Audio".into(),
-            merged_gain: 1.0,
-            tracks: vec![
-                AudioTrack {
-                    id: "mic".into(),
-                    name: "Микрофон".into(),
-                    enabled: true,
-                    gain: 1.0,
-                    title: "Микрофон".into(),
-                },
-                AudioTrack {
-                    id: "app:spotify".into(),
-                    name: "Spotify".into(),
-                    enabled: true,
-                    gain: 1.0,
-                    title: "Spotify".into(),
-                },
-                AudioTrack {
-                    id: "app:chrome".into(),
-                    name: "Chrome — YouTube".into(),
-                    enabled: false,
-                    gain: 1.0,
-                    title: "Chrome".into(),
-                },
-                AudioTrack {
-                    id: "app:firefox".into(),
-                    name: "Firefox".into(),
-                    enabled: false,
-                    gain: 1.0,
-                    title: "Firefox".into(),
-                },
-            ],
-        }
-    }
-}
-
-pub fn draw_audio_controls(ui: &mut egui::Ui, audio: &mut ScreenAudioSettings) -> bool {
-    let mut changed = false;
-
-    ui.horizontal(|ui| {
-        if ui
-            .selectable_value(&mut audio.mode, AudioMode::All, "Все звуки")
-            .changed()
-        {
-            changed = true;
-        }
-        if ui
-            .selectable_value(&mut audio.mode, AudioMode::Selected, "Конкретные")
-            .changed()
-        {
-            changed = true;
-        }
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label("Режим:");
-        if ui
-            .selectable_value(&mut audio.mix, AudioMix::Merged, "Единый поток")
-            .changed()
-        {
-            changed = true;
-        }
-        if ui
-            .selectable_value(&mut audio.mix, AudioMix::Separate, "Разрозненные")
-            .changed()
-        {
-            changed = true;
-        }
-    });
-    ui.add_space(8.0);
-
-    match (audio.mode, audio.mix) {
-        (AudioMode::All, AudioMix::Merged) => {
-            ui.horizontal(|ui| {
-                ui.label("Название:");
-                if ui
-                    .add(egui::TextEdit::singleline(&mut audio.merged_title).desired_width(240.0))
-                    .changed()
-                {
-                    changed = true;
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Громкость:");
-                if ui
-                    .add(egui::Slider::new(&mut audio.merged_gain, 0.0..=2.0).show_value(true))
-                    .changed()
-                {
-                    changed = true;
-                }
-            });
-            ui.label(
-                RichText::new("Все звуки системы микшируются в один поток.")
-                    .small()
-                    .weak(),
-            );
-        }
-        (AudioMode::All, AudioMix::Separate) => {
-            for track in audio.tracks.iter_mut() {
-                track.enabled = true;
-                ui.horizontal(|ui| {
-                    ui.add_sized([180.0, 20.0], egui::Label::new(RichText::new(&track.name)));
-                    if ui
-                        .add(egui::TextEdit::singleline(&mut track.title).desired_width(180.0))
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                    if ui
-                        .add(egui::Slider::new(&mut track.gain, 0.0..=2.0).show_value(true))
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                });
-            }
-        }
-        (AudioMode::Selected, AudioMix::Merged) => {
-            for track in audio.tracks.iter_mut() {
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut track.enabled, "").changed() {
-                        changed = true;
-                    }
-                    ui.add_sized([220.0, 20.0], egui::Label::new(RichText::new(&track.name)));
-                });
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Общее название:");
-                if ui
-                    .add(egui::TextEdit::singleline(&mut audio.merged_title).desired_width(240.0))
-                    .changed()
-                {
-                    changed = true;
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Общая громкость:");
-                if ui
-                    .add(egui::Slider::new(&mut audio.merged_gain, 0.0..=2.0).show_value(true))
-                    .changed()
-                {
-                    changed = true;
-                }
-            });
-        }
-        (AudioMode::Selected, AudioMix::Separate) => {
-            for track in audio.tracks.iter_mut() {
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut track.enabled, "").changed() {
-                        changed = true;
-                    }
-                    ui.add_sized([180.0, 20.0], egui::Label::new(RichText::new(&track.name)));
-                    if ui
-                        .add(egui::TextEdit::singleline(&mut track.title).desired_width(160.0))
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                    if ui
-                        .add(egui::Slider::new(&mut track.gain, 0.0..=2.0).show_value(true))
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                });
-            }
-        }
-    }
-    changed
-}
 
 pub enum DialogAction {
     ToggleVideo { id: String, selected: bool },
     Commit(ScreenSharePlan),
     Cancel,
-}
-
-pub struct ScreenSharePlan {
-    pub videos: Vec<VideoPlan>,
-    pub audio: ScreenAudioSettings,
-}
-
-pub struct VideoPlan {
-    pub source_id: String,
-    pub source_kind: VideoSourceKind,
-    pub title: String,
-    pub quality: Quality,
 }
 
 pub struct ScreenShareDialogExp {
@@ -309,9 +32,6 @@ impl ScreenShareDialogExp {
         }
     }
 
-    /// `sources` — список от backend (Direct: полный; Wayland: один — уже
-    /// выбранный через портал). `locked_ids` — те, что нельзя снять с выбора
-    /// (Wayland: единственный активный стрим).
     pub fn open(&mut self, sources: Vec<(String, String, VideoSourceKind)>, locked_ids: &[String]) {
         self.open = true;
         self.sources = sources
@@ -679,4 +399,140 @@ pub fn draw_placeholder(ui: &mut egui::Ui, size: egui::Vec2, name: &str, kind: V
         egui::FontId::proportional(11.0),
         ui.visuals().weak_text_color(),
     );
+}
+
+pub fn draw_audio_controls(ui: &mut egui::Ui, audio: &mut ScreenAudioSettings) -> bool {
+    let mut changed = false;
+
+    ui.horizontal(|ui| {
+        if ui
+            .selectable_value(&mut audio.mode, AudioMode::All, "Все звуки")
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .selectable_value(&mut audio.mode, AudioMode::Selected, "Конкретные")
+            .changed()
+        {
+            changed = true;
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label("Режим:");
+        if ui
+            .selectable_value(&mut audio.mix, AudioMix::Merged, "Единый поток")
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .selectable_value(&mut audio.mix, AudioMix::Separate, "Разрозненные")
+            .changed()
+        {
+            changed = true;
+        }
+    });
+    ui.add_space(8.0);
+
+    match (audio.mode, audio.mix) {
+        (AudioMode::All, AudioMix::Merged) => {
+            ui.horizontal(|ui| {
+                ui.label("Название:");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut audio.merged_title).desired_width(240.0))
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Громкость:");
+                if ui
+                    .add(egui::Slider::new(&mut audio.merged_gain, 0.0..=2.0).show_value(true))
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.label(
+                RichText::new("Все звуки системы микшируются в один поток.")
+                    .small()
+                    .weak(),
+            );
+        }
+        (AudioMode::All, AudioMix::Separate) => {
+            for track in audio.tracks.iter_mut() {
+                track.enabled = true;
+                ui.horizontal(|ui| {
+                    ui.add_sized([180.0, 20.0], egui::Label::new(RichText::new(&track.name)));
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut track.title).desired_width(180.0))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(egui::Slider::new(&mut track.gain, 0.0..=2.0).show_value(true))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+            }
+        }
+        (AudioMode::Selected, AudioMix::Merged) => {
+            for track in audio.tracks.iter_mut() {
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut track.enabled, "").changed() {
+                        changed = true;
+                    }
+                    ui.add_sized([220.0, 20.0], egui::Label::new(RichText::new(&track.name)));
+                });
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Общее название:");
+                if ui
+                    .add(egui::TextEdit::singleline(&mut audio.merged_title).desired_width(240.0))
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Общая громкость:");
+                if ui
+                    .add(egui::Slider::new(&mut audio.merged_gain, 0.0..=2.0).show_value(true))
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+        }
+        (AudioMode::Selected, AudioMix::Separate) => {
+            for track in audio.tracks.iter_mut() {
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut track.enabled, "").changed() {
+                        changed = true;
+                    }
+                    ui.add_sized([180.0, 20.0], egui::Label::new(RichText::new(&track.name)));
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut track.title).desired_width(160.0))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(egui::Slider::new(&mut track.gain, 0.0..=2.0).show_value(true))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                });
+            }
+        }
+    }
+    changed
 }
