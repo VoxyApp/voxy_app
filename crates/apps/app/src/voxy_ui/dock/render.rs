@@ -10,7 +10,7 @@ use crate::voxy_ui::components::{
     voxy_unread_badge,
 };
 use crate::voxy_ui::{AppScreen, DataManager, ScreenNavAction, SearchContext};
-use crate::voxy_ui::screens::app_screens::{
+use crate::voxy_ui::screens::{
     show_group_profile_screen, show_loading_screen, show_login_screen, show_notifications_screen,
     show_profile_screen, show_register_screen, show_two_factor_screen,
 };
