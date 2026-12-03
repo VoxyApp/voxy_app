@@ -11,6 +11,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, LitStr, Result};
 
+use crate::attrs::RepoAttrs;
 use crate::fields::{needs_lifetime_for_update, FieldInfo};
 use crate::generate::sql;
 
@@ -19,8 +20,13 @@ pub fn generate(
     table: &str,
     fields: &[FieldInfo],
     pk_indices: &[usize],
+    attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
-    let l_update = LitStr::new(&sql::update(table, fields, pk_indices), Span::call_site());
+    let db = attrs.backend.database();
+    let l_update = LitStr::new(
+        &sql::update(attrs.backend, table, fields, pk_indices),
+        Span::call_site(),
+    );
 
     let update_ident = Ident::new(&format!("Update{}", struct_ident), struct_ident.span());
 
@@ -53,8 +59,8 @@ pub fn generate(
             /// `UPDATE` по PK.
             ///
             /// Возвращает `true`, если строка была обновлена (`rows_affected > 0`).
-            pub async fn update(
-                pool: &sqlx::PgPool,
+            pub async fn update<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 item: #update_ident_ty,
             ) -> sqlx::Result<bool> {
                 let res = sqlx::query!(#l_update, #(#set_binds,)* #(#pk_binds),*)

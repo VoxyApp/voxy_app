@@ -11,7 +11,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, LitStr, Result};
 
-use crate::attrs::RepoAttrs;
+use crate::attrs::{Backend, RepoAttrs};
 use crate::fields::FieldInfo;
 
 // =============================================================
@@ -33,72 +33,105 @@ pub fn has_set_fields(fields: &[FieldInfo], pk_indices: &[usize]) -> bool {
 // SELECT
 // =============================================================
 
-pub fn select(table: &str, fields: &[FieldInfo]) -> String {
+pub fn select(backend: Backend, table: &str, fields: &[FieldInfo]) -> String {
+    let table = backend.table(table);
     let cols = fields
         .iter()
-        .map(column_expr)
+        .map(|f| column_expr(backend, f))
         .collect::<Vec<_>>()
         .join(", ");
     format!("SELECT {} FROM {}", cols, table)
 }
 
 /// `SELECT col1, col2, ... FROM tbl` — без `AS "..."`, для runtime-запросов.
-pub fn select_plain(table: &str, fields: &[FieldInfo]) -> String {
+pub fn select_plain(backend: Backend, table: &str, fields: &[FieldInfo]) -> String {
+    let table = backend.table(table);
     let cols = fields
         .iter()
-        .map(|f| f.column_name.clone())
+        .map(|f| backend.identifier(&f.column_name))
         .collect::<Vec<_>>()
         .join(", ");
     format!("SELECT {} FROM {}", cols, table)
 }
 
-pub fn select_by_pk(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+pub fn select_by_pk(
+    backend: Backend,
+    table: &str,
+    fields: &[FieldInfo],
+    pk_indices: &[usize],
+) -> String {
+    let table = backend.table(table);
     let cols = fields
         .iter()
-        .map(column_expr)
+        .map(|f| column_expr(backend, f))
         .collect::<Vec<_>>()
         .join(", ");
     let where_clause = pk_indices
         .iter()
         .enumerate()
-        .map(|(i, &idx)| format!("{} = ${}", fields[idx].column_name, i + 1))
+        .map(|(i, &idx)| {
+            format!(
+                "{} = {}",
+                backend.identifier(&fields[idx].column_name),
+                backend.placeholder(i + 1)
+            )
+        })
         .collect::<Vec<_>>()
         .join(" AND ");
     format!("SELECT {} FROM {} WHERE {}", cols, table, where_clause)
 }
 
-pub fn select_in_scope(table: &str, fields: &[FieldInfo], scope_idx: usize) -> String {
+pub fn select_in_scope(
+    backend: Backend,
+    table: &str,
+    fields: &[FieldInfo],
+    scope_idx: usize,
+) -> String {
+    let table = backend.table(table);
     let cols = fields
         .iter()
-        .map(column_expr)
+        .map(|f| column_expr(backend, f))
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "SELECT {} FROM {} WHERE {} = $1",
-        cols, table, fields[scope_idx].column_name
+        "SELECT {} FROM {} WHERE {} = {}",
+        cols,
+        table,
+        backend.identifier(&fields[scope_idx].column_name),
+        backend.placeholder(1)
     )
 }
 
 pub fn select_by_field(
+    backend: Backend,
     table: &str,
     fields: &[FieldInfo],
     field_idx: usize,
     scope_idx: Option<usize>,
 ) -> String {
+    let table = backend.table(table);
     let cols = fields
         .iter()
-        .map(column_expr)
+        .map(|f| column_expr(backend, f))
         .collect::<Vec<_>>()
         .join(", ");
 
     match scope_idx {
         Some(si) => format!(
-            "SELECT {} FROM {} WHERE {} = $1 AND {} = $2",
-            cols, table, fields[si].column_name, fields[field_idx].column_name
+            "SELECT {} FROM {} WHERE {} = {} AND {} = {}",
+            cols,
+            table,
+            backend.identifier(&fields[si].column_name),
+            backend.placeholder(1),
+            backend.identifier(&fields[field_idx].column_name),
+            backend.placeholder(2)
         ),
         None => format!(
-            "SELECT {} FROM {} WHERE {} = $1",
-            cols, table, fields[field_idx].column_name
+            "SELECT {} FROM {} WHERE {} = {}",
+            cols,
+            table,
+            backend.identifier(&fields[field_idx].column_name),
+            backend.placeholder(1)
         ),
     }
 }
@@ -111,17 +144,18 @@ pub fn select_by_field(
 ///
 /// Колонки: `is_insertable()` — те же поля, что в `NewXxx`.
 /// Placeholders нумеруются с $1 в порядке появления `insertable`-полей.
-pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
+pub fn insert(backend: Backend, table: &str, fields: &[FieldInfo]) -> String {
+    let table = backend.table(table);
     let insert_fields: Vec<&FieldInfo> = fields.iter().filter(|f| f.is_insertable()).collect();
 
     let cols = insert_fields
         .iter()
-        .map(|f| f.column_name.as_str())
+        .map(|f| backend.identifier(&f.column_name))
         .collect::<Vec<_>>()
         .join(", ");
 
     let placeholders = (1..=insert_fields.len())
-        .map(|i| format!("${}", i))
+        .map(|i| backend.placeholder(i))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -132,7 +166,7 @@ pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
     } else {
         let cols = returning_fields
             .iter()
-            .map(|f| column_expr(f))
+            .map(|f| column_expr(backend, f))
             .collect::<Vec<_>>()
             .join(", ");
         format!(" RETURNING {}", cols)
@@ -152,7 +186,8 @@ pub fn insert(table: &str, fields: &[FieldInfo]) -> String {
 ///
 /// `SET`: `is_set_clause()` — не PK, не `returning`, не `update_skip`.
 /// `WHERE`: PK-компоненты в порядке `#[pk(...)]`.
-pub fn update(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+pub fn update(backend: Backend, table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+    let table = backend.table(table);
     let mut set_clauses = Vec::new();
     let mut param_idx = 1usize;
 
@@ -160,14 +195,22 @@ pub fn update(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String
         if !f.is_set_clause(pk_indices.contains(&i)) {
             continue;
         }
-        set_clauses.push(format!("{} = ${}", f.column_name, param_idx));
+        set_clauses.push(format!(
+            "{} = {}",
+            backend.identifier(&f.column_name),
+            backend.placeholder(param_idx)
+        ));
         param_idx += 1;
     }
 
     let where_clause = pk_indices
         .iter()
         .map(|&idx| {
-            let s = format!("{} = ${}", fields[idx].column_name, param_idx);
+            let s = format!(
+                "{} = {}",
+                backend.identifier(&fields[idx].column_name),
+                backend.placeholder(param_idx)
+            );
             param_idx += 1;
             s
         })
@@ -186,40 +229,81 @@ pub fn update(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String
 // DELETE / EXISTS / COUNT
 // =============================================================
 
-pub fn delete_by_pk(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+pub fn delete_by_pk(
+    backend: Backend,
+    table: &str,
+    fields: &[FieldInfo],
+    pk_indices: &[usize],
+) -> String {
+    let table = backend.table(table);
     let where_clause = pk_indices
         .iter()
         .enumerate()
-        .map(|(i, &idx)| format!("{} = ${}", fields[idx].column_name, i + 1))
+        .map(|(i, &idx)| {
+            format!(
+                "{} = {}",
+                backend.identifier(&fields[idx].column_name),
+                backend.placeholder(i + 1)
+            )
+        })
         .collect::<Vec<_>>()
         .join(" AND ");
     format!("DELETE FROM {} WHERE {}", table, where_clause)
 }
 
-pub fn exists_by_pk(table: &str, fields: &[FieldInfo], pk_indices: &[usize]) -> String {
+pub fn exists_by_pk(
+    backend: Backend,
+    table: &str,
+    fields: &[FieldInfo],
+    pk_indices: &[usize],
+) -> String {
+    let table = backend.table(table);
     let where_clause = pk_indices
         .iter()
         .enumerate()
-        .map(|(i, &idx)| format!("{} = ${}", fields[idx].column_name, i + 1))
+        .map(|(i, &idx)| {
+            format!(
+                "{} = {}",
+                backend.identifier(&fields[idx].column_name),
+                backend.placeholder(i + 1)
+            )
+        })
         .collect::<Vec<_>>()
         .join(" AND ");
+    let alias = match backend {
+        Backend::Postgres => "exists!",
+        Backend::Sqlite => "exists!: bool",
+    };
     format!(
-        r#"SELECT EXISTS(SELECT 1 FROM {} WHERE {}) AS "exists!""#,
-        table, where_clause
+        "SELECT EXISTS(SELECT 1 FROM {} WHERE {}) AS \"{}\"",
+        table, where_clause, alias
     )
 }
 
-pub fn count_in_scope(table: &str, fields: &[FieldInfo], scope_idx: usize) -> String {
+pub fn count_in_scope(
+    backend: Backend,
+    table: &str,
+    fields: &[FieldInfo],
+    scope_idx: usize,
+) -> String {
+    let table = backend.table(table);
     format!(
-        r#"SELECT COUNT(*) AS "count!" FROM {} WHERE {} = $1"#,
-        table, fields[scope_idx].column_name
+        r#"SELECT COUNT(*) AS "count!" FROM {} WHERE {} = {}"#,
+        table,
+        backend.identifier(&fields[scope_idx].column_name),
+        backend.placeholder(1)
     )
 }
 
-fn column_expr(f: &FieldInfo) -> String {
+fn column_expr(backend: Backend, f: &FieldInfo) -> String {
     match &f.sqlx_type {
-        Some(ty) => format!(r#"{} AS "{}!: {}""#, f.column_name, f.column_name, ty),
-        None => f.column_name.clone(),
+        Some(ty) => format!(
+            r#"{} AS "{}!: {}""#,
+            backend.identifier(&f.column_name),
+            f.column_name,
+            ty
+        ),
+        None => backend.identifier(&f.column_name),
     }
 }
 
@@ -234,15 +318,27 @@ pub fn generate(
     pk_indices: &[usize],
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
-    let l_select = LitStr::new(&select(table, fields), Span::call_site());
-    let l_select_by_pk = LitStr::new(&select_by_pk(table, fields, pk_indices), Span::call_site());
-    let l_exists = LitStr::new(&exists_by_pk(table, fields, pk_indices), Span::call_site());
-    let l_delete = LitStr::new(&delete_by_pk(table, fields, pk_indices), Span::call_site());
+    let l_select = LitStr::new(&select(attrs.backend, table, fields), Span::call_site());
+    let l_select_by_pk = LitStr::new(
+        &select_by_pk(attrs.backend, table, fields, pk_indices),
+        Span::call_site(),
+    );
+    let l_exists = LitStr::new(
+        &exists_by_pk(attrs.backend, table, fields, pk_indices),
+        Span::call_site(),
+    );
+    let l_delete = LitStr::new(
+        &delete_by_pk(attrs.backend, table, fields, pk_indices),
+        Span::call_site(),
+    );
 
     let has_set = has_set_fields(fields, pk_indices);
 
     let update_const = if has_set {
-        let l_update = LitStr::new(&update(table, fields, pk_indices), Span::call_site());
+        let l_update = LitStr::new(
+            &update(attrs.backend, table, fields, pk_indices),
+            Span::call_site(),
+        );
         quote! { pub const SQL_UPDATE: &'static str = #l_update; }
     } else {
         quote! {}
@@ -251,17 +347,20 @@ pub fn generate(
     let insert_const = if attrs.partial {
         quote! {}
     } else {
-        let l_insert = LitStr::new(&insert(table, fields), Span::call_site());
+        let l_insert = LitStr::new(&insert(attrs.backend, table, fields), Span::call_site());
         quote! { pub const SQL_INSERT: &'static str = #l_insert; }
     };
 
     let scope_consts = if pk_indices.len() > 1 {
         let scope_idx = pk_indices[0];
         let l_select_in_scope = LitStr::new(
-            &select_in_scope(table, fields, scope_idx),
+            &select_in_scope(attrs.backend, table, fields, scope_idx),
             Span::call_site(),
         );
-        let l_count = LitStr::new(&count_in_scope(table, fields, scope_idx), Span::call_site());
+        let l_count = LitStr::new(
+            &count_in_scope(attrs.backend, table, fields, scope_idx),
+            Span::call_site(),
+        );
         quote! {
             pub const SQL_SELECT_IN_SCOPE: &'static str = #l_select_in_scope;
             pub const SQL_COUNT_IN_SCOPE: &'static str = #l_count;

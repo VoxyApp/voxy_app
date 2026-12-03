@@ -1,3 +1,31 @@
+//! Compile-time-selected SQLx repositories for PostgreSQL (default) or SQLite.
+//!
+//! SQLite-only consumers use `default-features = false` with `sqlite`,
+//! `runtime-tokio`, and optionally `filter`. Runtime and TLS features are separate.
+//! Static CRUD retains SQLx compile-time checking: provide a matching
+//! `DATABASE_URL` or SQLx offline metadata. Consumers need a direct `sqlx`
+//! dependency because SQLx macros emit absolute `::sqlx` paths.
+//!
+//! Add `#[repo(backend = "sqlite")]` to select SQLite; omission means PostgreSQL.
+//! Generated methods accept SQLx's `Executor` for that concrete database:
+//! pass `&pool`, `&mut connection`, or `&mut *transaction` (and `&mut *connection`
+//! for an acquired pool connection). Transactions remain caller-owned.
+//!
+//! A composite PK's first component is the existing scope convention.
+//! PK mutations include every PK component; scoped reads and indexed lookups
+//! bind the scope. `find_filtered` additionally requires `#[db_type]` on that
+//! first component, as before. Filter/order implementations can explicitly use
+//! `SqlFilter<sqlx::Sqlite>` / `SqlOrder<sqlx::Sqlite>`; the default is PostgreSQL
+//! when that feature is enabled, otherwise SQLite in SQLite-only builds.
+//!
+//! **An executor is not tenant authorization.** Public `find_all` and raw SQL
+//! remain unscoped for compatibility. Callers must authorize tenant IDs and
+//! choose scoped APIs; no tenant-bound context or automatic RLS is introduced.
+//! One SQLx macro compilation context targets one database URL; compiling both
+//! backends' checked repositories together requires appropriate offline metadata.
+//!
+//! See `tests/README.md` for self-contained, external-database-free validation.
+
 #[cfg(feature = "sqlx")]
 pub mod macros {
     pub use lib_sqlx_macro::*;

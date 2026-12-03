@@ -2,6 +2,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, LitStr, Result};
 
+use crate::attrs::RepoAttrs;
 use crate::fields::FieldInfo;
 use crate::generate::sql;
 
@@ -10,7 +11,9 @@ pub fn generate(
     table: &str,
     fields: &[FieldInfo],
     pk_indices: &[usize],
+    attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
+    let db = attrs.backend.database();
     let pk_params: Vec<_> = pk_indices
         .iter()
         .map(|&i| {
@@ -26,14 +29,14 @@ pub fn generate(
         .collect();
 
     let l_delete = LitStr::new(
-        &sql::delete_by_pk(table, fields, pk_indices),
+        &sql::delete_by_pk(attrs.backend, table, fields, pk_indices),
         Span::call_site(),
     );
 
     Ok(quote! {
         impl #struct_ident {
-            pub async fn delete_by_pk(
-                pool: &sqlx::PgPool,
+            pub async fn delete_by_pk<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 #(#pk_params),*
             ) -> sqlx::Result<bool> {
                 let res = sqlx::query!(#l_delete, #(#pk_binds),*)

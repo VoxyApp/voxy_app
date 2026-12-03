@@ -2,17 +2,14 @@
 
 #[cfg(test)]
 mod message_view_tests {
-    use indexmap::IndexMap;
-    use rustc_hash::FxHashMap;
+
     use std::sync::Arc;
 
     use lib_protocol::identifiers::{IdUuid, MessageId};
 
     use crate::voxy_ui::data_manager::{
-        ChatMessageItem, ConvKey, DataManager, FAKE_HISTORY_MESSAGES, MOCK_FIRST_PAGE,
-        MOCK_HISTORY_TOTAL, MOCK_LATENCY_SECS, MOCK_OLDER_PAGE, MockHistory, MessageMaster,
-        MessageView, SimpleRng, ViewFrame, ViewKey, ViewReport, master_ref, mock_message, mock_message_id,
-        next_message_id,
+        ChatMessageItem, ConvKey, DataManager, MOCK_FIRST_PAGE, MOCK_HISTORY_TOTAL,
+        MOCK_LATENCY_SECS, MOCK_OLDER_PAGE, ViewFrame, ViewKey, ViewReport,
     };
 
     const CHAT: ConvKey = ConvKey::Chat(1);
@@ -77,7 +74,160 @@ mod message_view_tests {
             let updated = frame.messages().last().unwrap();
             assert_eq!(updated.text, "edited");
             assert!(!Arc::ptr_eq(original, updated));
+            assert!(Arc::ptr_eq(
+                dm.master_ref(CHAT).unwrap().get(&id).unwrap(),
+                updated
+            ));
         }
+    }
+
+    #[test]
+    fn chat_and_channels_with_colliding_ids_are_isolated() {
+        let mut dm = DataManager::default();
+        let conversations = [
+            CHAT,
+            ConvKey::Channel {
+                server_idx: 0,
+                channel_id: 1,
+            },
+            ConvKey::Channel {
+                server_idx: 1,
+                channel_id: 1,
+            },
+        ];
+        let ids: Vec<_> = conversations
+            .iter()
+            .map(|&conv| {
+                dm.begin_message_view((conv, 0), 1, 0.0, 500.0);
+                dm.push_message(conv, |id| item(id, "before")).unwrap()
+            })
+            .collect();
+        // IDs may collide across conversations; only ConvKey scopes the revision.
+        assert_eq!(ids[1], ids[2]);
+        assert!(dm.update_message(conversations[1], ids[1], |m| m.text = "channel edit".into()));
+        for (index, &conv) in conversations.iter().enumerate() {
+            let frame = dm.begin_message_view((conv, 0), 2, 0.0, 500.0);
+            assert_eq!(
+                last_text(&frame).as_deref(),
+                Some(if index == 1 { "channel edit" } else { "before" })
+            );
+            assert_eq!(
+                dm.message_count(conv),
+                if index == 0 { MOCK_FIRST_PAGE + 1 } else { 1 }
+            );
+        }
+        assert!(
+            dm.push_message(
+                ConvKey::Channel {
+                    server_idx: usize::MAX,
+                    channel_id: 1
+                },
+                |id| item(id, "invalid")
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn ten_channel_panes_share_revisions_but_keep_independent_geometry() {
+        let mut dm = DataManager::default();
+        let conv = ConvKey::Channel {
+            server_idx: 0,
+            channel_id: 101,
+        };
+        let frames: Vec<_> = (0..10)
+            .map(|pane| dm.begin_message_view((conv, pane), 1, 0.0, 400.0 + pane as f32 * 10.0))
+            .collect();
+        let original = frames[0].messages().last().unwrap();
+        let id = original.id;
+        for (pane, frame) in frames.iter().enumerate() {
+            assert!(Arc::ptr_eq(original, frame.messages().last().unwrap()));
+            dm.record_heights((conv, pane as u64), &[(id, 100.0 + pane as f32)]);
+        }
+        dm.begin_message_view((conv, 0), 2, 0.0, 800.0);
+        assert!(!dm.is_height_known((conv, 0), id));
+        assert!(dm.is_height_known((conv, 1), id));
+        assert!(dm.update_message(conv, id, |m| m.text = "channel revision".into()));
+        for pane in 0..10 {
+            assert!(!dm.is_height_known((conv, pane), id));
+            let frame = dm.begin_message_view((conv, pane), 2, 0.0, 500.0);
+            let current = frame.messages().last().unwrap();
+            assert_eq!(current.text, "channel revision");
+            assert!(Arc::ptr_eq(
+                current,
+                dm.master_ref(conv).unwrap().get(&id).unwrap()
+            ));
+            assert!(!Arc::ptr_eq(original, current));
+        }
+        let appended = dm
+            .push_message(conv, |id| item(id, "append to ten"))
+            .unwrap();
+        for pane in 0..10 {
+            let frame = dm.begin_message_view((conv, pane), 3, 0.0, 500.0);
+            let current = frame.messages().last().unwrap();
+            assert_eq!(current.id, appended);
+            assert!(Arc::ptr_eq(
+                current,
+                dm.master_ref(conv).unwrap().get(&appended).unwrap()
+            ));
+        }
+        assert_eq!(frames[0].messages().last().unwrap().id, id);
+    }
+
+    #[test]
+    fn history_prepend_preserves_retained_revisions_for_chat_and_channel() {
+        for conv in [
+            CHAT,
+            ConvKey::Channel {
+                server_idx: 0,
+                channel_id: 101,
+            },
+        ] {
+            let mut dm = DataManager::default();
+            let key = (conv, 0);
+            let snapshot = dm.begin_message_view(key, 1, 0.0, 500.0);
+            let original = snapshot.messages().last().unwrap();
+            let id = original.id;
+            let original_text = original.text.clone();
+            assert!(dm.update_message(conv, id, |m| m.text = "retained edit".into()));
+            scroll_to_oldest(&mut dm, key);
+            dm.begin_message_view(key, 2, 0.0, 500.0);
+            dm.begin_message_view(key, 3, MOCK_LATENCY_SECS + 0.01, 500.0);
+            let master = dm.master_ref(conv).unwrap();
+            assert_eq!(master.len(), MOCK_FIRST_PAGE + MOCK_OLDER_PAGE);
+            assert!(
+                master
+                    .keys()
+                    .zip(master.keys().skip(1))
+                    .all(|(a, b)| a.as_uuid() < b.as_uuid())
+            );
+            assert_eq!(master.get(&id).unwrap().text, "retained edit");
+            assert_eq!(original.text, original_text);
+            assert_eq!(snapshot.messages().count(), MOCK_FIRST_PAGE);
+            for old in snapshot.messages().filter(|m| m.id != id) {
+                assert!(Arc::ptr_eq(old, master.get(&old.id).unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn first_append_resolves_unseeded_history_and_preserves_identity() {
+        let mut dm = DataManager::default();
+        let wrong_id = MessageId::from_u128(1);
+        let id = dm.push_message(CHAT, |_| item(wrong_id, "first")).unwrap();
+        assert!(!dm.has_older_messages(CHAT));
+        assert!(!dm.history_pending());
+        assert_eq!(dm.master_ref(CHAT).unwrap().get(&id).unwrap().id, id);
+        let snapshot = dm.begin_message_view(KEY, 1, 0.0, 500.0);
+        assert_eq!(snapshot.messages().count(), 1);
+        assert_eq!(snapshot.above_px, 0.0);
+        assert!(dm.update_message(CHAT, id, |m| {
+            m.id = wrong_id;
+            m.text = "edit".into();
+        }));
+        let frame = dm.begin_message_view(KEY, 2, 0.0, 500.0);
+        assert_eq!(frame.messages().last().unwrap().id, id);
+        assert_eq!(snapshot.messages().last().unwrap().text, "first");
     }
 
     #[test]
@@ -88,7 +238,10 @@ mod message_view_tests {
         assert_eq!(frame.messages().count(), MOCK_FIRST_PAGE);
         assert_eq!(dm.message_count(CHAT), MOCK_FIRST_PAGE);
         assert!(dm.has_older_messages(CHAT));
-        assert!(frame.above_px > 0.0, "полоса прокрутки изображает длинную историю");
+        assert!(
+            frame.above_px > 0.0,
+            "полоса прокрутки изображает длинную историю"
+        );
         assert_eq!(frame.below_px, 0.0);
     }
 
@@ -167,19 +320,19 @@ mod message_view_tests {
     fn view_that_stopped_drawing_is_dropped_and_no_longer_notified() {
         let mut dm = DataManager::default();
         dm.begin_message_view(KEY, 1, 0.0, 500.0);
-        assert!(dm.message_view_store.message_views.contains_key(&KEY));
+        assert!(dm.message_view_store.has_view(KEY));
 
         dm.begin_message_view((OTHER, 0), 2, 0.0, 500.0);
         assert!(
-            dm.message_view_store.message_views.contains_key(&KEY),
+            dm.message_view_store.has_view(KEY),
             "пропустила один кадр — ещё жива"
         );
         dm.begin_message_view((OTHER, 0), 3, 0.0, 500.0);
         assert!(
-            !dm.message_view_store.message_views.contains_key(&KEY),
+            !dm.message_view_store.has_view(KEY),
             "два кадра не рисовалась — отброшена"
         );
-        assert!(dm.message_view_store.message_views.contains_key(&(OTHER, 0)));
+        assert!(dm.message_view_store.has_view((OTHER, 0)));
 
         assert!(dm.push_message(CHAT, |id| item(id, "z")).is_some());
         let frame = dm.begin_message_view(KEY, 4, 0.0, 500.0);

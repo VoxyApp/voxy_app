@@ -39,6 +39,7 @@ fn generate_unique(
     scope_idx: Option<usize>,
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
+    let db = attrs.backend.database();
     let field = &fields[field_idx];
     let method_name = Ident::new(&format!("find_by_{}", field.column_name), Span::call_site());
     let raw_method_name = Ident::new(
@@ -50,7 +51,7 @@ fn generate_unique(
     let field_bind = field.db_bind_expr_param();
 
     let l_sql = LitStr::new(
-        &sql::select_by_field(table, fields, field_idx, scope_idx),
+        &sql::select_by_field(attrs.backend, table, fields, field_idx, scope_idx),
         Span::call_site(),
     );
 
@@ -75,8 +76,8 @@ fn generate_unique(
     };
 
     let main_method = quote! {
-        pub async fn #method_name(
-            pool: &sqlx::PgPool,
+        pub async fn #method_name<'e>(
+            pool: impl sqlx::Executor<'e, Database = #db>,
             #scope_param
             #param_name: #param_ty,
         ) -> sqlx::Result<Option<#return_ty>> {
@@ -89,8 +90,8 @@ fn generate_unique(
 
     let raw_method = if attrs.domain.is_some() {
         quote! {
-            pub async fn #raw_method_name(
-                pool: &sqlx::PgPool,
+            pub async fn #raw_method_name<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 #scope_param
                 #param_name: #param_ty,
             ) -> sqlx::Result<Option<Self>> {
@@ -117,6 +118,7 @@ fn generate_index(
     scope_idx: Option<usize>,
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
+    let db = attrs.backend.database();
     let field = &fields[field_idx];
     let method_name = Ident::new(
         &format!("find_all_by_{}", field.column_name),
@@ -131,7 +133,7 @@ fn generate_index(
     let field_bind = field.db_bind_expr_param();
 
     let l_sql = LitStr::new(
-        &sql::select_by_field(table, fields, field_idx, scope_idx),
+        &sql::select_by_field(attrs.backend, table, fields, field_idx, scope_idx),
         Span::call_site(),
     );
 
@@ -156,8 +158,8 @@ fn generate_index(
     };
 
     let main_method = quote! {
-        pub async fn #method_name(
-            pool: &sqlx::PgPool,
+        pub async fn #method_name<'e>(
+            pool: impl sqlx::Executor<'e, Database = #db>,
             #scope_param
             #param_name: #param_ty,
         ) -> sqlx::Result<Vec<#return_ty>> {
@@ -170,8 +172,8 @@ fn generate_index(
 
     let raw_method = if attrs.domain.is_some() {
         quote! {
-            pub async fn #raw_method_name(
-                pool: &sqlx::PgPool,
+            pub async fn #raw_method_name<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 #scope_param
                 #param_name: #param_ty,
             ) -> sqlx::Result<Vec<Self>> {

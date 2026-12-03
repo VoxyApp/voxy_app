@@ -1,0 +1,10 @@
+CREATE TABLE items (
+    tenant_id INTEGER NOT NULL,
+    id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, name)
+);
+CREATE TABLE generated (id INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL);
+CREATE TABLE multi (id INTEGER PRIMARY KEY NOT NULL, revision INTEGER NOT NULL DEFAULT 1, name TEXT NOT NULL);

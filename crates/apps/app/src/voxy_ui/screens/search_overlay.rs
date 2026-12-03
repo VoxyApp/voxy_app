@@ -5,7 +5,7 @@ use crate::voxy_ui::components::{
 };
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use crate::voxy_ui::{
-    AppScreen, AuthState, DataManager, ScreenNavAction, SearchContext, ServerChannelKind,
+    AppScreen, AuthState, ConvKey, DataManager, ScreenNavAction, SearchContext, ServerChannelKind,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText,
@@ -69,14 +69,10 @@ pub fn show_search_overlay_drawer(
 
                     match dm.ui().search_context {
                         SearchContext::SingleChat(target_cid) => {
-                            let msgs = dm
-                                .chats()
-                                .messages_by_chat
-                                .get(&target_cid)
-                                .cloned()
-                                .unwrap_or_default();
-                            let hits: Vec<_> = msgs
-                                .into_values()
+                            let hits: Vec<_> = dm
+                                .master_ref(ConvKey::Chat(target_cid))
+                                .into_iter()
+                                .flat_map(|messages| messages.values())
                                 .filter(|m| {
                                     q.is_empty()
                                         || m.text.to_lowercase().contains(&q)
@@ -139,13 +135,13 @@ pub fn show_search_overlay_drawer(
                         SearchContext::ChatList => {
                             let mut found_any = false;
                             let chats = dm.chats().chats.clone();
-                            let msgs_by_chat = dm.chats().messages_by_chat.clone();
+
                             for chat in &chats {
                                 let chat_matches = q.is_empty()
                                     || chat.title.to_lowercase().contains(&q)
                                     || chat.preview_text.to_lowercase().contains(&q);
-                                let matching_msg = msgs_by_chat
-                                    .get(&chat.id)
+                                let matching_msg = dm
+                                    .master_ref(ConvKey::Chat(chat.id))
                                     .and_then(|list| {
                                         list.values().find(|m| {
                                             !q.is_empty() && m.text.to_lowercase().contains(&q)
@@ -212,9 +208,12 @@ pub fn show_search_overlay_drawer(
 
                         SearchContext::Servers => {
                             let mut msg_results = Vec::new();
-                            for srv in &dm.server().servers {
+                            for (server_idx, srv) in dm.servers_ref().iter().enumerate() {
                                 for ch in &srv.channels {
-                                    if let Some(msgs) = srv.messages_by_channel.get(&ch.id) {
+                                    if let Some(msgs) = dm.master_ref(ConvKey::Channel {
+                                        server_idx,
+                                        channel_id: ch.id,
+                                    }) {
                                         for m in msgs.values() {
                                             let hit = q.is_empty()
                                                 || m.text.to_lowercase().contains(&q)
@@ -224,12 +223,12 @@ pub fn show_search_overlay_drawer(
                                             if hit {
                                                 msg_results.push((
                                                     srv.id,
-                                                    srv.name.clone(),
+                                                    &srv.name,
                                                     ch.id,
-                                                    ch.name.clone(),
-                                                    m.author.clone(),
-                                                    m.text.clone(),
-                                                    m.timestamp.clone(),
+                                                    &ch.name,
+                                                    &m.author,
+                                                    &m.text,
+                                                    &m.timestamp,
                                                 ));
                                             }
                                         }
@@ -256,7 +255,7 @@ pub fn show_search_overlay_drawer(
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
-                                                voxy_status_tag(ui, &sname, theme.accent);
+                                                voxy_status_tag(ui, sname, theme.accent);
                                                 ui.label(
                                                     RichText::new(format!("# {cname}"))
                                                         .strong()
@@ -272,7 +271,7 @@ pub fn show_search_overlay_drawer(
                                                     Layout::right_to_left(Align::Center),
                                                     |ui| {
                                                         ui.label(
-                                                            RichText::new(&ts)
+                                                            RichText::new(ts.as_str())
                                                                 .size(10.5)
                                                                 .color(theme.text_muted),
                                                         );
@@ -281,7 +280,7 @@ pub fn show_search_overlay_drawer(
                                             });
                                             ui.add_space(3.0);
                                             ui.label(
-                                                RichText::new(&mtext)
+                                                RichText::new(mtext.as_str())
                                                     .size(12.5)
                                                     .color(theme.text_primary),
                                             );

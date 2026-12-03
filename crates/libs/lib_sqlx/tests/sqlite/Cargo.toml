@@ -1,0 +1,16 @@
+[package]
+name = "lib_sqlx_sqlite_tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+postgres = ["lib_sqlx/full", "sqlx/postgres"]
+
+[workspace]
+
+[dependencies]
+sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "macros", "derive", "runtime-tokio"] }
+lib_sqlx = { path = "../..", default-features = false, features = ["sqlite", "filter", "runtime-tokio"] }
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

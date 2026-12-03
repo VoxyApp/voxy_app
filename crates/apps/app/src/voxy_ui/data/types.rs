@@ -4,13 +4,9 @@
 //! `data/mock.rs`, `data/message_view.rs`, `dock/`, `screens/`, and `store/`.
 
 use std::collections::HashSet;
-use std::sync::Arc;
-
-use indexmap::IndexMap;
-use rustc_hash::FxHashMap;
 
 use crate::voxy_ui::data::message_view;
-use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
+
 use egui::Color32;
 use lib_protocol::identifiers::MessageId;
 
@@ -293,7 +289,7 @@ pub enum ConvKey {
 /// Вью ленты: беседа + контекст панели (один чат может быть открыт в нескольких панелях).
 pub type ViewKey = (ConvKey, u64);
 
-pub use message_view::{master_mut, master_ref, MessageMaster, MessageView, ViewFrame, ViewReport};
+pub use message_view::{MessageMaster, MessageView, ViewFrame, ViewReport};
 
 /// Id следующего сообщения. Мок: последний id + 1. В реальном приложении id приходит с сервера.
 #[derive(Clone, Debug)]
@@ -438,7 +434,6 @@ pub struct ServerItem {
     pub badge: String,
     pub members_online: u32,
     pub channels: Vec<ServerChannel>,
-    pub messages_by_channel: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>>,
 }
 
 #[derive(Clone, Debug)]

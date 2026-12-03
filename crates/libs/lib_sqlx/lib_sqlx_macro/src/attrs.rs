@@ -9,6 +9,44 @@ use syn::{Attribute, DeriveInput, Ident, LitStr, Result, Token};
 // Struct-level attributes
 // =============================================================
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    #[default]
+    Postgres,
+    Sqlite,
+}
+
+impl Backend {
+    pub fn database(self) -> proc_macro2::TokenStream {
+        match self {
+            Self::Postgres => quote::quote!(sqlx::Postgres),
+            Self::Sqlite => quote::quote!(sqlx::Sqlite),
+        }
+    }
+    pub fn placeholder(self, index: usize) -> String {
+        match self {
+            Self::Postgres => format!("${index}"),
+            Self::Sqlite => format!("?{index}"),
+        }
+    }
+    pub fn identifier(self, name: &str) -> String {
+        match self {
+            Self::Postgres => name.to_owned(),
+            Self::Sqlite => format!("\"{}\"", name.replace('"', "\"\"")),
+        }
+    }
+    pub fn table(self, name: &str) -> String {
+        match self {
+            Self::Postgres => name.to_owned(),
+            Self::Sqlite => name
+                .split('.')
+                .map(|s| self.identifier(s))
+                .collect::<Vec<_>>()
+                .join("."),
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct RepoAttrs {
     /// `#[repo(partial)]` — не генерировать `NewXxx`/`insert`.
@@ -19,6 +57,7 @@ pub struct RepoAttrs {
     /// `UpdateXxx`/`update` при этом генерируются — если в структуре есть
     /// SET-поля. Это осмысленный способ точечного update.
     pub partial: bool,
+    pub backend: Backend,
 
     /// `#[pk(...)]` — компоненты PK в порядке следования.
     pub pk: Vec<Ident>,
@@ -48,12 +87,30 @@ pub fn parse_table(input: &DeriveInput) -> Result<String> {
 
 pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
     let mut out = RepoAttrs::default();
+    let mut backend_seen = false;
 
     for attr in &input.attrs {
         if attr.path().is_ident("repo") {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("partial") {
                     out.partial = true;
+                    Ok(())
+                } else if meta.path.is_ident("backend") {
+                    if backend_seen {
+                        return Err(meta.error("duplicate backend"));
+                    }
+                    backend_seen = true;
+                    let value: LitStr = meta.value()?.parse()?;
+                    out.backend = match value.value().as_str() {
+                        "postgres" => Backend::Postgres,
+                        "sqlite" => Backend::Sqlite,
+                        _ => {
+                            return Err(syn::Error::new_spanned(
+                                value,
+                                "expected backend postgres or sqlite",
+                            ))
+                        }
+                    };
                     Ok(())
                 } else if meta.path.is_ident("domain") {
                     let content;
@@ -64,7 +121,7 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
                 } else {
                     Err(meta.error(
                         "unknown #[repo(...)] flag on struct; \
-                         expected `partial` or `domain(SomeType)`",
+                         expected `partial`, `backend`, or `domain(SomeType)`",
                     ))
                 }
             })?;

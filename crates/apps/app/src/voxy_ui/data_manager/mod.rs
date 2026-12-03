@@ -8,30 +8,27 @@
 pub mod store;
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use lib_protocol::identifiers::{IdUuid, MessageId};
 
+use crate::voxy_ui::TransferState;
+pub use crate::voxy_ui::data::message_view::{MessageMaster, MessageView, ViewFrame, ViewReport};
 pub use crate::voxy_ui::data::mock::{
     FAKE_HISTORY_MESSAGES, MOCK_FIRST_PAGE, MOCK_HISTORY_TOTAL, MOCK_ID_BASE, MOCK_LATENCY_SECS,
     MOCK_OLDER_PAGE, MockHistory, SimpleRng, mock_message, mock_message_id, next_message_id,
 };
-pub use crate::voxy_ui::data::message_view::{
-    MessageMaster, MessageView, ViewFrame, ViewReport, master_ref, master_mut,
-};
 pub use crate::voxy_ui::data::types::{
     ActiveCallState, AppScreen, AuthState, BottomNavTab, ChatMessageItem, ChatPreview, ChatTab,
-    ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup,
-    MediaGalleryItem, MessageAttachment, NotificationItem, PaneContextState,
-    PreviewMediaKind, ReactionKind, ReadReceipt, ScreenNavAction, SearchContext, ServerChannel,
-    ServerChannelKind, ServerItem, UploadQueueItem, UserProfile, ViewKey,
-    VoiceParticipant,
+    ContactItem, ConvKey, FilePreviewState, GroupMember, InspectedUserPopup, MediaGalleryItem,
+    MessageAttachment, NotificationItem, PaneContextState, PreviewMediaKind, ReactionKind,
+    ReadReceipt, ScreenNavAction, SearchContext, ServerChannel, ServerChannelKind, ServerItem,
+    UploadQueueItem, UserProfile, ViewKey, VoiceParticipant,
 };
-use crate::voxy_ui::data_manager::store::{AuthStore, CallStore, ChatStore, MessageViewStore, ServerStore, UiStore};
-use crate::voxy_ui::TransferState;
+use crate::voxy_ui::data_manager::store::{
+    AuthStore, CallStore, ChatStore, MessageViewStore, ServerStore, UiStore,
+};
 
 // ---------------------------------------------------------------------------
 // DataManager — composed facade over sub-stores
@@ -143,26 +140,18 @@ impl DataManager {
         &mut self.ui_store
     }
 
-    /// Returns a shared reference to the message master for a conversation.
-    /// Needed when a read-only view spans both `ChatStore` and `ServerStore`.
+    /// Borrow current L1 revisions without exposing mutable payload storage.
     pub fn master_ref(&self, conv: ConvKey) -> Option<&MessageMaster> {
-        master_ref(&self.chat_store.messages_by_chat, &self.server_store.servers, conv)
+        self.message_view_store.master_ref(conv)
     }
 
-    /// Returns an exclusive reference to the message master for a conversation.
-    pub fn master_mut(&mut self, conv: ConvKey, create: bool) -> Option<&mut MessageMaster> {
-        master_mut(&mut self.chat_store.messages_by_chat, &mut self.server_store.servers, conv, create)
+    pub fn servers_ref(&self) -> &[ServerItem] {
+        &self.server_store.servers
     }
 }
 
 impl Default for DataManager {
     fn default() -> Self {
-        let messages_by_chat: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>> =
-            FxHashMap::default();
-        let srv1_msgs: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>> =
-            FxHashMap::default();
-        let srv2_msgs: FxHashMap<u64, IndexMap<MessageId, Arc<ChatMessageItem>>> =
-            FxHashMap::default();
         let mut history = FxHashMap::default();
         for id in [1, 2, 3, 4] {
             history.insert(ConvKey::Chat(id), MockHistory::new());
@@ -338,7 +327,7 @@ impl Default for DataManager {
                     members: vec![],
                 },
             ],
-            messages_by_chat,
+
             selected_chat_id: None,
             next_msg_id: 100,
             contacts: vec![
@@ -467,7 +456,6 @@ impl Default for DataManager {
                             active_users: vec![],
                         },
                     ],
-                    messages_by_channel: srv1_msgs,
                 },
                 ServerItem {
                     id: 2,
@@ -511,7 +499,6 @@ impl Default for DataManager {
                             active_users: vec![],
                         },
                     ],
-                    messages_by_channel: srv2_msgs,
                 },
             ],
             selected_server_id: None,
@@ -617,10 +604,7 @@ impl Default for DataManager {
             inspect_seq: 0,
         };
 
-        let message_view_store = MessageViewStore {
-            message_views: FxHashMap::default(),
-            history,
-        };
+        let message_view_store = MessageViewStore::with_mock_history(history);
 
         Self {
             auth_store,
@@ -641,7 +625,7 @@ impl DataManager {
         self.ui_store.file_preview = None;
         self.ui_store.inspected_user = None;
         self.ui_store.group_profile_overlay_chat_id = None;
-        self.message_view_store.message_views.clear();
+        self.message_view_store.clear_views();
     }
 
     pub fn push_mention_notifications(&mut self, chat_id: u64, author: &str, text: &str) {
@@ -712,7 +696,8 @@ impl DataManager {
         if !parts.iter().any(|u| u == "Вы") {
             parts.push("Вы".into());
         }
-        self.call_store.start_call_internal(channel_id, title, true, false, parts, now_secs);
+        self.call_store
+            .start_call_internal(channel_id, title, true, false, parts, now_secs);
     }
 
     pub fn end_call(&mut self) {
@@ -826,7 +811,14 @@ impl DataManager {
                 self.chat_store.selected_chat_id = Some(ch.id);
                 return ch.id;
             }
-            let fav_id = self.chat_store.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+            let fav_id = self
+                .chat_store
+                .chats
+                .iter()
+                .map(|c| c.id)
+                .max()
+                .unwrap_or(0)
+                + 1;
             self.chat_store.chats.push(ChatPreview {
                 id: fav_id,
                 title: "Избранное".into(),
@@ -851,10 +843,8 @@ impl DataManager {
                     online: true,
                 }],
             });
-            self.chat_store.messages_by_chat.entry(fav_id).or_insert_with(|| {
-                let mut map = IndexMap::new();
-                let msg_id = MessageId::from_u128(self.chat_store.next_msg_id as u128);
-                map.insert(msg_id, Arc::new(ChatMessageItem {
+            let msg_id = MessageId::from_u128(self.chat_store.next_msg_id as u128);
+            self.message_view_store.ensure_conversation(ConvKey::Chat(fav_id), Some(ChatMessageItem {
                     id: msg_id,
                     author: "Избранное".into(),
                     is_own: true,
@@ -863,8 +853,6 @@ impl DataManager {
                     attachment: None,
                     reactions: vec![(ReactionKind::Heart, 1, true)],
                 }));
-                map
-            });
             self.chat_store.next_msg_id += 1;
             self.chat_store.selected_chat_id = Some(fav_id);
             return fav_id;
@@ -880,7 +868,14 @@ impl DataManager {
             return ch.id;
         }
 
-        let new_id = self.chat_store.chats.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let new_id = self
+            .chat_store
+            .chats
+            .iter()
+            .map(|c| c.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
         let initials = trimmed
             .split_whitespace()
             .filter_map(|w| w.chars().next())
@@ -932,7 +927,8 @@ impl DataManager {
                 },
             ],
         });
-        self.chat_store.messages_by_chat.entry(new_id).or_default();
+        self.message_view_store
+            .ensure_conversation(ConvKey::Chat(new_id), None);
         self.chat_store.selected_chat_id = Some(new_id);
         new_id
     }
@@ -944,14 +940,8 @@ impl DataManager {
         now: f64,
         width: f32,
     ) -> ViewFrame {
-        self.message_view_store.begin_message_view(
-            &mut self.chat_store,
-            &mut self.server_store,
-            key,
-            frame,
-            now,
-            width,
-        )
+        self.message_view_store
+            .begin_message_view(key, frame, now, width)
     }
 
     pub fn is_height_known(&self, key: ViewKey, id: MessageId) -> bool {
@@ -963,11 +953,11 @@ impl DataManager {
     }
 
     pub fn refresh_message_view(&mut self, key: ViewKey, frame: &mut ViewFrame) {
-        self.message_view_store.refresh_message_view(&self.chat_store, &self.server_store, key, frame)
+        self.message_view_store.refresh_message_view(key, frame)
     }
 
     pub fn end_message_view(&mut self, key: ViewKey, report: ViewReport) -> bool {
-        self.message_view_store.end_message_view(&self.chat_store, &self.server_store, key, report)
+        self.message_view_store.end_message_view(key, report)
     }
 
     pub fn push_message(
@@ -975,12 +965,10 @@ impl DataManager {
         conv: ConvKey,
         build: impl FnOnce(MessageId) -> ChatMessageItem,
     ) -> Option<MessageId> {
-        self.message_view_store.push_message(
-            &mut self.chat_store,
-            &mut self.server_store,
-            conv,
-            build,
-        )
+        if let ConvKey::Channel { server_idx, .. } = conv {
+            self.server_store.servers.get(server_idx)?;
+        }
+        self.message_view_store.push_message(conv, build)
     }
 
     pub fn update_message(
@@ -989,17 +977,11 @@ impl DataManager {
         id: MessageId,
         edit: impl FnOnce(&mut ChatMessageItem),
     ) -> bool {
-        self.message_view_store.update_message(
-            &mut self.chat_store,
-            &mut self.server_store,
-            conv,
-            id,
-            edit,
-        )
+        self.message_view_store.update_message(conv, id, edit)
     }
 
     pub fn message_count(&self, conv: ConvKey) -> usize {
-        self.message_view_store.message_count(&self.chat_store, &self.server_store, conv)
+        self.message_view_store.message_count(conv)
     }
 
     pub fn has_older_messages(&self, conv: ConvKey) -> bool {

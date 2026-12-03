@@ -28,10 +28,10 @@ pub fn generate(
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
     let find = find::generate(struct_ident, table, fields, pk_indices, attrs)?;
-    let delete = delete::generate(struct_ident, table, fields, pk_indices)?;
+    let delete = delete::generate(struct_ident, table, fields, pk_indices, attrs)?;
 
     let update = if sql::has_set_fields(fields, pk_indices) {
-        update::generate(struct_ident, table, fields, pk_indices)?
+        update::generate(struct_ident, table, fields, pk_indices, attrs)?
     } else {
         quote! {}
     };
@@ -39,7 +39,7 @@ pub fn generate(
     let insert = if attrs.partial {
         quote! {}
     } else {
-        insert::generate(struct_ident, table, fields)?
+        insert::generate(struct_ident, table, fields, attrs)?
     };
 
     // scope = pk_indices[0], если PK композитный

@@ -1,8 +1,7 @@
-//! Message-view lifecycle store — extracted from the `DataManager` god-object.
+//! Single L1 owner of current message revisions, pane views, and mock history.
 //!
-//! Owns the `message_views` map and the mock `history` state, plus all methods
-//! that operate on them. Methods that need `ChatStore` / `ServerStore` receive
-//! them as parameters (the store does not own them).
+//! Payload mutation and its window/geometry/history effects stay inside one
+//! exclusive store borrow. Frames retain immutable Arc snapshots of old revisions.
 
 use std::sync::Arc;
 
@@ -10,44 +9,64 @@ use rustc_hash::FxHashMap;
 
 use lib_protocol::identifiers::MessageId;
 
-use crate::voxy_ui::data::message_view::{
-    MessageMaster, MessageView, ViewFrame, ViewReport, master_mut, master_ref,
-};
+use crate::voxy_ui::data::message_view::{MessageMaster, MessageView, ViewFrame, ViewReport};
 use crate::voxy_ui::data::mock::{
     FAKE_HISTORY_MESSAGES, MOCK_FIRST_PAGE, MOCK_LATENCY_SECS, MOCK_OLDER_PAGE, MockHistory,
     SimpleRng, mock_message, mock_message_id,
 };
 use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, ViewKey};
-use crate::voxy_ui::{ChatStore, ServerStore};
 
-/// Owns the message-view lifecycle and the mock-history pagination state.
-#[derive(Default)]
+/// Owns current conversation payloads and coordinates all dependent pane state.
+#[derive(Debug, Default)]
 pub struct MessageViewStore {
-    pub message_views: FxHashMap<ViewKey, MessageView>,
-    pub history: FxHashMap<ConvKey, MockHistory>,
+    masters: FxHashMap<ConvKey, MessageMaster>,
+    message_views: FxHashMap<ViewKey, MessageView>,
+    history: FxHashMap<ConvKey, MockHistory>,
 }
 
 impl MessageViewStore {
-    pub fn message_views(&self) -> &FxHashMap<ViewKey, MessageView> {
-        &self.message_views
+    pub fn with_mock_history(history: FxHashMap<ConvKey, MockHistory>) -> Self {
+        Self {
+            history,
+            ..Self::default()
+        }
     }
 
-    pub fn message_views_mut(&mut self) -> &mut FxHashMap<ViewKey, MessageView> {
-        &mut self.message_views
+    pub fn master_ref(&self, conv: ConvKey) -> Option<&MessageMaster> {
+        self.masters.get(&conv)
     }
 
-    pub fn history(&self) -> &FxHashMap<ConvKey, MockHistory> {
-        &self.history
+    pub fn clear_views(&mut self) {
+        self.message_views.clear();
     }
 
-    pub fn history_mut(&mut self) -> &mut FxHashMap<ConvKey, MockHistory> {
-        &mut self.history
+    #[cfg(test)]
+    pub fn has_view(&self, key: ViewKey) -> bool {
+        self.message_views.contains_key(&key)
+    }
+
+    /// Register a newly created conversation without replacing existing revisions.
+    pub fn ensure_conversation(&mut self, conv: ConvKey, initial: Option<ChatMessageItem>) {
+        let std::collections::hash_map::Entry::Vacant(entry) = self.masters.entry(conv) else {
+            return;
+        };
+        let mut master = MessageMaster::default();
+        if let Some(message) = initial {
+            master.insert(message.id, Arc::new(message));
+            if let Some(history) = self.history.get_mut(&conv) {
+                history.seeded = true;
+                history.remaining = 0;
+                history.ready_at = None;
+            }
+        }
+        entry.insert(master);
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.view.invalidate();
+        }
     }
 
     pub fn begin_message_view(
         &mut self,
-        chat_store: &mut ChatStore,
-        server_store: &mut ServerStore,
         key: ViewKey,
         frame: u64,
         now: f64,
@@ -55,17 +74,16 @@ impl MessageViewStore {
     ) -> ViewFrame {
         voxy_common::alloc_scope!("dm::begin_view");
         let conv = key.0;
-        self.poll_history(chat_store, server_store, now);
+        self.poll_history(now);
         self.prune_message_views(frame);
-        self.seed_mock_history(chat_store, server_store, conv);
+        self.seed_mock_history(conv);
 
         let loading_older = self
             .history
             .get(&conv)
             .is_some_and(|h| h.ready_at.is_some());
         let empty = MessageMaster::default();
-        let master =
-            master_ref(&chat_store.messages_by_chat, &server_store.servers, conv).unwrap_or(&empty);
+        let master = self.masters.get(&conv).unwrap_or(&empty);
         let len = master.len();
 
         let view = self
@@ -92,7 +110,7 @@ impl MessageViewStore {
             content_width: view.content_width,
             residual_scroll: view.scroll_to.take(),
         };
-        self.layout_message_view(chat_store, server_store, key, &mut out);
+        self.layout_message_view(key, &mut out);
 
         let holds_oldest = out
             .windows
@@ -120,29 +138,16 @@ impl MessageViewStore {
         }
     }
 
-    pub fn refresh_message_view(
-        &mut self,
-        chat_store: &ChatStore,
-        server_store: &ServerStore,
-        key: ViewKey,
-        frame: &mut ViewFrame,
-    ) {
+    pub fn refresh_message_view(&mut self, key: ViewKey, frame: &mut ViewFrame) {
         voxy_common::alloc_scope!("dm::refresh_view");
-        self.layout_message_view(chat_store, server_store, key, frame);
+        self.layout_message_view(key, frame);
     }
 
-    fn layout_message_view(
-        &mut self,
-        chat_store: &ChatStore,
-        server_store: &ServerStore,
-        key: ViewKey,
-        frame: &mut ViewFrame,
-    ) {
+    fn layout_message_view(&mut self, key: ViewKey, frame: &mut ViewFrame) {
         let conv = key.0;
         let has_older = self.has_older_messages(conv);
         let empty = MessageMaster::default();
-        let master =
-            master_ref(&chat_store.messages_by_chat, &server_store.servers, conv).unwrap_or(&empty);
+        let master = self.masters.get(&conv).unwrap_or(&empty);
         let len = master.len();
         let Some(view) = self.message_views.get_mut(&key) else {
             return;
@@ -173,13 +178,7 @@ impl MessageViewStore {
         frame.below_px = view.heights.range_height(master, span_end, len);
     }
 
-    pub fn end_message_view(
-        &mut self,
-        chat_store: &ChatStore,
-        server_store: &ServerStore,
-        key: ViewKey,
-        report: ViewReport,
-    ) -> bool {
+    pub fn end_message_view(&mut self, key: ViewKey, report: ViewReport) -> bool {
         voxy_common::alloc_scope!("dm::end_view");
         let ViewReport {
             mut positions,
@@ -189,7 +188,7 @@ impl MessageViewStore {
             content_w,
         } = report;
         let at_bottom = offset + viewport_h >= content_h - 1.0;
-        let master = master_ref(&chat_store.messages_by_chat, &server_store.servers, key.0);
+        let master = self.masters.get(&key.0);
         let Some(view) = self.message_views.get_mut(&key) else {
             return false;
         };
@@ -223,19 +222,21 @@ impl MessageViewStore {
 
     pub fn push_message(
         &mut self,
-        chat_store: &mut ChatStore,
-        server_store: &mut ServerStore,
         conv: ConvKey,
         build: impl FnOnce(MessageId) -> ChatMessageItem,
     ) -> Option<MessageId> {
-        let master = master_mut(
-            &mut chat_store.messages_by_chat,
-            &mut server_store.servers,
-            conv,
-            true,
-        )?;
+        let master = self.masters.entry(conv).or_default();
         let id = crate::voxy_ui::data::mock::next_message_id(master);
-        master.insert(id, Arc::new(build(id)));
+        let mut message = build(id);
+        message.id = id;
+        master.insert(id, Arc::new(message));
+        if let Some(history) = self.history.get_mut(&conv)
+            && !history.seeded
+        {
+            history.seeded = true;
+            history.remaining = 0;
+            history.ready_at = None;
+        }
         let idx = master.len() - 1;
         let master = &*master;
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
@@ -246,18 +247,11 @@ impl MessageViewStore {
 
     pub fn update_message(
         &mut self,
-        chat_store: &mut ChatStore,
-        server_store: &mut ServerStore,
         conv: ConvKey,
         id: MessageId,
         edit: impl FnOnce(&mut ChatMessageItem),
     ) -> bool {
-        let Some(master) = master_mut(
-            &mut chat_store.messages_by_chat,
-            &mut server_store.servers,
-            conv,
-            false,
-        ) else {
+        let Some(master) = self.masters.get_mut(&conv) else {
             return false;
         };
         let Some(idx) = master.get_index_of(&id) else {
@@ -266,7 +260,11 @@ impl MessageViewStore {
         let Some((_, slot)) = master.get_index_mut(idx) else {
             return false;
         };
-        edit(Arc::make_mut(slot));
+        // COW retains immutable frames while publishing one current revision to every pane.
+        let message = Arc::make_mut(slot);
+        edit(message);
+        // Editing content cannot change the identity used by the master and height cache.
+        message.id = id;
         let updated = Arc::clone(slot);
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.heights.invalidate(&id);
@@ -275,13 +273,8 @@ impl MessageViewStore {
         true
     }
 
-    pub fn message_count(
-        &self,
-        chat_store: &ChatStore,
-        server_store: &ServerStore,
-        conv: ConvKey,
-    ) -> usize {
-        master_ref(&chat_store.messages_by_chat, &server_store.servers, conv).map_or(0, |m| m.len())
+    pub fn message_count(&self, conv: ConvKey) -> usize {
+        self.masters.get(&conv).map_or(0, |m| m.len())
     }
 
     pub fn has_older_messages(&self, conv: ConvKey) -> bool {
@@ -307,12 +300,7 @@ impl MessageViewStore {
         }
     }
 
-    fn poll_history(
-        &mut self,
-        chat_store: &mut ChatStore,
-        server_store: &mut ServerStore,
-        now: f64,
-    ) {
+    fn poll_history(&mut self, now: f64) {
         let ready: Vec<ConvKey> = self
             .history
             .iter()
@@ -320,16 +308,11 @@ impl MessageViewStore {
             .map(|(k, _)| *k)
             .collect();
         for conv in ready {
-            self.load_older_page(chat_store, server_store, conv);
+            self.load_older_page(conv);
         }
     }
 
-    fn seed_mock_history(
-        &mut self,
-        chat_store: &mut ChatStore,
-        server_store: &mut ServerStore,
-        conv: ConvKey,
-    ) {
+    fn seed_mock_history(&mut self, conv: ConvKey) {
         let Some(h) = self.history.get_mut(&conv) else {
             return;
         };
@@ -337,14 +320,7 @@ impl MessageViewStore {
             return;
         }
         h.seeded = true;
-        let Some(master) = master_mut(
-            &mut chat_store.messages_by_chat,
-            &mut server_store.servers,
-            conv,
-            true,
-        ) else {
-            return;
-        };
+        let master = self.masters.entry(conv).or_default();
         if !master.is_empty() {
             h.remaining = 0;
             return;
@@ -359,12 +335,7 @@ impl MessageViewStore {
         }
     }
 
-    fn load_older_page(
-        &mut self,
-        chat_store: &mut ChatStore,
-        server_store: &mut ServerStore,
-        conv: ConvKey,
-    ) {
+    fn load_older_page(&mut self, conv: ConvKey) {
         let Some(h) = self.history.get_mut(&conv) else {
             return;
         };
@@ -373,14 +344,7 @@ impl MessageViewStore {
         if page == 0 {
             return;
         }
-        let Some(master) = master_mut(
-            &mut chat_store.messages_by_chat,
-            &mut server_store.servers,
-            conv,
-            true,
-        ) else {
-            return;
-        };
+        let master = self.masters.entry(conv).or_default();
         h.remaining -= page;
         let is_channel = matches!(conv, ConvKey::Channel { .. });
         let mut rng = SimpleRng::new();

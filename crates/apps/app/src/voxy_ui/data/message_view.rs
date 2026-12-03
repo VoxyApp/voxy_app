@@ -6,9 +6,7 @@
 
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
-
-use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, ServerItem};
+use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey};
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
 use lib_protocol::identifiers::MessageId;
 
@@ -16,6 +14,7 @@ pub type MessageMaster = Master<MessageId, ChatMessageItem>;
 
 /// Per-pane ribbon state. Lives while the pane is drawn; dropped after two
 /// consecutive frames without a draw (`prune_message_views`).
+#[derive(Debug)]
 pub struct MessageView {
     pub conv: ConvKey,
     pub view: WindowView<ChatMessageItem>,
@@ -78,43 +77,4 @@ pub struct ViewReport {
     pub viewport_h: f32,
     pub content_h: f32,
     pub content_w: f32,
-}
-
-pub fn master_ref<'a>(
-    chats: &'a FxHashMap<u64, MessageMaster>,
-    servers: &'a [crate::voxy_ui::data::types::ServerItem],
-    conv: ConvKey,
-) -> Option<&'a MessageMaster> {
-    match conv {
-        ConvKey::Chat(id) => chats.get(&id),
-        ConvKey::Channel { server_idx, channel_id } => servers
-            .get(server_idx)?
-            .messages_by_channel
-            .get(&channel_id),
-    }
-}
-
-pub fn master_mut<'a>(
-    chats: &'a mut FxHashMap<u64, MessageMaster>,
-    servers: &'a mut [crate::voxy_ui::data::types::ServerItem],
-    conv: ConvKey,
-    create: bool,
-) -> Option<&'a mut MessageMaster> {
-    match conv {
-        ConvKey::Chat(id) => {
-            if create {
-                Some(chats.entry(id).or_default())
-            } else {
-                chats.get_mut(&id)
-            }
-        }
-        ConvKey::Channel { server_idx, channel_id } => {
-            let map = &mut servers.get_mut(server_idx)?.messages_by_channel;
-            if create {
-                Some(map.entry(channel_id).or_default())
-            } else {
-                map.get_mut(&channel_id)
-            }
-        }
-    }
 }

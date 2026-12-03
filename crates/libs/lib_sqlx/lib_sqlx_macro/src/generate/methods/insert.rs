@@ -14,11 +14,21 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{Ident, LitStr, Result};
 
+use crate::attrs::RepoAttrs;
 use crate::fields::{insertable_fields, needs_lifetime_for_insert, FieldInfo};
 use crate::generate::sql;
 
-pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Result<TokenStream> {
-    let l_insert = LitStr::new(&sql::insert(table, fields), Span::call_site());
+pub fn generate(
+    struct_ident: &Ident,
+    table: &str,
+    fields: &[FieldInfo],
+    attrs: &RepoAttrs,
+) -> Result<TokenStream> {
+    let db = attrs.backend.database();
+    let l_insert = LitStr::new(
+        &sql::insert(attrs.backend, table, fields),
+        Span::call_site(),
+    );
 
     let new_ident = Ident::new(&format!("New{}", struct_ident), struct_ident.span());
 
@@ -42,8 +52,8 @@ pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Resu
         return Ok(quote! {
             impl #struct_ident {
                 /// `INSERT` без `RETURNING`.
-                pub async fn insert(
-                    pool: &sqlx::PgPool,
+                pub async fn insert<'e>(
+                    pool: impl sqlx::Executor<'e, Database = #db>,
                     item: #new_ident_ty,
                 ) -> sqlx::Result<()> {
                     sqlx::query!(#l_insert, #(#binds),*)
@@ -68,8 +78,8 @@ pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Resu
         return Ok(quote! {
             impl #struct_ident {
                 /// `INSERT ... RETURNING <одно поле>`.
-                pub async fn insert(
-                    pool: &sqlx::PgPool,
+                pub async fn insert<'e>(
+                    pool: impl sqlx::Executor<'e, Database = #db>,
                     item: #new_ident_ty,
                 ) -> sqlx::Result<#out_ty> {
                     let raw: #raw_ty = sqlx::query_scalar!(#l_insert, #(#binds),*)
@@ -119,18 +129,20 @@ pub fn generate(struct_ident: &Ident, table: &str, fields: &[FieldInfo]) -> Resu
         .collect::<Vec<_>>();
 
     let tuple_out = quote! { (#(#raw_idents),*) };
+    let returning_names = returning_fields.iter().map(|field| &field.rust_name);
+    let raw_columns = quote! { (#(row.#returning_names),*) };
 
     Ok(quote! {
         impl #struct_ident {
             /// `INSERT ... RETURNING <несколько полей>`.
-            pub async fn insert(
-                pool: &sqlx::PgPool,
+            pub async fn insert<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 item: #new_ident_ty,
             ) -> sqlx::Result<#out_tuple_ty> {
-                let raw_tuple: #raw_tuple_ty =
-                    sqlx::query_as!(#raw_tuple_ty, #l_insert, #(#binds),*)
-                        .fetch_one(pool)
-                        .await?;
+                let row = sqlx::query!(#l_insert, #(#binds),*)
+                    .fetch_one(pool)
+                    .await?;
+                let raw_tuple: #raw_tuple_ty = #raw_columns;
 
                 #destructure
                 #(#conversions)*

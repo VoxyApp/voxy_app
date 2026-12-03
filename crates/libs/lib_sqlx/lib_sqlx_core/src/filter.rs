@@ -4,7 +4,14 @@
 //! статических методах `Repo` (`find_by_pk`, `find_all`, ...). Для
 //! динамических запросов используется `sqlx::QueryBuilder`.
 
-use sqlx::{Postgres, QueryBuilder};
+use sqlx::{Database, QueryBuilder};
+
+#[cfg(feature = "postgres")]
+type DefaultDatabase = sqlx::Postgres;
+#[cfg(all(not(feature = "postgres"), feature = "sqlite"))]
+type DefaultDatabase = sqlx::Sqlite;
+#[cfg(not(any(feature = "postgres", feature = "sqlite")))]
+compile_error!("filter requires the postgres or sqlite feature");
 
 /// Предел для `Page::limit`, чтобы никто случайно не сделал `SELECT *`.
 pub const MAX_PAGE_LIMIT: i64 = 1_000;
@@ -52,8 +59,8 @@ impl Default for Page {
 ///   на этапе компиляции;
 /// - **не** добавлять `tenant_id` — `find_filtered` уже добавил его первым
 ///   по гарантии.
-pub trait SqlFilter {
-    fn apply(&self, qb: &mut QueryBuilder<Postgres>);
+pub trait SqlFilter<DB: Database = DefaultDatabase> {
+    fn apply(&self, qb: &mut QueryBuilder<DB>);
 }
 
 /// Дописать список колонок для `ORDER BY`, БЕЗ самого `ORDER BY`.
@@ -67,34 +74,34 @@ pub trait SqlFilter {
 ///   будет поставлена запятая); `false`, если нет.
 ///
 /// Пустой список допустим: тогда `ORDER BY <PK>`.
-pub trait SqlOrder {
-    fn push_columns(&self, qb: &mut QueryBuilder<Postgres>) -> bool;
+pub trait SqlOrder<DB: Database = DefaultDatabase> {
+    fn push_columns(&self, qb: &mut QueryBuilder<DB>) -> bool;
 }
 
 // ---- Композиция фильтров через кортежи ----
 
-impl SqlFilter for () {
-    fn apply(&self, _qb: &mut QueryBuilder<Postgres>) {}
+impl<DB: Database> SqlFilter<DB> for () {
+    fn apply(&self, _qb: &mut QueryBuilder<DB>) {}
 }
 
-impl<A, B> SqlFilter for (A, B)
+impl<DB: Database, A, B> SqlFilter<DB> for (A, B)
 where
-    A: SqlFilter,
-    B: SqlFilter,
+    A: SqlFilter<DB>,
+    B: SqlFilter<DB>,
 {
-    fn apply(&self, qb: &mut QueryBuilder<Postgres>) {
+    fn apply(&self, qb: &mut QueryBuilder<DB>) {
         self.0.apply(qb);
         self.1.apply(qb);
     }
 }
 
-impl<A, B, C> SqlFilter for (A, B, C)
+impl<DB: Database, A, B, C> SqlFilter<DB> for (A, B, C)
 where
-    A: SqlFilter,
-    B: SqlFilter,
-    C: SqlFilter,
+    A: SqlFilter<DB>,
+    B: SqlFilter<DB>,
+    C: SqlFilter<DB>,
 {
-    fn apply(&self, qb: &mut QueryBuilder<Postgres>) {
+    fn apply(&self, qb: &mut QueryBuilder<DB>) {
         self.0.apply(qb);
         self.1.apply(qb);
         self.2.apply(qb);
@@ -103,8 +110,8 @@ where
 
 // ---- Пустая сортировка ----
 
-impl SqlOrder for () {
-    fn push_columns(&self, _qb: &mut QueryBuilder<Postgres>) -> bool {
+impl<DB: Database> SqlOrder<DB> for () {
+    fn push_columns(&self, _qb: &mut QueryBuilder<DB>) -> bool {
         false
     }
 }

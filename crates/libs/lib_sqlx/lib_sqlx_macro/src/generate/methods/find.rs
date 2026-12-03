@@ -21,6 +21,7 @@ pub fn generate(
     pk_indices: &[usize],
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
+    let db = attrs.backend.database();
     let pk_params: Vec<_> = pk_indices
         .iter()
         .map(|&i| {
@@ -35,13 +36,16 @@ pub fn generate(
         .map(|&i| fields[i].db_bind_expr_param())
         .collect();
 
-    let l_select = LitStr::new(&sql::select(table, fields), Span::call_site());
+    let l_select = LitStr::new(
+        &sql::select(attrs.backend, table, fields),
+        Span::call_site(),
+    );
     let l_select_by_pk = LitStr::new(
-        &sql::select_by_pk(table, fields, pk_indices),
+        &sql::select_by_pk(attrs.backend, table, fields, pk_indices),
         Span::call_site(),
     );
     let l_exists = LitStr::new(
-        &sql::exists_by_pk(table, fields, pk_indices),
+        &sql::exists_by_pk(attrs.backend, table, fields, pk_indices),
         Span::call_site(),
     );
 
@@ -67,17 +71,17 @@ pub fn generate(
         let scope_bind = scope_field.db_bind_expr_param();
 
         let l_select_in_scope = LitStr::new(
-            &sql::select_in_scope(table, fields, scope_idx),
+            &sql::select_in_scope(attrs.backend, table, fields, scope_idx),
             Span::call_site(),
         );
         let l_count = LitStr::new(
-            &sql::count_in_scope(table, fields, scope_idx),
+            &sql::count_in_scope(attrs.backend, table, fields, scope_idx),
             Span::call_site(),
         );
 
         quote! {
-            pub async fn find_all_in_scope(
-                pool: &sqlx::PgPool,
+            pub async fn find_all_in_scope<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 #scope_name: #scope_ty,
             ) -> sqlx::Result<Vec<#return_ty>> {
                 let rows = sqlx::query_as!(Self, #l_select_in_scope, #scope_bind)
@@ -86,8 +90,8 @@ pub fn generate(
                 Ok(rows #convert_vec)
             }
 
-            pub async fn count_in_scope(
-                pool: &sqlx::PgPool,
+            pub async fn count_in_scope<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 #scope_name: #scope_ty,
             ) -> sqlx::Result<i64> {
                 sqlx::query_scalar!(#l_count, #scope_bind)
@@ -103,8 +107,8 @@ pub fn generate(
 
     let main_impl = quote! {
         impl #struct_ident {
-            pub async fn find_by_pk(
-                pool: &sqlx::PgPool,
+            pub async fn find_by_pk<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 #(#pk_params),*
             ) -> sqlx::Result<Option<#return_ty>> {
                 let db = sqlx::query_as!(Self, #l_select_by_pk, #(#pk_binds),*)
@@ -113,7 +117,7 @@ pub fn generate(
                 Ok(db #convert_opt)
             }
 
-            pub async fn find_all(pool: &sqlx::PgPool) -> sqlx::Result<Vec<#return_ty>> {
+            pub async fn find_all<'e>(pool: impl sqlx::Executor<'e, Database = #db>) -> sqlx::Result<Vec<#return_ty>> {
                 let rows = sqlx::query_as!(Self, #l_select)
                     .fetch_all(pool)
                     .await?;
@@ -122,8 +126,8 @@ pub fn generate(
 
             #scope_methods
 
-            pub async fn exists_by_pk(
-                pool: &sqlx::PgPool,
+            pub async fn exists_by_pk<'e>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 #(#pk_params),*
             ) -> sqlx::Result<bool> {
                 sqlx::query_scalar!(#l_exists, #(#pk_binds),*)
@@ -144,13 +148,13 @@ pub fn generate(
             let scope_bind = scope_field.db_bind_expr_param();
 
             let l_select_in_scope = LitStr::new(
-                &sql::select_in_scope(table, fields, scope_idx),
+                &sql::select_in_scope(attrs.backend, table, fields, scope_idx),
                 Span::call_site(),
             );
 
             quote! {
-                pub async fn find_all_in_scope_raw(
-                    pool: &sqlx::PgPool,
+                pub async fn find_all_in_scope_raw<'e>(
+                    pool: impl sqlx::Executor<'e, Database = #db>,
                     #scope_name: #scope_ty,
                 ) -> sqlx::Result<Vec<Self>> {
                     sqlx::query_as!(Self, #l_select_in_scope, #scope_bind)
@@ -164,8 +168,8 @@ pub fn generate(
 
         quote! {
             impl #struct_ident {
-                pub async fn find_by_pk_raw(
-                    pool: &sqlx::PgPool,
+                pub async fn find_by_pk_raw<'e>(
+                    pool: impl sqlx::Executor<'e, Database = #db>,
                     #(#pk_params),*
                 ) -> sqlx::Result<Option<Self>> {
                     sqlx::query_as!(Self, #l_select_by_pk, #(#pk_binds),*)
@@ -173,7 +177,7 @@ pub fn generate(
                         .await
                 }
 
-                pub async fn find_all_raw(pool: &sqlx::PgPool) -> sqlx::Result<Vec<Self>> {
+                pub async fn find_all_raw<'e>(pool: impl sqlx::Executor<'e, Database = #db>) -> sqlx::Result<Vec<Self>> {
                     sqlx::query_as!(Self, #l_select)
                         .fetch_all(pool)
                         .await

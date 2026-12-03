@@ -1,4 +1,4 @@
-//! `find_filtered<F, O>` — динамический поиск через `QueryBuilder`.
+//! `find_filtered<'e, F, O>` — динамический поиск через `QueryBuilder`.
 //!
 //! Включается только при `feature = "filter"`.
 //!
@@ -44,6 +44,7 @@ pub fn generate(
     pk_indices: &[usize],
     attrs: &RepoAttrs,
 ) -> Result<TokenStream> {
+    let db = attrs.backend.database();
     // Одиночный PK — глобальная модель, scope не существует.
     if pk_indices.len() < 2 {
         return Ok(quote! {});
@@ -60,14 +61,20 @@ pub fn generate(
 
     let scope_name = &first.rust_name;
     let scope_ty = first.public_param_type();
-    let scope_col = &first.column_name;
+    let scope_col = attrs.backend.identifier(&first.column_name);
 
-    let l_select_plain = LitStr::new(&sql::select_plain(table, fields), Span::call_site());
+    let l_select_plain = LitStr::new(
+        &sql::select_plain(attrs.backend, table, fields),
+        Span::call_site(),
+    );
 
     let pk_order = {
         let mut parts = Vec::with_capacity(pk_indices.len());
         for &idx in pk_indices {
-            parts.push(format!("{} ASC", fields[idx].column_name));
+            parts.push(format!(
+                "{} ASC",
+                attrs.backend.identifier(&fields[idx].column_name)
+            ));
         }
         parts.join(", ")
     };
@@ -97,18 +104,18 @@ pub fn generate(
         /// **Runtime SQL:** использует `QueryBuilder`, не prepared
         /// statement. Не для горячего пути — для горячего есть
         /// `find_by_pk` / `find_all` / `find_all_in_scope`.
-        pub async fn find_filtered<F, O>(
-            pool: &sqlx::PgPool,
+        pub async fn find_filtered<'e, F, O>(
+            pool: impl sqlx::Executor<'e, Database = #db>,
             #scope_name: #scope_ty,
             filter: F,
             order: O,
             page: ::lib_sqlx::Page,
         ) -> sqlx::Result<Vec<#return_ty>>
         where
-            F: ::lib_sqlx::SqlFilter,
-            O: ::lib_sqlx::SqlOrder,
+            F: ::lib_sqlx::SqlFilter<#db>,
+            O: ::lib_sqlx::SqlOrder<#db>,
         {
-            let mut qb = sqlx::QueryBuilder::new(Self::SQL_SELECT_PLAIN);
+            let mut qb = sqlx::QueryBuilder::<#db>::new(Self::SQL_SELECT_PLAIN);
             qb.push(" WHERE TRUE");
             qb.push(" AND ");
             qb.push(#scope_col);
@@ -133,18 +140,18 @@ pub fn generate(
     let raw_method = if attrs.domain.is_some() {
         quote! {
             /// Как `find_filtered`, но возвращает сырую `Self`.
-            pub async fn find_filtered_raw<F, O>(
-                pool: &sqlx::PgPool,
+            pub async fn find_filtered_raw<'e, F, O>(
+                pool: impl sqlx::Executor<'e, Database = #db>,
                 #scope_name: #scope_ty,
                 filter: F,
                 order: O,
                 page: ::lib_sqlx::Page,
             ) -> sqlx::Result<Vec<Self>>
             where
-                F: ::lib_sqlx::SqlFilter,
-                O: ::lib_sqlx::SqlOrder,
+                F: ::lib_sqlx::SqlFilter<#db>,
+                O: ::lib_sqlx::SqlOrder<#db>,
             {
-                let mut qb = sqlx::QueryBuilder::new(Self::SQL_SELECT_PLAIN);
+                let mut qb = sqlx::QueryBuilder::<#db>::new(Self::SQL_SELECT_PLAIN);
                 qb.push(" WHERE TRUE");
                 qb.push(" AND ");
                 qb.push(#scope_col);
