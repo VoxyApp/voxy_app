@@ -17,7 +17,7 @@ harness = false
 required-features = ["alloc-profiling"]
 
 [features]
-default = ["alloc-profiling"]
+default = []
 alloc-profiling = ["voxy_common/alloc-profiling", "voxy_dock/alloc-profiling"]
 
 [dependencies]

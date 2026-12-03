@@ -36,7 +36,38 @@ members = [
     # "crates/tools/gen_key",
 ]
 
+[profile.dev]
+opt-level = 0
+
 [profile.dev.package.sqlx-macros]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 1           # все зависимости
+debug-assertions = true
+overflow-checks = true
+
+# ядро рендера
+[profile.dev.package.epaint]
+opt-level = 3
+
+[profile.dev.package.egui]
+opt-level = 3
+
+# стек текста
+[profile.dev.package.harfrust]
+opt-level = 3
+
+[profile.dev.package.vello_cpu]
+opt-level = 3
+
+[profile.dev.package.vello_common]
+opt-level = 3
+
+# бэкенд
+[profile.dev.package.egui_glow]
+opt-level = 3
+[profile.dev.package.egui-wgpu]
 opt-level = 3
 
 # [profile.release]

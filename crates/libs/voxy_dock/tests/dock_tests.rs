@@ -1,7 +1,10 @@
 use std::rc::Rc;
 
 use egui::{pos2, vec2};
-use voxy_common::{alloc::tracker::CountingAllocator, str::SharedStr};
+use voxy_common::{
+    alloc::tracker::CountingAllocator,
+    str::{SharedStr, shared},
+};
 use voxy_dock::*;
 
 #[global_allocator]
@@ -27,7 +30,7 @@ static CHATS_SLOTS: [SlotSpec; 1] = [SlotSpec {
     policy: DropPolicy::Embed,
     on_reject: OnReject::FallThrough,
     max_children: None,
-    hint: |_| Hint::new_static("Встроить в чаты", Tone::Allowed),
+    hint: |_| Hint::allowed("Встроить в чаты"),
 }];
 
 static PLAYER_SLOTS: [SlotSpec; 1] = [SlotSpec {
@@ -40,7 +43,7 @@ static PLAYER_SLOTS: [SlotSpec; 1] = [SlotSpec {
     policy: DropPolicy::Embed,
     on_reject: OnReject::Block("Слот заполнен или не подходит"),
     max_children: Some(1),
-    hint: |_| Hint::new_static("Встроить виджет", Tone::Allowed),
+    hint: |_| Hint::allowed("Встроить виджет"),
 }];
 
 static VOICE_SLOTS: [SlotSpec; 1] = [SlotSpec {
@@ -50,7 +53,7 @@ static VOICE_SLOTS: [SlotSpec; 1] = [SlotSpec {
     policy: DropPolicy::Notify,
     on_reject: OnReject::FallThrough,
     max_children: None,
-    hint: |_| Hint::new_static("Пригласить в звонок", Tone::Allowed),
+    hint: |_| Hint::allowed("Пригласить в звонок"),
 }];
 
 fn test_caps() -> Rc<CapsTable> {
@@ -285,7 +288,7 @@ fn headless_egui_frame_resolves_slot_and_fallthrough() {
             if c.r#ref.arg == 0 {
                 SharedStr::from_static(c.r#ref.ty.0)
             } else {
-                SharedStr::from(format!("{}", c.r#ref))
+                shared::format!("{}", c.r#ref)
             }
         }
         fn ui(&self, ui: &mut egui::Ui, c: &mut Component, cx: &mut ComponentCx<'_, '_, ()>) {

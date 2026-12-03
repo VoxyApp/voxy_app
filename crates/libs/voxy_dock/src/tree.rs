@@ -122,6 +122,35 @@ impl Node {
         }
     }
 
+    /// Все компоненты той же панели (`Leaf` -> сам компонент, `Stack` -> все вкладки стека, если `id` в нём).
+    pub fn panel_members(&self, id: ComponentId) -> Vec<ComponentId> {
+        match self {
+            Node::Leaf(c) if c.id == id => vec![c.id],
+            Node::Leaf(_) => Vec::new(),
+            Node::Stack { children, .. } if children.iter().any(|c| c.id == id) => {
+                children.iter().map(|c| c.id).collect()
+            }
+            Node::Stack { .. } => Vec::new(),
+            Node::Split { children, .. } => {
+                for ch in children {
+                    let members = ch.panel_members(id);
+                    if !members.is_empty() {
+                        return members;
+                    }
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn first_component(&self) -> Option<Component> {
+        match self {
+            Node::Leaf(c) => Some(*c),
+            Node::Stack { children, .. } => children.first().copied(),
+            Node::Split { children, .. } => children.iter().find_map(Node::first_component),
+        }
+    }
+
     pub fn activate(&mut self, id: ComponentId) -> bool {
         match self {
             Node::Leaf(c) => c.id == id,
@@ -298,6 +327,10 @@ impl DockTree {
 
     pub fn is_empty(&self) -> bool {
         self.root.is_empty()
+    }
+
+    pub fn panel_members(&self, id: ComponentId) -> Vec<ComponentId> {
+        self.root.panel_members(id)
     }
 
     pub fn contains(&self, id: ComponentId) -> bool {

@@ -8,6 +8,7 @@
 //!   cargo test --lib headless_screens_alloc_report -- --nocapture
 
 #[cfg(test)]
+#[cfg(feature = "alloc-profiling")]
 mod alloc_bench {
     use super::*;
     use crate::voxy_ui::{

@@ -23,6 +23,17 @@ impl DockWorld {
         false
     }
 
+    /// Сколько уровней вложенности лежит ПОД компонентом (0 — в его слотах ничего нет).
+    pub fn embed_height(&self, id: ComponentId) -> u8 {
+        self.embed_spaces_of(id)
+            .into_iter()
+            .filter_map(|(_, space)| self.tree(space))
+            .flat_map(|tree| tree.components())
+            .map(|c| self.embed_height(c.id).saturating_add(1))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Можно ли встроить `child` в слот `slot` компонента `host`.
     pub fn check_embed(
         &self,
@@ -65,6 +76,16 @@ impl DockWorld {
 
         let host_space = self.space_of(host.id).ok_or(DropError::UnknownTarget)?;
         if self.depth_of(host_space).saturating_add(1) > self.config.max_embed_depth {
+            return Err(DropError::DepthLimit);
+        }
+
+        let below = child_id.map_or(0, |cid| self.embed_height(cid));
+        if self
+            .depth_of(host_space)
+            .saturating_add(1)
+            .saturating_add(below)
+            > self.config.max_embed_depth
+        {
             return Err(DropError::DepthLimit);
         }
 

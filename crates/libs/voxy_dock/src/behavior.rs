@@ -45,6 +45,34 @@ pub struct EmbedResponse {
 }
 
 impl<S> ComponentCx<'_, '_, S> {
+    pub fn state(&mut self) -> &mut S {
+        &mut *self.env.state
+    }
+
+    pub fn host(&self) -> Component {
+        self.host
+    }
+
+    pub fn depth(&self) -> u8 {
+        self.env.depth
+    }
+
+    pub fn drag_source(
+        &mut self,
+        response: &Response,
+        payload: DragPayload,
+        title: impl Into<SharedStr>,
+    ) {
+        if response.drag_started() && self.env.world.drag.is_none() {
+            self.env.world.drag = Some(DragSession {
+                payload,
+                source: None,
+                source_rect: response.rect,
+                title: title.into(),
+            });
+        }
+    }
+
     /// Область встраивания: внутри рисуется вложенная dock-панель.
     pub fn embed(&mut self, ui: &mut Ui, slot: SlotName) -> EmbedResponse {
         let host_id = self.host.id;

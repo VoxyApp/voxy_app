@@ -7,6 +7,7 @@ use egui::{
 use voxy_common::components::text::VoxyTextCache;
 use voxy_common::str::SharedStr;
 
+use crate::ComponentRegistry;
 use crate::behavior::{ComponentCx, Env};
 use crate::caps::{Presentation, Tone};
 use crate::geometry::{drag_divider, split_sizes};
@@ -792,4 +793,51 @@ fn paint_drop_preview(ui: &Ui, preview: &DropPreview, hint_cache: &mut VoxyTextC
                 );
             }
         });
+}
+
+impl DockWorld {
+    pub fn show<S>(
+        &mut self,
+        ui: &mut Ui,
+        registry: &ComponentRegistry<S>,
+        state: &mut S,
+    ) -> Vec<DockEvent> {
+        voxy_common::alloc_scope!("show_dock");
+        self.begin_frame();
+        let root = self.root_space();
+        let mut ui_events = Vec::new();
+        {
+            let mut env = Env {
+                world: &mut *self,
+                registry,
+                state: &mut *state,
+                out: &mut ui_events,
+                depth: 0,
+            };
+            render_space(ui, root, &mut env);
+        }
+        let drag_events = finish_drag_frame(ui, self);
+        self.flush();
+
+        let mut all_events = self.take_events();
+        all_events.extend(drag_events);
+        all_events.extend(ui_events);
+
+        let mut forwarded = Vec::new();
+        for event in &all_events {
+            let host = match event {
+                DockEvent::Embedded { host, .. }
+                | DockEvent::Released { host, .. }
+                | DockEvent::DroppedOnSlot { host, .. } => *host,
+                _ => continue,
+            };
+            if let Some(comp) = self.component(host)
+                && let Some(behavior) = registry.get(comp.ty())
+            {
+                behavior.on_dock_event(&comp, event, &mut *state, &mut forwarded);
+            }
+        }
+        all_events.extend(forwarded);
+        all_events
+    }
 }

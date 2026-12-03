@@ -73,9 +73,41 @@ pub struct Hint {
 
 impl Hint {
     #[inline]
+    pub const fn neutral(text: &'static str) -> Self {
+        Self {
+            text: SharedStr::from_static(text),
+            tone: Tone::Neutral,
+        }
+    }
+
+    #[inline]
+    pub const fn allowed(text: &'static str) -> Self {
+        Self {
+            text: SharedStr::from_static(text),
+            tone: Tone::Allowed,
+        }
+    }
+
+    #[inline]
+    pub const fn denied(text: &'static str) -> Self {
+        Self {
+            text: SharedStr::from_static(text),
+            tone: Tone::Denied,
+        }
+    }
+
+    #[inline]
     pub const fn new_static(text: &'static str, tone: Tone) -> Self {
         Self {
             text: SharedStr::from_static(text),
+            tone,
+        }
+    }
+
+    #[inline]
+    pub fn new(text: impl Into<SharedStr>, tone: Tone) -> Self {
+        Self {
+            text: text.into(),
             tone,
         }
     }
@@ -88,9 +120,21 @@ pub enum Tone {
     Denied,
 }
 
+impl Tone {
+    #[inline]
+    pub const fn static_hint(self, text: &'static str) -> Hint {
+        match self {
+            Tone::Neutral => Hint::neutral(text),
+            Tone::Allowed => Hint::allowed(text),
+            Tone::Denied => Hint::denied(text),
+        }
+    }
+}
+
 /// Контекст для подсказки: кто тащится и куда.
 pub struct HintCx<'a> {
     pub payload: &'a DragPayload,
+    pub dragged: Option<ComponentRef>,
     pub host: &'a Component,
 }
 

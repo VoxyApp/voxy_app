@@ -54,6 +54,7 @@ pub struct DropPreview {
     pub intent: DropIntent,
     pub label: Option<Hint>,
     pub tone: Tone,
+    pub allowed: bool,
 }
 
 /// Результат операции — хозяин слота получает его в `on_dock_event`, shell маршрутизирует в шину.

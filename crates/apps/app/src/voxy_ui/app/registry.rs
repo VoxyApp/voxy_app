@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
-use voxy_common::str::SharedStr;
+use voxy_common::str::{SharedStr, shared};
 use voxy_dock::{
     AcceptRule, Caps, Component, ComponentBehavior, ComponentCx, ComponentRef, ComponentRegistry,
     ComponentType, DockEvent, DragPayload, DropPolicy, Embeddable, EmptyBehavior, Hint, OnReject,
@@ -72,7 +72,7 @@ static CHATS_SLOTS: [SlotSpec; 1] = [SlotSpec {
     policy: DropPolicy::Embed,
     on_reject: OnReject::FallThrough,
     max_children: None,
-    hint: |_| Hint::new_static("Встроить в список чатов", Tone::Allowed),
+    hint: |_| Hint::allowed("Встроить в список чатов"),
 }];
 
 impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
@@ -98,7 +98,7 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
         cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     ) {
         show_chats_screen(ui, cx);
-        DockRenderer::collect_chat_events(cx.env.state.app);
+        DockRenderer::collect_chat_events(cx.state().app);
     }
 }
 
@@ -116,7 +116,7 @@ static THREAD_SLOTS: [SlotSpec; 1] = [SlotSpec {
     policy: DropPolicy::Embed,
     on_reject: OnReject::FallThrough,
     max_children: Some(2),
-    hint: |_| Hint::new_static("Встроить плеер в чат", Tone::Allowed),
+    hint: |_| Hint::allowed("Встроить плеер в чат"),
 }];
 
 impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
@@ -136,7 +136,7 @@ impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
         self.title_cache
             .borrow_mut()
             .entry(c.r#ref.arg)
-            .or_insert_with(|| SharedStr::from(format!("Чат #{}", c.r#ref.arg)))
+            .or_insert_with(|| shared::format!("Чат #{}", c.r#ref.arg))
             .clone()
     }
     fn ui(
@@ -145,14 +145,16 @@ impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
         c: &mut Component,
         cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     ) {
+        let host_id = cx.host().id;
+
         let has_embedded = cx
             .env
             .world
-            .embed_space(c.id, SLOT_SIDE)
+            .embed_space(host_id, SLOT_SIDE)
             .and_then(|sp| cx.env.world.tree(sp))
             .is_some_and(|t| !t.is_empty());
         if has_embedded || cx.env.world.is_dragging() {
-            egui::Panel::bottom(egui::Id::new(("thread_side_slot", c.id)))
+            egui::Panel::bottom(egui::Id::new(("thread_side_slot", host_id)))
                 .resizable(true)
                 .default_size(120.0)
                 .min_size(36.0)
@@ -160,13 +162,10 @@ impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
                     cx.embed(ui, SLOT_SIDE);
                 });
         }
-        show_single_chat_thread_screen(
-            ui,
-            &mut cx.env.state.app.chats,
-            &mut cx.env.state.app.data,
-            c.r#ref.arg,
-        );
-        DockRenderer::collect_chat_events(cx.env.state.app);
+
+        let app = &mut cx.state().app;
+        show_single_chat_thread_screen(ui, &mut app.chats, &mut app.data, c.r#ref.arg);
+        DockRenderer::collect_chat_events(app);
     }
 }
 
@@ -179,11 +178,10 @@ static VOICE_SLOTS: [SlotSpec; 1] = [SlotSpec {
     on_reject: OnReject::FallThrough,
     max_children: None,
     hint: |cx| match cx.payload {
-        DragPayload::User(uid) => Hint {
-            text: SharedStr::from(format!("Пригласить #{uid} в звонок")),
-            tone: Tone::Allowed,
-        },
-        _ => Hint::new_static("Пригласить в звонок", Tone::Allowed),
+        DragPayload::User(uid) => {
+            Hint::new(shared::format!("Пригласить #{uid} в звонок"), Tone::Allowed)
+        }
+        _ => Hint::allowed("Пригласить в звонок"),
     },
 }];
 
@@ -212,16 +210,16 @@ impl ComponentBehavior<AppEnvState<'_>> for VoiceBehavior {
         let rect = ui.available_rect_before_wrap();
         cx.drop_area(ui, SLOT_PARTICIPANTS, rect);
 
-        let state = &mut cx.env.state;
-        state.app.voice.ui(
+        let env_state = cx.state();
+        env_state.app.voice.ui(
             ui,
-            state.media,
-            &mut state.app.data,
+            env_state.media,
+            &mut env_state.app.data,
             #[cfg(not(target_arch = "wasm32"))]
-            &mut state.app.camera,
+            &mut env_state.app.camera,
         );
-        if let Some(act) = state.app.voice.pending_nav.take() {
-            state.app.pending_nav = Some(act);
+        if let Some(act) = env_state.app.voice.pending_nav.take() {
+            env_state.app.pending_nav = Some(act);
         }
     }
     fn on_dock_event(
@@ -336,7 +334,7 @@ impl ComponentBehavior<AppEnvState<'_>> for GroupProfileBehavior {
         self.title_cache
             .borrow_mut()
             .entry(c.r#ref.arg)
-            .or_insert_with(|| SharedStr::from(format!("Группа #{}", c.r#ref.arg)))
+            .or_insert_with(|| shared::format!("Группа #{}", c.r#ref.arg))
             .clone()
     }
     fn ui(
@@ -425,7 +423,7 @@ impl ComponentBehavior<AppEnvState<'_>> for UiKitBehavior {
         _c: &mut Component,
         cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     ) {
-        cx.env.state.app.ui_kit.ui(ui);
+        cx.state().app.ui_kit.ui(ui);
     }
 }
 

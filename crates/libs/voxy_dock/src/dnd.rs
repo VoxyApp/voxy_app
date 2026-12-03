@@ -1,5 +1,3 @@
-//! Разрешение drag & drop после отрисовки кадра: приоритеты глубины, слотов и краёв панелей.
-
 use egui::Pos2;
 
 use crate::caps::*;
@@ -9,17 +7,16 @@ use crate::ops::*;
 use crate::payload::*;
 use crate::world::*;
 
-impl DockWorld {
-    /// Выбрать зону под курсором по итогам зарегистрированных `HitRegion` кадра:
-    /// 1. Отбрасываем зоны без курсора;
-    /// 2. Максимальная `depth` (вложенное пространство всегда «над» внешним);
-    /// 3. Внутри одной `depth` — `Slot` приоритетнее `PanelEdges`;
-    /// 4. Если слот отклонил payload: `OnReject::Block(msg)` → красная подсветка,
-    ///    `OnReject::FallThrough` → пропускаем слот и переходим к панели под ним.
-    pub fn resolve_drag(&mut self, pointer: Pos2) -> Option<DropPreview> {
-        let session = self.drag.as_ref()?;
+enum Verdict {
+    Use(DropPreview),
+    Skip,
+    Stop,
+}
 
-        // Очищаем буфер без освобождения выделенной capacity
+impl DockWorld {
+    pub fn resolve_drag(&mut self, pointer: Pos2) -> Option<DropPreview> {
+        let session = self.drag.clone()?;
+
         self.drag_candidates.clear();
         self.drag_candidates.extend(
             self.hits
@@ -32,7 +29,6 @@ impl DockWorld {
             return None;
         }
 
-        // Сортируем индексы по глубине (сверху вниз) и приоритету (Slot перед PanelEdges)
         self.drag_candidates.sort_unstable_by_key(|&idx| {
             let h = &self.hits[idx];
             let kind_rank = match h.kind {
@@ -42,118 +38,242 @@ impl DockWorld {
             (std::cmp::Reverse(h.depth), kind_rank)
         });
 
-        let dragged_comp = match session.payload {
-            DragPayload::Component(id) => self.component(id),
+        for i in 0..self.drag_candidates.len() {
+            let region = self.hits[self.drag_candidates[i]];
+            match self.verdict(&region, &session, pointer) {
+                Verdict::Use(preview) => return Some(preview),
+                Verdict::Skip => continue,
+                Verdict::Stop => return None,
+            }
+        }
+        None
+    }
+
+    fn denied(rect: egui::Rect, intent: DropIntent, message: &'static str) -> Verdict {
+        Verdict::Use(DropPreview {
+            rect,
+            intent,
+            label: Some(Hint::denied(message)),
+            tone: Tone::Denied,
+            allowed: false,
+        })
+    }
+
+    fn verdict(&self, region: &HitRegion, drag: &DragSession, pointer: Pos2) -> Verdict {
+        match region.kind {
+            HitKind::Slot { host, slot } => self.slot_verdict(region, host, slot, drag),
+            HitKind::PanelEdges { space, near } => {
+                self.panel_verdict(region, space, near, drag, pointer)
+            }
+        }
+    }
+
+    fn slot_verdict(
+        &self,
+        region: &HitRegion,
+        host: ComponentId,
+        slot: SlotName,
+        drag: &DragSession,
+    ) -> Verdict {
+        let Some(host_comp) = self.component(host) else {
+            return Verdict::Skip;
+        };
+        let caps = self.caps_or_default(host_comp.ty());
+        let Some(spec) = caps.slot(slot).copied() else {
+            return Verdict::Skip;
+        };
+        let dragged_ref = match drag.payload {
+            DragPayload::Component(id) => self.component(id).map(|c| c.r#ref),
             _ => None,
         };
 
-        // Итерируемся по индексам, не держа заимствование на self.drag_candidates
-        for i in 0..self.drag_candidates.len() {
-            let hit = self.hits[self.drag_candidates[i]];
+        if let (DragPayload::Component(id), SlotKind::Embed { .. }) = (drag.payload, spec.kind)
+            && self
+                .embed_space(host, slot)
+                .is_some_and(|sp| self.space_of(id) == Some(sp))
+        {
+            return Verdict::Skip;
+        }
 
-            match hit.kind {
-                HitKind::Slot { host, slot } => {
-                    let Some(host_comp) = self.component(host) else {
-                        continue;
-                    };
-                    let Ok(caps) = self.caps_for(host_comp.ty()) else {
-                        continue;
-                    };
-                    let Some(spec) = caps.slot(slot) else {
-                        continue;
-                    };
+        let res = match (spec.kind, spec.policy, drag.payload, dragged_ref) {
+            (SlotKind::Embed { .. }, DropPolicy::Embed, DragPayload::Component(id), Some(r)) => {
+                self.check_embed(r, Some(id), &host_comp, slot)
+                    .map(|_| DropIntent::Embed { host, slot })
+            }
+            (SlotKind::Embed { .. }, DropPolicy::Embed, _, _) => Err(DropError::NotAccepted),
+            _ => self
+                .check_slot_payload(drag.payload, dragged_ref, &host_comp, slot)
+                .map(|_| DropIntent::Notify { host, slot }),
+        };
 
-                    let check = match spec.policy {
-                        DropPolicy::Embed => match dragged_comp {
-                            Some(child) => self
-                                .check_embed(child.r#ref, Some(child.id), &host_comp, slot)
-                                .map(|_| ()),
-                            None => Err(DropError::NotAccepted),
-                        },
-                        DropPolicy::Notify | DropPolicy::Consume => self
-                            .check_slot_payload(
-                                session.payload,
-                                dragged_comp.map(|c| c.r#ref),
-                                &host_comp,
-                                slot,
-                            )
-                            .map(|_| ()),
-                    };
-
-                    match check {
-                        Ok(()) => {
-                            let hint = (spec.hint)(&HintCx {
-                                payload: &session.payload,
-                                host: &host_comp,
-                            });
-                            let intent = match spec.policy {
-                                DropPolicy::Embed => DropIntent::Embed { host, slot },
-                                DropPolicy::Notify | DropPolicy::Consume => {
-                                    DropIntent::Notify { host, slot }
-                                }
-                            };
-                            return Some(DropPreview {
-                                rect: hit.rect,
-                                intent,
-                                label: Some(hint),
-                                tone: Tone::Allowed,
-                            });
-                        }
-                        Err(_) => match spec.on_reject {
-                            OnReject::FallThrough => continue,
-                            OnReject::Block(msg) => {
-                                return Some(DropPreview {
-                                    rect: hit.rect,
-                                    intent: DropIntent::Notify { host, slot },
-                                    label: Some(Hint::new_static(msg, Tone::Denied)),
-                                    tone: Tone::Denied,
-                                });
-                            }
-                        },
-                    }
+        match res {
+            Ok(intent) => {
+                let hint = (spec.hint)(&HintCx {
+                    payload: &drag.payload,
+                    dragged: dragged_ref,
+                    host: &host_comp,
+                });
+                Verdict::Use(DropPreview {
+                    rect: region.rect,
+                    intent,
+                    tone: hint.tone,
+                    label: Some(hint),
+                    allowed: true,
+                })
+            }
+            Err(_) => match spec.on_reject {
+                OnReject::FallThrough => Verdict::Skip,
+                OnReject::Block(message) => {
+                    Self::denied(region.rect, DropIntent::Notify { host, slot }, message)
                 }
+            },
+        }
+    }
 
-                HitKind::PanelEdges { space, near } => {
-                    let DragPayload::Component(dragged_id) = session.payload else {
-                        continue;
-                    };
-                    if dragged_id == near {
-                        continue;
-                    }
-                    if let Some(child) = dragged_comp
-                        && self
-                            .check_space_accepts(space, child.r#ref, Some(child.id))
-                            .is_err()
-                    {
-                        continue;
-                    }
+    fn panel_verdict(
+        &self,
+        region: &HitRegion,
+        space: SpaceId,
+        near: ComponentId,
+        drag: &DragSession,
+        pointer: Pos2,
+    ) -> Verdict {
+        let DragPayload::Component(dragged) = drag.payload else {
+            return Verdict::Skip;
+        };
+        let (Some(tree), Some(dragged_comp)) = (self.tree(space), self.component(dragged)) else {
+            return Verdict::Skip;
+        };
+        let members = tree.panel_members(near);
+        let edge = edge_for_pointer(region.rect, pointer);
 
-                    let edge = edge_for_pointer(hit.rect, pointer);
-                    let rect = ghost_rect(hit.rect, edge);
-                    let (intent, label) = if edge == Edge::Center {
-                        (
-                            DropIntent::Tab { space, near },
-                            Some(Hint::new_static("Во вкладки", Tone::Neutral)),
-                        )
-                    } else {
-                        (DropIntent::Split { space, near, edge }, None)
-                    };
-                    return Some(DropPreview {
-                        rect,
-                        intent,
-                        label,
-                        tone: Tone::Neutral,
+        let target = if members.contains(&dragged) {
+            if members.len() == 1 || edge == Edge::Center {
+                return Verdict::Stop;
+            }
+            match members.iter().copied().find(|m| *m != dragged) {
+                Some(other) => other,
+                None => return Verdict::Stop,
+            }
+        } else {
+            near
+        };
+
+        let mut label = None;
+        let mut tone = Tone::Neutral;
+
+        if let Some(SpaceOwner::Host { component, slot }) = self.owner(space)
+            && self.space_of(dragged) != Some(space)
+            && let Some(host) = self.component(component)
+        {
+            match self.check_embed(dragged_comp.r#ref, Some(dragged), &host, slot) {
+                Ok(spec) => {
+                    let hint = (spec.hint)(&HintCx {
+                        payload: &drag.payload,
+                        dragged: Some(dragged_comp.r#ref),
+                        host: &host,
                     });
+                    tone = hint.tone;
+                    label = Some(hint);
+                }
+                Err(_) => {
+                    let spec = self.caps_or_default(host.ty()).slot(slot).copied();
+                    return match spec.map(|s| s.on_reject) {
+                        Some(OnReject::Block(message)) => Self::denied(
+                            region.rect,
+                            DropIntent::Tab {
+                                space,
+                                near: target,
+                            },
+                            message,
+                        ),
+                        _ => Verdict::Skip,
+                    };
                 }
             }
         }
 
-        None
+        let intent = if edge == Edge::Center {
+            DropIntent::Tab {
+                space,
+                near: target,
+            }
+        } else {
+            DropIntent::Split {
+                space,
+                near: target,
+                edge,
+            }
+        };
+
+        Verdict::Use(DropPreview {
+            rect: ghost_rect(region.rect, edge),
+            intent,
+            label,
+            tone,
+            allowed: true,
+        })
     }
 
-    /// Выполнить drop по вычисленному `preview`.
+    pub fn commit_preview(&mut self, preview: &DropPreview) {
+        if !preview.allowed {
+            return;
+        }
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
+        match (preview.intent, drag.payload) {
+            (DropIntent::Split { near, edge, .. }, DragPayload::Component(id)) => {
+                self.defer(DockOp::Move {
+                    what: Target::Id(id),
+                    to: MoveTo::Edge {
+                        near: Target::Id(near),
+                        edge,
+                        ratio: 0.5,
+                    },
+                });
+            }
+            (DropIntent::Tab { near, .. }, DragPayload::Component(id)) => {
+                self.defer(DockOp::Move {
+                    what: Target::Id(id),
+                    to: MoveTo::Edge {
+                        near: Target::Id(near),
+                        edge: Edge::Center,
+                        ratio: 0.5,
+                    },
+                });
+            }
+            (DropIntent::Embed { host, slot }, DragPayload::Component(id)) => {
+                self.defer(DockOp::Move {
+                    what: Target::Id(id),
+                    to: MoveTo::Slot {
+                        host: Target::Id(host),
+                        slot,
+                    },
+                });
+            }
+            (DropIntent::Notify { host, slot }, payload) => {
+                self.events.push(DockEvent::DroppedOnSlot {
+                    host,
+                    slot,
+                    payload,
+                });
+                let consume = self
+                    .component(host)
+                    .and_then(|c| self.caps_or_default(c.ty()).slot(slot).map(|s| s.policy))
+                    == Some(DropPolicy::Consume);
+                if let (true, DragPayload::Component(id)) = (consume, payload) {
+                    self.defer(DockOp::Close {
+                        what: Target::Id(id),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn commit(&mut self, preview: &DropPreview) -> Result<Vec<DockEvent>, DropError> {
-        if preview.tone == Tone::Denied {
+        if !preview.allowed || preview.tone == Tone::Denied {
             return Err(DropError::NotAccepted);
         }
         let session = self.drag.clone().ok_or(DropError::UnknownTarget)?;

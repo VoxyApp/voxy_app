@@ -4,6 +4,21 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::Arc;
 
+/// Форматирует строку и возвращает [`SharedStr`] (`Arc<str>` для непустых строк,
+/// [`SharedStr::EMPTY`] без аллокаций для пустой строки).
+///
+/// Доступен как `shared::format!(...)` за счёт реэкспорта скрытого `#[macro_export]`-макроса.
+/// Для константных строк без форматирования лучше использовать [`SharedStr::from_static`].
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __shared_str_format {
+    ($($arg:tt)*) => {
+        $crate::str::shared::SharedStr::from(::std::fmt::format(::core::format_args!($($arg)*)))
+    };
+}
+
+pub use crate::__shared_str_format as format;
+
 /// Строка с нулевой стоимостью для `&'static str` и O(1) клонированием (`Arc<str>`) для динамических строк.
 #[derive(Clone)]
 pub enum SharedStr {
@@ -17,6 +32,11 @@ impl SharedStr {
     #[inline]
     pub const fn from_static(s: &'static str) -> Self {
         Self::Static(s)
+    }
+
+    #[inline]
+    pub fn from_fmt(args: fmt::Arguments<'_>) -> Self {
+        Self::from(fmt::format(args))
     }
 
     #[inline]
@@ -189,6 +209,19 @@ mod tests {
             after.count.saturating_sub(before.count),
             after.bytes.saturating_sub(before.bytes),
         )
+    }
+
+    #[test]
+    fn shared_format_builds_shared_str() {
+        use crate::str::shared;
+
+        let id = 42u32;
+        let s = shared::format!("Пригласить #{id} в звонок");
+        assert_eq!(s.as_str(), "Пригласить #42 в звонок");
+
+        let empty = shared::format!("");
+        assert!(matches!(empty, SharedStr::Static("")));
+        assert!(empty.is_empty());
     }
 
     #[test]
