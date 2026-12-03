@@ -10,10 +10,12 @@
 #[cfg(test)]
 mod alloc_bench {
     use super::*;
-    use crate::alloc::tracker::{self, ScopeStat};
-    use crate::voxy_ui::app::{BENCH_SCENARIO_COUNT, VoxyApp, apply_bench_scenario, bench_scenario_label};
-    use crate::voxy_ui::{AppScreen, Component, ComponentKind, DockTree};
+    use crate::voxy_ui::{
+        VoxyApp,
+        bench::scenario::{self, BENCH_SCENARIO_COUNT},
+    };
     use lib_utils::time::Instant;
+    use voxy_common::alloc::tracker::{self, ScopeStat};
 
     struct ScreenReport {
         label: &'static str,
@@ -150,9 +152,9 @@ mod alloc_bench {
         let mut reports = Vec::new();
 
         for idx in 0..BENCH_SCENARIO_COUNT {
-            apply_bench_scenario(&mut app, idx);
+            scenario::apply(&mut app, idx);
             reports.push(measure_scenario(
-                bench_scenario_label(idx),
+                scenario::label(idx),
                 &mut app,
                 &ctx,
                 &raw_input,

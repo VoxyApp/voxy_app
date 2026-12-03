@@ -53,7 +53,7 @@ impl MessageViewStore {
         now: f64,
         width: f32,
     ) -> ViewFrame {
-        crate::alloc_scope!("dm::begin_view");
+        voxy_common::alloc_scope!("dm::begin_view");
         let conv = key.0;
         self.poll_history(chat_store, server_store, now);
         self.prune_message_views(frame);
@@ -127,7 +127,7 @@ impl MessageViewStore {
         key: ViewKey,
         frame: &mut ViewFrame,
     ) {
-        crate::alloc_scope!("dm::refresh_view");
+        voxy_common::alloc_scope!("dm::refresh_view");
         self.layout_message_view(chat_store, server_store, key, frame);
     }
 
@@ -180,7 +180,7 @@ impl MessageViewStore {
         key: ViewKey,
         report: ViewReport,
     ) -> bool {
-        crate::alloc_scope!("dm::end_view");
+        voxy_common::alloc_scope!("dm::end_view");
         let ViewReport {
             mut positions,
             offset,

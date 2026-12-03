@@ -26,7 +26,7 @@ pub fn draw_chat_conversation_pane(
     is_group: bool,
     members_count: usize,
 ) {
-    crate::alloc_scope!("feed::conv_pane");
+    voxy_common::alloc_scope!("feed::conv_pane");
     let initials: String = title.chars().take(2).collect();
     let pane_total_h = ui.available_height().max(140.0);
     let frame_margin: f32 = 10.0;

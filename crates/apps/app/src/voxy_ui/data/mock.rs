@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, ReactionKind, MessageAttachment};
-use lib_protocol::identifiers::{IdUuid, MessageId};
+use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, MessageAttachment, ReactionKind};
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
+use lib_protocol::identifiers::{IdUuid, MessageId};
 
 /// How many "imaginary" messages the scrollbar shows above loaded history
 /// while older messages still exist on the server.
@@ -48,8 +48,8 @@ pub struct SimpleRng {
 
 impl SimpleRng {
     pub fn new() -> Self {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let seed = lib_utils::time::SystemTime::now()
+            .duration_since(lib_utils::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0xDEAD_BEEF_CAFE_BABE);
         Self {

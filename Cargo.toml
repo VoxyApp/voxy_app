@@ -17,6 +17,8 @@ members = [
     "crates/libs/lib_thread",
     "crates/libs/lib_macros",
     "crates/libs/lib_models",
+    "crates/libs/voxy_common",
+    "crates/libs/voxy_dock",
 
     # -- Framework
     "crates/libs/service_framework",
@@ -80,6 +82,8 @@ lib_common = { path = "crates/libs/lib_common", default-features = false }
 lib_macros = { path = "crates/libs/lib_macros", default-features = false }
 lib_models = { path = "crates/libs/lib_models", default-features = false }
 service_framework = { path = "crates/libs/service_framework", default-features = false }
+voxy_dock = { path = "crates/libs/voxy_dock", default-features = false }
+voxy_common = { path = "crates/libs/voxy_common", default-features = false }
 
 # ─────────────────────────────────────────────────────────────
 # External repos (git-based)

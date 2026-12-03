@@ -133,14 +133,6 @@ pub fn take_frame_top_scopes(out: &mut [ScopeStat]) -> usize {
         .unwrap_or(0)
 }
 
-#[macro_export]
-macro_rules! alloc_scope {
-    ($name:expr) => {
-        #[cfg(debug_assertions)]
-        let _alloc_scope_guard = $crate::alloc::tracker::enter_scope($name);
-    };
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AllocSnapshot {
     pub count: u64,
@@ -153,6 +145,41 @@ pub fn snapshot() -> AllocSnapshot {
         count: ALLOC_COUNT.load(Ordering::Relaxed),
         bytes: ALLOC_BYTES.load(Ordering::Relaxed),
     }
+}
+
+pub fn measure_allocs<F: FnOnce()>(f: F) -> (u64, u64) {
+    // Прогреваем TLS текущего потока до начала замера
+    let before = thread_snapshot();
+    f();
+    let after = thread_snapshot();
+    (
+        after.count.saturating_sub(before.count),
+        after.bytes.saturating_sub(before.bytes),
+    )
+}
+
+pub fn measure_allocs_with_scopes<F: FnOnce()>(
+    f: F,
+    top_out: &mut [ScopeStat],
+) -> (u64, u64, usize) {
+    // Сбрасываем старые скоупы текущего потока и прогреваем TLS
+    let mut dummy = [ScopeStat {
+        name: "",
+        count: 0,
+        bytes: 0,
+    }; 1];
+    while take_frame_top_scopes(&mut dummy) > 0 {}
+
+    let before = thread_snapshot();
+    f();
+    let after = thread_snapshot();
+
+    let n = take_frame_top_scopes(top_out);
+    (
+        after.count.saturating_sub(before.count),
+        after.bytes.saturating_sub(before.bytes),
+        n,
+    )
 }
 
 #[inline]

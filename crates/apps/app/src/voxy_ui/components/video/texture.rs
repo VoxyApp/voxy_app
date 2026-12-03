@@ -34,7 +34,7 @@ impl VideoTexture {
     /// `true` — текстура обновилась; `false` — пустой кадр или
     /// неподдерживаемый формат (в этом случае текстура остаётся прежней).
     pub fn update(&mut self, ctx: &egui::Context, frame: &VideoFrame) -> bool {
-        crate::alloc_scope!("video::texture_update");
+        voxy_common::alloc_scope!("video::texture_update");
         let (w, h) = (frame.width as usize, frame.height as usize);
 
         if w == 0 || h == 0 {

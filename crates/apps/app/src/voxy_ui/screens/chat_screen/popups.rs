@@ -16,7 +16,7 @@ pub fn show_in_screen_user_popup(
     dm: &mut DataManager,
     theme: &VoxyTheme,
 ) {
-    crate::alloc_scope!("chat::user_popup");
+    voxy_common::alloc_scope!("chat::user_popup");
     let Some(mut popup) = dm.ui().inspected_user.clone() else {
         return;
     };
@@ -454,7 +454,7 @@ pub fn show_active_call_top_pill(
     dm: &mut DataManager,
     theme: &VoxyTheme,
 ) {
-    crate::alloc_scope!("chat::call_pill");
+    voxy_common::alloc_scope!("chat::call_pill");
     if !dm.call().call.active {
         return;
     }

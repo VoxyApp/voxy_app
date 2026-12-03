@@ -66,7 +66,7 @@ impl VoiceUiState {
         dm: &mut DataManager,
         #[cfg(not(target_arch = "wasm32"))] camera: &mut CameraUiState,
     ) {
-        crate::alloc_scope!("screen::voice");
+        voxy_common::alloc_scope!("screen::voice");
         let theme = VoxyTheme::current(ui);
 
         if dm.call().call.cam_setup_open {
@@ -467,7 +467,7 @@ pub fn show_user_inspector_window(
     dm: &mut DataManager,
     pending_nav: &mut Option<ScreenNavAction>,
 ) {
-    crate::alloc_scope!("screen::user_inspector");
+    voxy_common::alloc_scope!("screen::user_inspector");
     let Some(mut popup) = dm.ui().inspected_user.clone() else {
         return;
     };

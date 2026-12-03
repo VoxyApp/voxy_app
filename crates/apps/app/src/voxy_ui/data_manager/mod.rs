@@ -530,9 +530,7 @@ impl Default for DataManager {
             local_search_query: String::new(),
             local_file_chat_id: None,
             active_dialog_rect: None,
-            embedded_rects: FxHashMap::default(),
             pane_contexts: FxHashMap::default(),
-            active_surface_key: None,
             notifications: vec![
                 NotificationItem {
                     id: 1,

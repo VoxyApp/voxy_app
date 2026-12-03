@@ -1,0 +1,6 @@
+#!/bin/sh 
+if [ -z "$files" ]; then exit 0; fi 
+for f in $files; do 
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/hooks/recode_rs.ps1 "$f" 
+done 
+exit 0 

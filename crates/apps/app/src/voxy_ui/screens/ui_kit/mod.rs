@@ -208,7 +208,7 @@ fn section_card<R>(
 
 impl UiKitState {
     pub fn ui(&mut self, ui: &mut Ui) {
-        crate::alloc_scope!("screen::ui_kit");
+        voxy_common::alloc_scope!("screen::ui_kit");
         let theme = VoxyTheme::current(ui);
 
         Frame::new()

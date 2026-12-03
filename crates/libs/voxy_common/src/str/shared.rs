@@ -174,110 +174,14 @@ impl From<Cow<'static, str>> for SharedStr {
     }
 }
 
-impl From<SharedStr> for egui::WidgetText {
-    #[inline]
-    fn from(s: SharedStr) -> Self {
-        egui::WidgetText::from(s.as_str())
-    }
-}
-
-impl From<&SharedStr> for egui::WidgetText {
-    #[inline]
-    fn from(s: &SharedStr) -> Self {
-        egui::WidgetText::from(s.as_str())
-    }
-}
-
-impl From<SharedStr> for egui::RichText {
-    #[inline]
-    fn from(s: SharedStr) -> Self {
-        egui::RichText::new(s.as_str())
-    }
-}
-
-impl From<&SharedStr> for egui::RichText {
-    #[inline]
-    fn from(s: &SharedStr) -> Self {
-        egui::RichText::new(s.as_str())
-    }
-}
-
-/// Стековый строковый буфер фиксированной ёмкости для форматирования без аллокаций в куче.
-pub struct StackStr<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> Default for StackStr<N> {
-    #[inline]
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<const N: usize> StackStr<N> {
-    #[inline]
-    pub const fn new() -> Self {
-        Self {
-            buf: [0; N],
-            len: 0,
-        }
-    }
-
-    #[inline]
-    pub fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    #[inline]
-    pub fn as_str(&self) -> &str {
-        // Безопасно: записываем только валидный UTF-8 через fmt::Write
-        unsafe { std::str::from_utf8_unchecked(&self.buf[..self.len]) }
-    }
-}
-
-impl<const N: usize> Deref for StackStr<N> {
-    type Target = str;
-
-    #[inline]
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl<const N: usize> fmt::Write for StackStr<N> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        let rem = N - self.len;
-        let bytes = s.as_bytes();
-        let copy_len = if bytes.len() <= rem {
-            bytes.len()
-        } else {
-            let mut end = rem;
-            while end > 0 && !s.is_char_boundary(end) {
-                end -= 1;
-            }
-            end
-        };
-        self.buf[self.len..self.len + copy_len].copy_from_slice(&bytes[..copy_len]);
-        self.len += copy_len;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alloc::{self, tracker};
+    use crate::alloc;
     use rustc_hash::FxHashMap;
     use std::collections::HashSet;
-    use std::fmt::Write;
-    use std::sync::Mutex;
-
-    #[global_allocator]
-    static TEST_ALLOCATOR: alloc::tracker::CountingAllocator = alloc::tracker::CountingAllocator;
 
     fn measure_allocs<F: FnOnce()>(f: F) -> (u64, u64) {
-        // Прогреваем TLS текущего потока до начала замера
         let before = alloc::tracker::thread_snapshot();
         f();
         let after = alloc::tracker::thread_snapshot();
@@ -310,7 +214,7 @@ mod tests {
             assert_eq!(s3.as_str(), "Chats");
             assert_eq!(s4.as_str(), "Voice");
         });
-        assert_eq!(allocs, 0, "Static SharedStr не должен аллоцировать");
+        assert_eq!(allocs, 0);
         assert_eq!(bytes, 0);
     }
 
@@ -325,10 +229,7 @@ mod tests {
             assert_eq!(c3.as_str(), "user_message_payload_text");
         });
 
-        assert_eq!(
-            allocs, 0,
-            "Клонирование SharedStr::Shared должно только инкрементировать Arc"
-        );
+        assert_eq!(allocs, 0);
         assert_eq!(bytes, 0);
     }
 
@@ -344,29 +245,7 @@ mod tests {
             assert_eq!(map.get("missing"), None);
         });
 
-        assert_eq!(
-            allocs, 0,
-            "Поиск по &str через Borrow<str> не должен аллоцировать"
-        );
-        assert_eq!(bytes, 0);
-    }
-
-    #[test]
-    fn stack_str_formatting_does_not_allocate() {
-        let (allocs, bytes) = measure_allocs(|| {
-            let mut buf = StackStr::<64>::new();
-            write!(buf, "alloc: {}/s | frame: {:02}:{:02}", 0, 12, 34).unwrap();
-            assert_eq!(buf.as_str(), "alloc: 0/s | frame: 12:34");
-
-            buf.clear();
-            write!(buf, "unread: {}", 42).unwrap();
-            assert_eq!(buf.as_str(), "unread: 42");
-        });
-
-        assert_eq!(
-            allocs, 0,
-            "StackStr не должен обращаться к куче при форматировании"
-        );
+        assert_eq!(allocs, 0);
         assert_eq!(bytes, 0);
     }
 }

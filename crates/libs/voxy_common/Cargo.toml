@@ -1,0 +1,19 @@
+[package]
+name = "voxy_common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+alloc-profiling = []
+
+[lints]
+workspace = true
+
+[dependencies]
+egui = { version = "0.36.2", features = ["color-hex"] }
+rustc-hash = { workspace = true }
+lib_utils = { workspace = true }
+
+[dev-dependencies]

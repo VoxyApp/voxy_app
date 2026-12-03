@@ -16,7 +16,7 @@ pub fn draw_message_bubble(
     msg: &ChatMessageItem,
     theme: &VoxyTheme,
 ) -> Option<ReactionKind> {
-    crate::alloc_scope!("feed::bubble");
+    voxy_common::alloc_scope!("feed::bubble");
     let mut toggled_kind = None;
     let max_bubble_w = (ui.available_width() * 0.72).clamp(200.0, 480.0);
     let align = if msg.is_own { Align::Max } else { Align::Min };
@@ -248,7 +248,7 @@ pub fn draw_message_bubble(
 }
 
 pub fn render_rich_message_text(ui: &mut Ui, dm: &mut DataManager, text: &str, theme: &VoxyTheme) {
-    crate::alloc_scope!("feed::rich_text");
+    voxy_common::alloc_scope!("feed::rich_text");
     let my_handle = dm
         .auth()
         .profile

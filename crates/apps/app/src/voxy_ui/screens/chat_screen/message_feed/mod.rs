@@ -21,7 +21,7 @@ pub fn draw_message_feed(
     ctx_num_id: u64,
     is_server_channel: bool,
 ) {
-    crate::alloc_scope!("feed::draw");
+    voxy_common::alloc_scope!("feed::draw");
     let key: ViewKey = (conv, ctx_num_id);
     let pass = ui.ctx().cumulative_pass_nr();
     let now = ui.input(|i| i.time);

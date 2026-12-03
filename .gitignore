@@ -1,5 +1,6 @@
 # -- Base
 .*
+!.gitattributes
 !.gitignore
 !.github
 

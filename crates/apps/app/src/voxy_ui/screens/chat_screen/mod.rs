@@ -71,7 +71,7 @@ impl Default for ChatsScreenState {
 }
 
 pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut DataManager) {
-    crate::alloc_scope!("chat::screen");
+    voxy_common::alloc_scope!("chat::screen");
     let theme = VoxyTheme::current(ui);
     state.selected_chat_id = state.main_chats_selected_id;
 
@@ -207,9 +207,6 @@ pub fn show_single_chat_thread_screen(
     dm: &mut DataManager,
     chat_id: u64,
 ) {
-    let _pane_r = ui.max_rect();
-    let _surf_key = format!("chat_thread_{chat_id}");
-    dm.ui().register_embedded_surface(&_surf_key, _pane_r, None);
     let theme = VoxyTheme::current(ui);
     let _ = dm.ui().green_outline_chat_id;
     let prev_selected_chat_id = state.selected_chat_id;

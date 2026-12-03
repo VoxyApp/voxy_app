@@ -11,6 +11,15 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[[bench]]
+name = "dock_scenarios"
+harness = false
+required-features = ["alloc-profiling"]
+
+[features]
+default = ["alloc-profiling"]
+alloc-profiling = ["voxy_common/alloc-profiling", "voxy_dock/alloc-profiling"]
+
 [dependencies]
 # -- My Libs
 grapple_utils = { workspace = true }
@@ -27,6 +36,8 @@ lib_transport = { workspace = true }
 lib_crypto = { workspace = true }
 lib_token = { workspace = true }
 lib_utils = { workspace = true }
+voxy_dock = { workspace = true, default-features = false }
+voxy_common = { workspace = true, default-features = false }
 
 # -- Async
 # futures removed (unused per cargo-machete)
@@ -76,4 +87,5 @@ web-sys = { version = "0.3", features = [
 
 [dev-dependencies]
 anyhow = { workspace = true }
+criterion = { workspace = true }
 virtualcam = "1"

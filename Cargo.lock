@@ -342,6 +342,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
+ "criterion",
  "derive_more",
  "eframe",
  "egui",
@@ -363,6 +364,8 @@ dependencies = [
  "tracing-subscriber",
  "tracing-wasm",
  "virtualcam",
+ "voxy_common",
+ "voxy_dock",
  "web-sys",
 ]
 
@@ -8283,6 +8286,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "voxy_common"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "lib_utils",
+ "rustc-hash 2.1.3",
+]
+
+[[package]]
+name = "voxy_dock"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "voxy_common",
 ]
 
 [[package]]

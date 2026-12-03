@@ -1,7 +1,9 @@
 use crate::alloc::tracker::{self, AllocSnapshot, ScopeStat};
-use crate::shared_str::StackStr;
+use crate::str::StackStr;
 use lib_utils::time::Instant;
 use std::fmt::Write;
+
+pub const TOP_SCOPES: usize = 15;
 
 /// Simple RGBA colors for the HUD, independent of voxy_ui::theme to avoid
 /// a module cycle (alloc ↔ voxy_ui).
@@ -9,7 +11,7 @@ fn hud_color(green: u8, red: u8, amber: u8) -> egui::Color32 {
     egui::Color32::from_rgb(green, red, amber)
 }
 
-pub(crate) struct AllocHudState {
+pub struct AllocHudState {
     frame_start: AllocSnapshot,
     frame_start_instant: Instant,
     last_frame_ms: f64,
@@ -23,7 +25,7 @@ pub(crate) struct AllocHudState {
     fps: f64,
     allocs_per_sec: f64,
     kb_per_sec: f64,
-    top_scopes: [ScopeStat; 5],
+    top_scopes: [ScopeStat; TOP_SCOPES],
     top_len: usize,
     visible: bool,
     expanded: bool,
@@ -49,7 +51,7 @@ impl Default for AllocHudState {
                 name: "",
                 count: 0,
                 bytes: 0,
-            }; 5],
+            }; TOP_SCOPES],
             top_len: 0,
             visible: true,
             expanded: true,
@@ -60,7 +62,7 @@ impl Default for AllocHudState {
 impl AllocHudState {
     /// Вызывать первой строкой `eframe::App::logic`.
     #[inline]
-    pub(crate) fn begin_frame(&mut self, now_secs: f64) {
+    pub fn begin_frame(&mut self, now_secs: f64) {
         let mut dummy = [ScopeStat {
             name: "",
             count: 0,
@@ -75,12 +77,12 @@ impl AllocHudState {
         }
     }
 
-    pub(crate) fn set_visible(&mut self, visible: bool) {
+    pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
     }
 
     /// Вызывать последней строкой `eframe::App::ui` (перед `return` в auth и в конце метода).
-    pub(crate) fn end_frame_and_draw(&mut self, ctx: &egui::Context, now_secs: f64) {
+    pub fn end_frame_and_draw(&mut self, ctx: &egui::Context, now_secs: f64) {
         if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::A)) {
             self.visible = !self.visible;
         }

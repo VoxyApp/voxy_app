@@ -18,7 +18,7 @@ pub fn show_chat_list_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
-    crate::alloc_scope!("chat::list_col");
+    voxy_common::alloc_scope!("chat::list_col");
     super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
     ui.horizontal(|ui| {
@@ -142,7 +142,7 @@ pub fn show_servers_list_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
-    crate::alloc_scope!("chat::servers_col");
+    voxy_common::alloc_scope!("chat::servers_col");
     super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
     ui.horizontal(|ui| {
@@ -558,7 +558,7 @@ pub fn show_server_channel_dialog_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
-    crate::alloc_scope!("chat::channel_col");
+    voxy_common::alloc_scope!("chat::channel_col");
     let Some(srv_idx) = dm.server().selected_server_index() else {
         Frame::new()
             .fill(theme.bg_surface)
@@ -643,11 +643,7 @@ pub fn show_active_dialog_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
-    crate::alloc_scope!("chat::dialog_col");
-    let _pane_r = ui.max_rect();
-    let _cid = state.selected_chat_id.unwrap_or(0);
-    let _surf_key = format!("dialog_col_{_cid}_{}", ui.id().value());
-    dm.ui().register_embedded_surface(&_surf_key, _pane_r, None);
+    voxy_common::alloc_scope!("chat::dialog_col");
     let Some(chat_id) = state.selected_chat_id else {
         Frame::new()
             .fill(theme.bg_surface)

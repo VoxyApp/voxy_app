@@ -1,0 +1,23 @@
+[package]
+name = "voxy_dock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["serde"]
+alloc-profiling = ["voxy_common/alloc-profiling"]
+serde = ["dep:serde"]
+
+[lints]
+workspace = true
+
+[dependencies]
+voxy_common = { workspace = true, default-features = false }
+
+rustc-hash = { workspace = true }
+egui = { version = "0.36.2", features = ["color-hex"] }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
