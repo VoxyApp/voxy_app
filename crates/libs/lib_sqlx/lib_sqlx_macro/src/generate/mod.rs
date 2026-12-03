@@ -13,6 +13,7 @@ mod domain;
 mod find_filtered;
 mod methods;
 mod new_model;
+mod scoped;
 mod sql;
 mod update_model;
 
@@ -40,6 +41,13 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream> {
         &collected.pk_indices,
         &attrs,
     )?;
+    let scoped = scoped::generate(
+        &struct_ident,
+        &collected.fields,
+        &collected.pk_indices,
+        &attrs,
+        methods.clone(),
+    )?;
     let accessors = accessors::generate(&struct_ident, &collected.fields)?;
 
     #[cfg(feature = "filter")]
@@ -58,6 +66,7 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream> {
     let filtered = quote! {};
 
     Ok(quote! {
+        #scoped
         #new_model
         #update_model
         #domain_impl
@@ -182,6 +191,173 @@ mod tests {
         assert!(sql::count_in_scope(Sq, "items", f, 0).ends_with(r#"WHERE "tenant_id" = ?1"#));
         assert_eq!(Sq.identifier("literal$1"), r#""literal$1""#);
         assert_eq!(Sq.table("main.items"), r#""main"."items""#);
+        Ok(())
+    }
+    #[test]
+    fn scoped_capabilities_are_private_and_have_no_scope_argument() -> Result<()> {
+        for backend in ["postgres", "sqlite"] {
+            for partial in [false, true] {
+                let extra = if partial {
+                    quote! { #[repo(partial, domain(Domain))] }
+                } else {
+                    quote! {}
+                };
+                let domain = if partial {
+                    quote! { #[domain] }
+                } else {
+                    quote! {}
+                };
+                let input = syn::parse2(quote! {
+                    #[table("items")] #[pk(tenant_id, id)]
+                    #[repo(backend = #backend, scoped)] #extra
+                    struct Row {
+                        #[db_type(Tenant)] tenant_id: i64,
+                        id: i64,
+                        #domain #[unique] name: String,
+                        #[index] value: i64,
+                    }
+                })?;
+                let expanded = expand(input)?;
+                let text = expanded.to_string();
+                assert!(!text.contains("E : Clone"));
+                assert!(!text.contains("E : Copy"));
+                let file: syn::File = syn::parse2(expanded)?;
+                let mut found = false;
+                let mut count = 0;
+                for item in file.items {
+                    match item {
+                        syn::Item::Struct(item) if item.ident == "ScopedRow" => {
+                            found = true;
+                            assert!(item
+                                .fields
+                                .iter()
+                                .all(|f| matches!(f.vis, syn::Visibility::Inherited)));
+                        }
+                        syn::Item::Impl(item) => {
+                            let ty = &item.self_ty;
+                            if !quote! { #ty }.to_string().starts_with("ScopedRow") {
+                                continue;
+                            }
+                            for member in item.items {
+                                let syn::ImplItem::Fn(method) = member else {
+                                    continue;
+                                };
+                                let name = method.sig.ident.to_string();
+                                assert!(!matches!(
+                                    name.as_str(),
+                                    "executor" | "into_inner" | "find_all" | "find_filtered"
+                                ));
+                                assert!(!name.ends_with("_raw"));
+                                if method.sig.asyncness.is_none() {
+                                    continue;
+                                }
+                                count += 1;
+                                assert!(matches!(
+                                    method.sig.inputs.first(),
+                                    Some(syn::FnArg::Receiver(_))
+                                ));
+                                for arg in method.sig.inputs.iter().skip(1) {
+                                    let syn::FnArg::Typed(arg) = arg else {
+                                        panic!("unexpected receiver")
+                                    };
+                                    let pat = &arg.pat;
+                                    assert_ne!(quote! { #pat }.to_string(), "tenant_id");
+                                    assert_ne!(quote! { #pat }.to_string(), "pool");
+                                }
+                                let body = &method.block;
+                                let body = quote! { #body }.to_string();
+                                if matches!(name.as_str(), "insert" | "update") {
+                                    assert!(body.contains("scope mismatch"));
+                                    assert!(body.find("scope mismatch") < body.find(". await"));
+                                } else {
+                                    assert!(body.contains("self . scope"));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(found);
+                assert_eq!(count, if partial { 8 } else { 9 });
+            }
+        }
+        let input = syn::parse_quote! {
+            #[table("items")] #[pk(id)] #[repo(scoped)] struct Row { id: i64 }
+        };
+        assert!(expand(input).is_err());
+        Ok(())
+    }
+    #[test]
+    fn scoped_field_names_follow_columns_and_domain_renames_do_not_alias_sql() -> Result<()> {
+        for backend in ["postgres", "sqlite"] {
+            let input = syn::parse2(quote! {
+                #[table("items")] #[pk(tenant_id, id)]
+                #[repo(backend = #backend, scoped, domain(Domain))]
+                struct Row {
+                    tenant_id: i64,
+                    id: i64,
+                    #[domain(rename = "display_name")] #[unique] name: String,
+                    #[domain(rename = "display_value")] #[index] value: i64,
+                }
+            })?;
+            let attrs = parse_repo_attrs(&input)?;
+            let mut collected = collect(&input, &attrs)?;
+            assert_eq!(collected.fields[2].column_name, "name");
+            assert_eq!(collected.fields[3].column_name, "value");
+            let expanded = expand(input)?;
+            let text = expanded.to_string();
+            assert!(text.contains("display_name :"));
+            assert!(text.contains("display_value :"));
+            assert!(!text.contains("fn find_by_display_name"));
+            assert!(!text.contains("fn find_all_by_display_value"));
+            // No column-rename attribute exists today. Exercise the generator's
+            // independent column metadata so its two method surfaces cannot drift.
+            collected.fields[2].column_name = "stored_name".into();
+            collected.fields[3].column_name = "stored_value".into();
+            let model = syn::parse_quote!(Row);
+            let methods = methods::generate(
+                &model,
+                "items",
+                &collected.fields,
+                &collected.pk_indices,
+                &attrs,
+            )?;
+            let scoped = scoped::generate(
+                &model,
+                &collected.fields,
+                &collected.pk_indices,
+                &attrs,
+                methods,
+            )?;
+            let file: syn::File = syn::parse2(scoped)?;
+            let mut names = Vec::new();
+            for item in file.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                for member in item.items {
+                    let syn::ImplItem::Fn(method) = member else {
+                        continue;
+                    };
+                    if method.sig.asyncness.is_some() {
+                        names.push(method.sig.ident.to_string());
+                        let body = &method.block;
+                        let body = quote! { #body }.to_string();
+                        if method.sig.ident == "find_by_stored_name" {
+                            assert!(body.contains("Row :: find_by_stored_name (self . executor , self . scope , name)"));
+                        }
+                        if method.sig.ident == "find_all_by_stored_value" {
+                            assert!(body.contains("Row :: find_all_by_stored_value (self . executor , self . scope , value)"));
+                        }
+                    }
+                }
+            }
+            assert!(names.iter().any(|name| name == "find_by_stored_name"));
+            assert!(names.iter().any(|name| name == "find_all_by_stored_value"));
+            assert!(!names
+                .iter()
+                .any(|name| name == "find_by_name" || name == "find_all_by_value"));
+        }
         Ok(())
     }
 }

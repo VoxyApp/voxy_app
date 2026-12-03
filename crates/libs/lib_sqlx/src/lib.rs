@@ -20,7 +20,30 @@
 //!
 //! **An executor is not tenant authorization.** Public `find_all` and raw SQL
 //! remain unscoped for compatibility. Callers must authorize tenant IDs and
-//! choose scoped APIs; no tenant-bound context or automatic RLS is introduced.
+//! choose scoped APIs. No automatic RLS is introduced.
+//!
+//! Opt in with `#[repo(scoped)]` on a composite-PK repository, then call
+//! `Model::scoped(executor, authorized_scope)` to obtain `ScopedModel`. The
+//! context has private fields and no executor accessor. Operations consume it;
+//! use `context.reborrow().find_by_pk(id).await` for repeated operations. Pool
+//! contexts accept `&pool`; connections and transactions accept `&mut connection`
+//! and `&mut *transaction`. No executor Clone/Copy bound is imposed. Reborrowing
+//! copies only the scope (domain scope types must be Copy; string scopes borrow).
+//!
+//! Supported bound methods: `find_by_pk`, `exists_by_pk`, `delete_by_pk`,
+//! `find_all_in_scope`, `count_in_scope`, annotated `find_by_<field>` and
+//! `find_all_by_<field>`, plus `insert` and `update` when generated for the model.
+//! Reads retain domain projection behavior. Mutations accept existing New/Update
+//! payloads and reject a scope mismatch with `sqlx::Error::InvalidArgument` before
+//! executing SQL (database representations must support equality). No raw-row
+//! variants, unscoped `find_all`, or arbitrary SQL filter/order callbacks are
+//! exposed on the context. Such callbacks can change WHERE semantics and are
+//! deliberately not part of this narrow capability API.
+//!
+//! Scope authorization and database constraints/triggers remain the application
+//! responsibility. Pass only the scoped context across the UI boundary, not the
+//! executor or constructors. Private fields are a Rust module privacy boundary,
+//! not a sandbox against code inside the model module or holders of raw SQL access.
 //! One SQLx macro compilation context targets one database URL; compiling both
 //! backends' checked repositories together requires appropriate offline metadata.
 //!

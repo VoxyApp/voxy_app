@@ -28,7 +28,7 @@ mod tests {
     #[derive(Debug, Clone, sqlx::FromRow, Repo)]
     #[table("items")]
     #[pk(tenant_id, id)]
-    #[repo(backend = "sqlite")]
+    #[repo(backend = "sqlite", scoped)]
     struct Item {
         #[db_type(Tenant)]
         tenant_id: i64,
@@ -58,7 +58,7 @@ mod tests {
     #[derive(Debug, Clone, sqlx::FromRow, Repo)]
     #[table("items")]
     #[pk(tenant_id, id)]
-    #[repo(backend = "sqlite", domain(Domain), partial)]
+    #[repo(backend = "sqlite", domain(Domain), partial, scoped)]
     struct Projection {
         #[db_type(Tenant)]
         tenant_id: i64,
@@ -256,6 +256,351 @@ mod tests {
             .await?
             .ok_or(sqlx::Error::RowNotFound)?;
         assert_eq!((generated.id, generated.name.as_str()), (id, "generated"));
+        Ok(())
+    }
+    #[tokio::test]
+    async fn bound_scope_rejects_spoofing_and_reborrows_transactions() -> sqlx::Result<()> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::raw_sql(include_str!("../schema.sql"))
+            .execute(&pool)
+            .await?;
+        let mut one = Item::scoped(&pool, Tenant(1));
+        let mut two = Item::scoped(&pool, Tenant(2));
+        one.reborrow()
+            .insert(NewItem {
+                tenant_id: Tenant(1),
+                id: 7,
+                name: "same",
+                value: 10,
+            })
+            .await?;
+        two.reborrow()
+            .insert(NewItem {
+                tenant_id: Tenant(2),
+                id: 7,
+                name: "same",
+                value: 20,
+            })
+            .await?;
+        assert_eq!(
+            one.reborrow().find_by_pk(7).await?.map(|r| r.value),
+            Some(10)
+        );
+        assert_eq!(
+            two.reborrow().find_by_name("same").await?.map(|r| r.value),
+            Some(20)
+        );
+        assert!(one.reborrow().find_all_by_value(20).await?.is_empty());
+        assert_eq!(one.reborrow().count_in_scope().await?, 1);
+        assert_eq!(two.reborrow().find_all_in_scope().await?.len(), 1);
+        assert!(one.reborrow().exists_by_pk(7).await?);
+        assert!(matches!(
+            one.reborrow()
+                .insert(NewItem {
+                    tenant_id: Tenant(2),
+                    id: 8,
+                    name: "spoof",
+                    value: 99
+                })
+                .await,
+            Err(sqlx::Error::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            one.reborrow()
+                .update(UpdateItem {
+                    tenant_id: Tenant(2),
+                    id: 7,
+                    name: "spoof",
+                    value: 99
+                })
+                .await,
+            Err(sqlx::Error::InvalidArgument(_))
+        ));
+        assert_eq!(
+            two.reborrow().find_by_pk(7).await?.map(|r| r.value),
+            Some(20)
+        );
+        assert!(!two.reborrow().exists_by_pk(8).await?);
+        assert!(!Item::scoped(&pool, Tenant(3)).delete_by_pk(7).await?);
+        let mut tx = pool.begin().await?;
+        {
+            let mut bound = Item::scoped(&mut *tx, Tenant(1));
+            assert!(
+                bound
+                    .reborrow()
+                    .update(UpdateItem {
+                        tenant_id: Tenant(1),
+                        id: 7,
+                        name: "changed",
+                        value: 11
+                    })
+                    .await?
+            );
+            assert_eq!(
+                bound.reborrow().find_by_pk(7).await?.map(|r| r.value),
+                Some(11)
+            );
+            bound
+                .reborrow()
+                .insert(NewItem {
+                    tenant_id: Tenant(1),
+                    id: 8,
+                    name: "temporary",
+                    value: 30,
+                })
+                .await?;
+            assert_eq!(bound.reborrow().count_in_scope().await?, 2);
+            assert!(bound.reborrow().delete_by_pk(7).await?);
+            assert!(!bound.reborrow().exists_by_pk(7).await?);
+        }
+        tx.rollback().await?;
+        assert_eq!(
+            one.reborrow().find_by_pk(7).await?.map(|r| r.value),
+            Some(10)
+        );
+        assert!(!one.reborrow().exists_by_pk(8).await?);
+        let mut connection = pool.acquire().await?;
+        {
+            let mut bound = Item::scoped(&mut *connection, Tenant(2));
+            assert_eq!(bound.reborrow().count_in_scope().await?, 1);
+            assert!(bound.reborrow().delete_by_pk(7).await?);
+            assert_eq!(bound.reborrow().count_in_scope().await?, 0);
+        }
+        drop(connection);
+        assert_eq!(one.reborrow().count_in_scope().await?, 1);
+        assert_eq!(
+            Projection::scoped(&pool, Tenant(1)).find_by_pk(7).await?,
+            Some(Domain {
+                name: "same".into()
+            })
+        );
+        Ok(())
+    }
+    #[derive(Debug, Clone, sqlx::FromRow, Repo)]
+    #[table("text_scopes")]
+    #[pk(tenant_id, id)]
+    #[repo(backend = "sqlite", scoped)]
+    struct TextScope {
+        tenant_id: String,
+        id: i64,
+        name: String,
+    }
+
+    #[derive(Debug, Clone, sqlx::FromRow, Repo)]
+    #[table("optional_scopes")]
+    #[pk(tenant_id, id)]
+    #[repo(backend = "sqlite", scoped)]
+    struct OptionalScope {
+        tenant_id: Option<String>,
+        id: i64,
+        name: String,
+    }
+
+    #[derive(Debug, Clone, sqlx::FromRow, Repo)]
+    #[table("blob_scopes")]
+    #[pk(tenant_id, id)]
+    #[repo(backend = "sqlite", scoped)]
+    struct BlobScope {
+        tenant_id: Vec<u8>,
+        id: i64,
+        name: String,
+    }
+
+    #[tokio::test]
+    async fn scope_guards_preserve_borrowed_and_owned_database_values() -> sqlx::Result<()> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::raw_sql(include_str!("../schema.sql"))
+            .execute(&pool)
+            .await?;
+
+        {
+            let mut bound = TextScope::scoped(&pool, "one");
+            bound
+                .reborrow()
+                .insert(NewTextScope {
+                    tenant_id: "one",
+                    id: 7,
+                    name: "original",
+                })
+                .await?;
+            assert!(
+                bound
+                    .reborrow()
+                    .update(UpdateTextScope {
+                        tenant_id: "one",
+                        id: 7,
+                        name: "changed"
+                    })
+                    .await?
+            );
+            assert_eq!(
+                bound.reborrow().find_by_pk(7).await?.map(|row| {
+                    assert_eq!(row.id, 7);
+                    assert_eq!(row.tenant_id, "one");
+                    row.name
+                }),
+                Some("changed".into())
+            );
+            assert!(matches!(
+                bound
+                    .reborrow()
+                    .insert(NewTextScope {
+                        tenant_id: "two",
+                        id: 8,
+                        name: "spoof"
+                    })
+                    .await,
+                Err(sqlx::Error::InvalidArgument(_))
+            ));
+            assert!(matches!(
+                bound
+                    .reborrow()
+                    .update(UpdateTextScope {
+                        tenant_id: "two",
+                        id: 7,
+                        name: "spoof"
+                    })
+                    .await,
+                Err(sqlx::Error::InvalidArgument(_))
+            ));
+            assert_eq!(bound.reborrow().count_in_scope().await?, 1);
+            assert_eq!(TextScope::scoped(&pool, "two").count_in_scope().await?, 0);
+        }
+
+        {
+            let mut bound = OptionalScope::scoped(&pool, Some("one"));
+            bound
+                .reborrow()
+                .insert(NewOptionalScope {
+                    tenant_id: Some("one"),
+                    id: 7,
+                    name: "original",
+                })
+                .await?;
+            assert!(
+                bound
+                    .reborrow()
+                    .update(UpdateOptionalScope {
+                        tenant_id: Some("one"),
+                        id: 7,
+                        name: "changed"
+                    })
+                    .await?
+            );
+            assert_eq!(
+                bound.reborrow().find_by_pk(7).await?.map(|row| {
+                    assert_eq!(row.id, 7);
+                    assert_eq!(row.tenant_id.as_deref(), Some("one"));
+                    row.name
+                }),
+                Some("changed".into())
+            );
+            assert!(matches!(
+                bound
+                    .reborrow()
+                    .insert(NewOptionalScope {
+                        tenant_id: Some("two"),
+                        id: 8,
+                        name: "spoof"
+                    })
+                    .await,
+                Err(sqlx::Error::InvalidArgument(_))
+            ));
+            assert!(matches!(
+                bound
+                    .reborrow()
+                    .update(UpdateOptionalScope {
+                        tenant_id: Some("two"),
+                        id: 7,
+                        name: "spoof"
+                    })
+                    .await,
+                Err(sqlx::Error::InvalidArgument(_))
+            ));
+            assert_eq!(bound.reborrow().count_in_scope().await?, 1);
+            assert_eq!(
+                OptionalScope::scoped(&pool, Some("two"))
+                    .count_in_scope()
+                    .await?,
+                0
+            );
+        }
+
+        {
+            let mut bound = BlobScope::scoped(&pool, b"one".as_slice());
+            bound
+                .reborrow()
+                .insert(NewBlobScope {
+                    tenant_id: b"one".as_slice(),
+                    id: 7,
+                    name: "original",
+                })
+                .await?;
+            assert!(
+                bound
+                    .reborrow()
+                    .update(UpdateBlobScope {
+                        tenant_id: b"one".as_slice(),
+                        id: 7,
+                        name: "changed"
+                    })
+                    .await?
+            );
+            assert_eq!(
+                bound.reborrow().find_by_pk(7).await?.map(|row| {
+                    assert_eq!(row.id, 7);
+                    assert_eq!(row.tenant_id.as_slice(), b"one");
+                    row.name
+                }),
+                Some("changed".into())
+            );
+            assert!(matches!(
+                bound
+                    .reborrow()
+                    .insert(NewBlobScope {
+                        tenant_id: b"two".as_slice(),
+                        id: 8,
+                        name: "spoof"
+                    })
+                    .await,
+                Err(sqlx::Error::InvalidArgument(_))
+            ));
+            assert!(matches!(
+                bound
+                    .reborrow()
+                    .update(UpdateBlobScope {
+                        tenant_id: b"two".as_slice(),
+                        id: 7,
+                        name: "spoof"
+                    })
+                    .await,
+                Err(sqlx::Error::InvalidArgument(_))
+            ));
+            assert_eq!(bound.reborrow().count_in_scope().await?, 1);
+            assert_eq!(
+                BlobScope::scoped(&pool, b"two".as_slice())
+                    .count_in_scope()
+                    .await?,
+                0
+            );
+        }
+
+        assert!(matches!(
+            OptionalScope::scoped(&pool, None)
+                .insert(NewOptionalScope {
+                    tenant_id: Some("one"),
+                    id: 9,
+                    name: "spoof"
+                })
+                .await,
+            Err(sqlx::Error::InvalidArgument(_))
+        ));
         Ok(())
     }
 }
