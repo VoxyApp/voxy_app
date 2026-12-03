@@ -55,6 +55,32 @@ mod message_view_tests {
     }
 
     #[test]
+    fn editing_a_message_invalidates_heights_in_all_ten_views() {
+        let mut dm = DataManager::default();
+        let frames: Vec<_> = (0..10)
+            .map(|pane| dm.begin_message_view((CHAT, pane), 1, 0.0, 500.0))
+            .collect();
+        let original = frames[0].messages().last().unwrap();
+        let id = original.id;
+        let old_text = original.text.clone();
+        for (pane, frame) in frames.iter().enumerate() {
+            assert!(Arc::ptr_eq(original, frame.messages().last().unwrap()));
+            dm.record_heights((CHAT, pane as u64), &[(id, 100.0)]);
+            assert!(dm.is_height_known((CHAT, pane as u64), id));
+        }
+
+        assert!(dm.update_message(CHAT, id, |message| message.text = "edited".into()));
+        assert_eq!(original.text, old_text, "old snapshots remain immutable");
+        for pane in 0..10 {
+            assert!(!dm.is_height_known((CHAT, pane), id));
+            let frame = dm.begin_message_view((CHAT, pane), 2, 0.0, 500.0);
+            let updated = frame.messages().last().unwrap();
+            assert_eq!(updated.text, "edited");
+            assert!(!Arc::ptr_eq(original, updated));
+        }
+    }
+
+    #[test]
     fn first_open_shows_newest_page_and_pretends_there_is_more() {
         let mut dm = DataManager::default();
         let frame = dm.begin_message_view(KEY, 1, 0.0, 500.0);

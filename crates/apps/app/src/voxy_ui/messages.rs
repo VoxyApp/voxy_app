@@ -324,6 +324,14 @@ impl<Id: Hash + Eq + Copy> HeightCache<Id> {
         }
     }
 
+    /// Забирает измерение, когда содержимое сообщения изменилось.
+    /// Следующий layout должен измерить сообщение заново.
+    pub fn invalidate(&mut self, id: &Id) {
+        if let Some(old) = self.known.remove(id) {
+            self.sum -= f64::from(old);
+        }
+    }
+
     /// Средняя измеренная высота (оценка для ещё не виденных сообщений).
     pub fn avg(&self) -> f32 {
         if self.known.is_empty() {
@@ -428,6 +436,37 @@ impl<Id: Copy + PartialEq> ScrollTracker<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn height_invalidation_removes_only_the_changed_message() {
+        let mut cache = HeightCache::<u32>::default();
+        cache.record(1, 100.0);
+        cache.record(2, 200.0);
+        assert_eq!(cache.avg(), 150.0);
+
+        cache.invalidate(&1);
+
+        assert!(!cache.is_known(&1));
+        assert!(cache.is_known(&2));
+        assert_eq!(cache.avg(), 200.0);
+    }
+
+    #[test]
+    fn ten_views_share_message_arcs_without_sharing_view_state() {
+        let master = master(200);
+        let mut views: Vec<_> = (0..10).map(|_| view_at(&master, 20)).collect();
+        let id = BASE + 20;
+        let original = master.get(&id).unwrap();
+        for view in &views {
+            let item = view.windows().iter().flatten().find_map(|w| w.get(20)).unwrap();
+            assert!(Arc::ptr_eq(original, item));
+        }
+
+        let unchanged = views[1].span();
+        views[0].sync(&master, 199);
+        assert_ne!(views[0].span(), unchanged);
+        assert_eq!(views[1].span(), unchanged);
+    }
 
     type M = Master<u32, String>;
 

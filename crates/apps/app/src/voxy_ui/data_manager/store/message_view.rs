@@ -269,6 +269,7 @@ impl MessageViewStore {
         edit(Arc::make_mut(slot));
         let updated = Arc::clone(slot);
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.heights.invalidate(&id);
             view.view.on_update(idx, &updated);
         }
         true

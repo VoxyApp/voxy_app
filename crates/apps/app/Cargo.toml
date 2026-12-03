@@ -67,7 +67,7 @@ serde_repr = { workspace = true }
 # serde_bytes removed (unused per cargo-machete)
 
 #Other
-# crossfire removed (unused per cargo-machete)
+crossfire = { workspace = true }
 rustc-hash = { workspace = true }
 indexmap = "2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

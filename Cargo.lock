@@ -343,6 +343,7 @@ dependencies = [
  "anyhow",
  "console_error_panic_hook",
  "criterion",
+ "crossfire",
  "derive_more",
  "eframe",
  "egui",

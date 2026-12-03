@@ -67,36 +67,108 @@ while ($stack.Count -gt 0) {
 }
 Write-Host "Found: $($rsFiles.Count)" -ForegroundColor Cyan
 
+# ---------- 1b. Git context (optional) ----------
+$gitAvailable = $false
+$repoRoot = $null
+$GitCommit = ""
+$churn = @{}
+
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    Push-Location $ProjectRoot
+    try {
+        $null = & git rev-parse --is-inside-work-tree 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $gitAvailable = $true
+            $repoRoot = (& git rev-parse --show-toplevel 2>$null | Select-Object -First 1)
+            if ($repoRoot) {
+                $repoRoot = (Resolve-Path $repoRoot.Trim()).Path.TrimEnd('\', '/')
+            }
+            $GitCommit = (& git log -1 --format='%h %cs' 2>$null | Select-Object -First 1)
+        }
+        Add-Status "git context" $(if ($gitAvailable) { "OK" } else { "SKIPPED" }) $(if ($gitAvailable) { "commit=$GitCommit" } else { "not a git repo" })
+    } finally { Pop-Location }
+} finally { $ErrorActionPreference = $prevEAP }
+
+if ($gitAvailable) {
+    $logNames = $null
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        Push-Location $ProjectRoot
+        try { $logNames = & git log --name-only --pretty=format: 2>$null } finally { Pop-Location }
+    } finally { $ErrorActionPreference = $prevEAP }
+
+    if ($logNames) {
+        foreach ($line in $logNames) {
+            if ($line -and $line.Trim()) {
+                $p = $line.Trim().Replace('\', '/')
+                if (-not $churn.ContainsKey($p)) { $churn[$p] = 0 }
+                $churn[$p]++
+            }
+        }
+    }
+}
+
 # ---------- 2. Extraction ----------
 function Get-RustExtract {
-    param([string]$File, [string]$RelPath)
+    param([string]$File, [string]$RelPath, [string]$RepoRel, [hashtable]$Churn)
     $lines = [System.IO.File]::ReadAllLines($File, [System.Text.Encoding]::UTF8)
     $e = [pscustomobject]@{
-        Path       = $RelPath
-        Loc        = $lines.Count
-        Uses       = [System.Collections.Generic.List[string]]::new()
-        CrateUses  = [System.Collections.Generic.List[string]]::new()
-        Mods       = [System.Collections.Generic.List[string]]::new()
-        PubItems   = [System.Collections.Generic.List[string]]::new()
-        Impls      = [System.Collections.Generic.List[string]]::new()
-        Derives    = [System.Collections.Generic.List[string]]::new()
-        Todos      = [System.Collections.Generic.List[string]]::new()
+        Path         = $RelPath
+        Loc          = $lines.Count
+        Churn        = 0
+        Uses         = [System.Collections.Generic.List[string]]::new()
+        CrateUses    = [System.Collections.Generic.List[string]]::new()
+        ExternalUses = [System.Collections.Generic.List[string]]::new()
+        Mods         = [System.Collections.Generic.List[string]]::new()
+        PubItems     = [System.Collections.Generic.List[string]]::new()
+        Impls        = [System.Collections.Generic.List[string]]::new()
+        Derives      = [System.Collections.Generic.List[string]]::new()
+        TestAttrs    = 0
+        Todos        = [System.Collections.Generic.List[string]]::new()
     }
+    if ($Churn -and $RepoRel -and $Churn.ContainsKey($RepoRel)) { $e.Churn = [int]$Churn[$RepoRel] }
+
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $t = $lines[$i].Trim()
+        if ($t -eq "") { continue }
 
-        if ($t -match '^use\s+([^;]+);') {
-            $u = $Matches[1]
-            $e.Uses.Add($u)
-            if ($u -match '^crate::([\w:]+)') { $e.CrateUses.Add($Matches[1]) }
-            elseif ($u -match '^super::([\w:]+)') { $e.CrateUses.Add("super::$($Matches[1])") }
+        # --- use statements: pub use, multi-line, crate/external split ---
+        if ($t -match '^(pub\s*(\([^)]*\))?\s+)?use\b') {
+            if ($t -notmatch ';' -and ($i + 1) -lt $lines.Count) {
+                $j = $i + 1
+                while ($j -lt $lines.Count -and $lines[$j].Trim() -notmatch ';') {
+                    $t += ' ' + $lines[$j].Trim()
+                    $j++
+                }
+                if ($j -lt $lines.Count) {
+                    $t += ' ' + $lines[$j].Trim()
+                    $i = $j
+                }
+            }
+            if ($t -match '^(pub\s*(\([^)]*\))?\s+)?use\s+([^;]+);') {
+                $u = $Matches[3].Trim()
+                if ($t -match '^pub\b') { $e.PubItems.Add($t) }   # re-export = важный сигнал связности
+                $e.Uses.Add($u)
+                if ($u -match '^crate::([\w:]+)')        { $e.CrateUses.Add($Matches[1]) }
+                elseif ($u -match '^super::([\w:]+)')    { $e.CrateUses.Add("super::$($Matches[1])") }
+                elseif ($u -match '^self::([\w:]+)')     { $e.CrateUses.Add("self::$($Matches[1])") }
+                elseif ($u -match '^([a-zA-Z_][\w]*)::') { $e.ExternalUses.Add($Matches[1]) }
+                elseif ($u -match '^([a-zA-Z_][\w]*)\s*(as\b|$)') { $e.ExternalUses.Add($Matches[1]) }
+            }
+            continue
         }
 
+        # --- mod declarations (pub mod не дублируется в PubItems) ---
         if ($t -match '^(pub(\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*[;{]') {
             $vis = if ($Matches[1]) { "pub " } else { "" }
             $e.Mods.Add("$vis$($Matches[3])")
+            continue
         }
 
+        # --- pub items (многострочные до 6 строк) ---
         if ($t -match '^pub(\s*\([^)]*\))?\s+(.+)') {
             $sig = $t
             $j = $i + 1
@@ -105,6 +177,7 @@ function Get-RustExtract {
                 $j++
             }
             $e.PubItems.Add($sig)
+            continue
         }
 
         if ($t -match '^impl\b([^{;]*)') {
@@ -115,7 +188,11 @@ function Get-RustExtract {
             $e.Derives.Add($Matches[1])
         }
 
-        if ($t -match '\b(TODO|FIXME|unimplemented!|todo!)\b') {
+        if ($t -match '#\[(cfg\(test\)|test)\]') {
+            $e.TestAttrs++
+        }
+
+        if ($t -match '\b(TODO|FIXME)\b|\b(unimplemented|todo)!\s*\(') {
             $e.Todos.Add("L$($i+1): $t")
         }
     }
@@ -126,11 +203,16 @@ function Format-Extract($e) {
     $sb = [System.Text.StringBuilder]::new()
     [void]$sb.AppendLine("# $($e.Path)")
     [void]$sb.AppendLine()
-    [void]$sb.AppendLine("LOC: $($e.Loc)")
+    [void]$sb.AppendLine("LOC: $($e.Loc)  Churn: $($e.Churn)  Test markers: $($e.TestAttrs)")
     [void]$sb.AppendLine()
     if ($e.Uses.Count) {
         [void]$sb.AppendLine("## Uses")
         foreach ($u in $e.Uses) { [void]$sb.AppendLine("- $u") }
+        [void]$sb.AppendLine()
+    }
+    if ($e.ExternalUses.Count) {
+        [void]$sb.AppendLine("## External crates")
+        foreach ($x in ($e.ExternalUses | Select-Object -Unique)) { [void]$sb.AppendLine("- $x") }
         [void]$sb.AppendLine()
     }
     if ($e.Mods.Count) {
@@ -167,12 +249,18 @@ $combined = [System.Text.StringBuilder]::new()
 [void]$combined.AppendLine("# Extracted signatures")
 [void]$combined.AppendLine()
 [void]$combined.AppendLine("Generated: $(Get-Date -Format o)")
+if ($gitAvailable) { [void]$combined.AppendLine("Git commit: $GitCommit") }
 [void]$combined.AppendLine()
 
 foreach ($f in $rsFiles) {
-    $rel = $f.Substring($ProjectRoot.Length).TrimStart('\','/').Replace('\','/')
+    $rel = $f.Substring($ProjectRoot.Length).TrimStart('\', '/').Replace('\', '/')
+    $repoRel = $rel
+    if ($gitAvailable -and $repoRoot -and $ProjectRoot.Length -gt $repoRoot.Length) {
+        $prefix = $ProjectRoot.Substring($repoRoot.Length).TrimStart('\', '/').Replace('\', '/')
+        $repoRel = ($prefix + '/' + $rel).TrimStart('/')
+    }
     try {
-        $e = Get-RustExtract -File $f -RelPath $rel
+        $e = Get-RustExtract -File $f -RelPath $rel -RepoRel $repoRel -Churn $churn
         $extracts.Add($e)
         $md = Format-Extract $e
         $safe = $rel -replace '[\\/:*?"<>|]', '_'
@@ -188,12 +276,30 @@ Write-Utf8 (Join-Path $OutDir "06-extracted-signatures.md") $combined.ToString()
 
 # ---------- 3. LOC / file tree / todos ----------
 $locSorted = $extracts | Sort-Object Loc -Descending
-Write-Utf8 (Join-Path $OutDir "02-loc.txt") (($locSorted | ForEach-Object { "{0,8} {1}" -f $_.Loc, $_.Path }) -join "`n")
+$locLines = foreach ($e in $locSorted) {
+    $c = if ($e.Churn) { $e.Churn } else { '-' }
+    "{0,8} {1,4} {2}" -f $e.Loc, $c, $e.Path
+}
+Write-Utf8 (Join-Path $OutDir "02-loc.txt") ($locLines -join "`n")
 Write-Utf8 (Join-Path $OutDir "01-file-tree.txt") (($extracts | Sort-Object Path | ForEach-Object { $_.Path }) -join "`n")
 
 $allTodos = [System.Collections.Generic.List[string]]::new()
 foreach ($e in $extracts) { foreach ($t in $e.Todos) { $allTodos.Add("$($e.Path):$t") } }
 Write-Utf8 (Join-Path $OutDir "05-todos.txt") $(if ($allTodos.Count) { $allTodos -join "`n" } else { "(none)" })
+
+# ---------- 3b. Git churn ----------
+if ($gitAvailable) {
+    $churnTop = $extracts |
+        Where-Object { $_.Churn -gt 0 } |
+        Sort-Object Churn -Descending |
+        Select-Object -First 30
+    if ($churnTop) {
+        $churnLines = foreach ($c in $churnTop) { "{0,6}  {1}" -f $c.Churn, $c.Path }
+        Write-Utf8 (Join-Path $OutDir "10-churn.txt") ($churnLines -join "`n")
+    } else {
+        Write-Utf8 (Join-Path $OutDir "10-churn.txt") "(no git history for these files)"
+    }
+}
 
 # ---------- 4. Cargo ----------
 Write-Host "cargo metadata / cargo tree..." -ForegroundColor Cyan
@@ -249,6 +355,7 @@ try {
 }
 
 # ---------- 6. jscpd (optional, duplicates) ----------
+# Сканируем все корневые каталоги крейта, кроме служебных, а не только src.
 Write-Host "jscpd (duplicates)..." -ForegroundColor Cyan
 $prevEAP = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
@@ -256,17 +363,54 @@ try {
     if (Get-Command npx -ErrorAction SilentlyContinue) {
         $dupDir = Join-Path $OutDir "07-duplicates"
         New-Item -ItemType Directory -Force -Path $dupDir | Out-Null
+        $jsTargets = @()
+        foreach ($d in [System.IO.Directory]::GetDirectories($ProjectRoot)) {
+            $n = [System.IO.Path]::GetFileName($d)
+            if ($n -notin $skipDirs) { $jsTargets += $n }
+        }
+        if ($jsTargets.Count) {
+            Push-Location $ProjectRoot
+            try {
+                $null = & npx --yes jscpd --format "rust" --min-lines 15 --min-tokens 50 --reporters json,markdown --output $dupDir $jsTargets 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                    Add-Status "jscpd" "OK" ($jsTargets -join ', ')
+                } else {
+                    Add-Status "jscpd" "FAILED" "exit=$LASTEXITCODE"
+                }
+            } finally { Pop-Location }
+        } else {
+            Add-Status "jscpd" "SKIPPED" "no target directories found"
+        }
+    } else {
+        Add-Status "jscpd" "SKIPPED" "npx not found"
+    }
+} finally {
+    $ErrorActionPreference = $prevEAP
+}
+
+# ---------- 6b. arborist (optional, complexity metrics) ----------
+Write-Host "arborist (complexity metrics)..." -ForegroundColor Cyan
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    if (Get-Command arborist -ErrorAction SilentlyContinue) {
+        $arboristTargets = @()
+        foreach ($d in [System.IO.Directory]::GetDirectories($ProjectRoot)) {
+            $n = [System.IO.Path]::GetFileName($d)
+            if ($n -notin $skipDirs) { $arboristTargets += $n }
+        }
         Push-Location $ProjectRoot
         try {
-            $null = & npx --yes jscpd --format "rust" --min-lines 15 --min-tokens 50 --reporters json,markdown --output $dupDir "src" 2>$null
-            if ($LASTEXITCODE -eq 0) {
-                Add-Status "jscpd" "OK" ""
+            $m = & arborist $arboristTargets --sort cognitive --top 15 --format table 2>$null
+            if ($LASTEXITCODE -eq 0 -and $m) {
+                Write-Utf8 (Join-Path $OutDir "11-metrics.txt") ($m -join "`n")
+                Add-Status "arborist" "OK" "top 15 functions by cognitive complexity"
             } else {
-                Add-Status "jscpd" "FAILED" "exit=$LASTEXITCODE"
+                Add-Status "arborist" "FAILED" "exit=$LASTEXITCODE"
             }
         } finally { Pop-Location }
     } else {
-        Add-Status "jscpd" "SKIPPED" "npx not found"
+        Add-Status "arborist" "SKIPPED" "not installed (cargo install arborist-cli)"
     }
 } finally {
     $ErrorActionPreference = $prevEAP
@@ -284,20 +428,32 @@ foreach ($s in $ToolStatus) {
 Write-Utf8 (Join-Path $OutDir "09-tool-status.md") $ts.ToString()
 
 # ---------- 8. Top importers ----------
+# Внутренние зависимости: по одному уникальному пути на файл
 $importCounts = @{}
 foreach ($e in $extracts) {
-    foreach ($c in $e.CrateUses) {
+    foreach ($c in ($e.CrateUses | Select-Object -Unique)) {
         if (-not $importCounts.ContainsKey($c)) { $importCounts[$c] = 0 }
         $importCounts[$c]++
     }
 }
 $topImports = $importCounts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 15
 
+# Внешние крейты: сколько файлов их тянут
+$extCounts = @{}
+foreach ($e in $extracts) {
+    foreach ($c in ($e.ExternalUses | Select-Object -Unique)) {
+        if (-not $extCounts.ContainsKey($c)) { $extCounts[$c] = 0 }
+        $extCounts[$c]++
+    }
+}
+$topExternal = $extCounts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 15
+
 # ---------- 9. Summary ----------
 $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine("# Metadata: $([System.IO.Path]::GetFileName($ProjectRoot))")
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("Collected: $(Get-Date -Format o)")
+if ($gitAvailable) { [void]$sb.AppendLine("Git commit: $GitCommit") }
 [void]$sb.AppendLine("Project root: $ProjectRoot")
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("## Stats")
@@ -305,6 +461,7 @@ $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine("- Rust files: $($extracts.Count)")
 [void]$sb.AppendLine("- Total LOC: $(($extracts | Measure-Object Loc -Sum).Sum)")
 [void]$sb.AppendLine("- Files with TODOs: $(($extracts | Where-Object { $_.Todos.Count -gt 0 }).Count)")
+[void]$sb.AppendLine("- Files with tests: $(($extracts | Where-Object { $_.TestAttrs -gt 0 }).Count)")
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("## Contents")
 [void]$sb.AppendLine()
@@ -312,23 +469,26 @@ $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine("|------|-------------|")
 [void]$sb.AppendLine("| 00-summary.md | This file. Read it first. |")
 [void]$sb.AppendLine("| 01-file-tree.txt | Paths of all .rs files |")
-[void]$sb.AppendLine("| 02-loc.txt | LOC per file, sorted desc |")
+[void]$sb.AppendLine("| 02-loc.txt | LOC + git churn per file, sorted by LOC |")
 [void]$sb.AppendLine("| 03-cargo-metadata.json | cargo metadata --no-deps |")
 [void]$sb.AppendLine("| 04-cargo-tree.txt | cargo tree --workspace, depth $CargoTreeDepth |")
-[void]$sb.AppendLine("| 05-todos.txt | TODO/FIXME/unimplemented aggregated |")
+[void]$sb.AppendLine("| 05-todos.txt | TODO/FIXME/unimplemented!/todo! aggregated |")
 [void]$sb.AppendLine("| 06-extracted-signatures.md | All per-file extracts in one file |")
 [void]$sb.AppendLine("| extract-per-file/*.md | Per-file extracts |")
 [void]$sb.AppendLine("| 07-duplicates/ | jscpd results (if available) |")
 [void]$sb.AppendLine("| 08-unused-deps.txt | cargo machete (if available) |")
 [void]$sb.AppendLine("| 09-tool-status.md | Which tools ran, which were skipped |")
+[void]$sb.AppendLine("| 10-churn.txt | Top 30 files by git churn (if repo) |")
+[void]$sb.AppendLine("| 11-metrics.txt | Top 15 functions by cognitive complexity (if arborist installed) |")
 [void]$sb.AppendLine()
-[void]$sb.AppendLine("## Top files by LOC (20)")
+[void]$sb.AppendLine("## Top files by LOC (20; churn = commits touching the file)")
 [void]$sb.AppendLine()
 [void]$sb.AppendLine('```')
 foreach ($e in ($locSorted | Select-Object -First 20)) {
-    [void]$sb.AppendLine(("{0,8}  {1}" -f $e.Loc, $e.Path))
+    $c = if ($e.Churn) { \$e.Churn } else { '-' }
+    [void]$sb.AppendLine(("{0,8} {1,4}  {2}" -f $e.Loc, $c, $e.Path))
 }
-[void]$sb.AppendLine('```')
+[void]\$sb.AppendLine('```')
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("## Most-imported crate paths (coupling hint)")
 [void]$sb.AppendLine()
@@ -338,9 +498,17 @@ foreach ($t in $topImports) {
 }
 [void]$sb.AppendLine('```')
 [void]$sb.AppendLine()
+[void]$sb.AppendLine("## Most-used external crates (files importing)")
+[void]$sb.AppendLine()
+[void]$sb.AppendLine('```')
+foreach ($t in $topExternal) {
+    [void]$sb.AppendLine(("{0,4}  {1}" -f $t.Value, $t.Key))
+}
+[void]$sb.AppendLine('```')
+[void]$sb.AppendLine()
 [void]$sb.AppendLine("## How to use this (for the architect)")
 [void]$sb.AppendLine()
-[void]$sb.AppendLine("Read 00 (this file), then 01, 02, 06, 09. Read source files ONLY if:")
+[void]$sb.AppendLine("Read 00 (this file), then 01, 02, 06, 09, 10, 11. Read source files ONLY if:")
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("a) you need a function body to judge duplication, or")
 [void]$sb.AppendLine("b) a signature is truncated or ambiguous, or")
@@ -350,7 +518,8 @@ foreach ($t in $topImports) {
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("## Known limitations")
 [void]$sb.AppendLine()
-[void]$sb.AppendLine("- Extraction is regex-based, not AST-based. Multi-line declarations may be truncated.")
+[void]$sb.AppendLine("- Extraction is regex-based, not AST-based.")
+[void]$sb.AppendLine("- Multi-line use statements are handled; multi-line pub items up to 6 lines.")
 [void]$sb.AppendLine("- Methods inside impl blocks are NOT extracted individually; only the impl header line is.")
 [void]$sb.AppendLine("- Macro-generated code is invisible here.")
 [void]$sb.AppendLine("- No call graph. Estimate coupling from 'use' statements and file paths.")
