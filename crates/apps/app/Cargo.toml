@@ -71,7 +71,9 @@ crossfire = { workspace = true }
 rustc-hash = { workspace = true }
 indexmap = "2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
+lib_sqlx = { workspace = true, default-features = false, features = ["sqlite", "runtime-tokio"] }
+sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "macros", "migrate", "runtime-tokio"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tokio_with_wasm = { workspace = true, features = ["sync"] }

@@ -58,6 +58,7 @@ pub struct RepoAttrs {
     /// SET-поля. Это осмысленный способ точечного update.
     pub partial: bool,
     pub scoped: bool,
+    pub revisioned: bool,
     pub backend: Backend,
 
     /// `#[pk(...)]` — компоненты PK в порядке следования.
@@ -96,6 +97,9 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
                 if meta.path.is_ident("partial") {
                     out.partial = true;
                     Ok(())
+                } else if meta.path.is_ident("revisioned") {
+                    out.revisioned = true;
+                    Ok(())
                 } else if meta.path.is_ident("scoped") {
                     out.scoped = true;
                     Ok(())
@@ -125,7 +129,7 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
                 } else {
                     Err(meta.error(
                         "unknown #[repo(...)] flag on struct; \
-                         expected `partial`, `scoped`, `backend`, or `domain(SomeType)`",
+                         expected `partial`, `scoped`, `revisioned`, `backend`, or `domain(SomeType)`",
                     ))
                 }
             })?;
@@ -268,6 +272,7 @@ pub fn parse_domain_field(attrs: &[Attribute]) -> Result<FieldDomainAttrs> {
 #[derive(Clone)]
 pub struct DbTypeAttr {
     pub path: syn::Path,
+    pub uuid: bool,
     pub safe: bool,
 }
 
@@ -298,9 +303,11 @@ pub fn parse_db_type(attrs: &[Attribute]) -> Result<Option<DbTypeAttr>> {
         };
 
         let mut safe = false;
+        let mut uuid = false;
         for item in iter {
             match item {
                 syn::Meta::Path(p) if p.is_ident("safe") => safe = true,
+                syn::Meta::Path(p) if p.is_ident("uuid") => uuid = true,
                 other => {
                     return Err(syn::Error::new_spanned(
                         &other,
@@ -310,7 +317,7 @@ pub fn parse_db_type(attrs: &[Attribute]) -> Result<Option<DbTypeAttr>> {
             }
         }
 
-        return Ok(Some(DbTypeAttr { path, safe }));
+        return Ok(Some(DbTypeAttr { path, safe, uuid }));
     }
     Ok(None)
 }

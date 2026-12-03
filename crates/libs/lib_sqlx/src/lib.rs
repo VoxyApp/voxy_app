@@ -70,3 +70,36 @@ pub use lib_sqlx_macro::Repo;
 
 #[cfg(feature = "sqlx")]
 pub use sqlx;
+
+/// SQLite fixed-width BLOB decoder. Copies a borrowed driver value directly into
+/// an array; no intermediate owned byte buffer is created by this decoder.
+#[cfg(feature = "sqlite")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedBlob<const N: usize>(pub [u8; N]);
+
+#[cfg(feature = "sqlite")]
+impl<const N: usize> From<FixedBlob<N>> for [u8; N] {
+    fn from(value: FixedBlob<N>) -> Self { value.0 }
+}
+
+#[cfg(feature = "sqlite")]
+impl<const N: usize> sqlx::Type<sqlx::Sqlite> for FixedBlob<N> {
+    fn type_info() -> sqlx::sqlite::SqliteTypeInfo {
+        <[u8] as sqlx::Type<sqlx::Sqlite>>::type_info()
+    }
+    fn compatible(ty: &sqlx::sqlite::SqliteTypeInfo) -> bool {
+        *ty == Self::type_info()
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<'r, const N: usize> sqlx::Decode<'r, sqlx::Sqlite> for FixedBlob<N> {
+    fn decode(value: sqlx::sqlite::SqliteValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        use sqlx::ValueRef;
+        if value.is_null() || !<Self as sqlx::Type<sqlx::Sqlite>>::compatible(value.type_info().as_ref()) {
+            return Err("expected a non-null SQLite BLOB".into());
+        }
+        let bytes = <&[u8] as sqlx::Decode<sqlx::Sqlite>>::decode(value)?;
+        Ok(Self(bytes.try_into()?))
+    }
+}

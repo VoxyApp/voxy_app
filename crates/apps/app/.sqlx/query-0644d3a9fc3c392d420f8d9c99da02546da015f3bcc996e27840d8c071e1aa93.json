@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM \"messages\" WHERE \"scope\" = ?1 AND \"kind\" = ?2 AND \"server_id\" = ?3 AND \"channel_id\" = ?4 AND \"message_id\" = ?5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "0644d3a9fc3c392d420f8d9c99da02546da015f3bcc996e27840d8c071e1aa93"
+}

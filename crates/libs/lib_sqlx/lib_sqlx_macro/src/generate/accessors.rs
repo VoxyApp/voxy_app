@@ -92,7 +92,9 @@ pub fn generate(struct_ident: &Ident, fields: &[FieldInfo]) -> Result<TokenStrea
             let out_ty = f.returning_type();
             let is_option = FieldInfo::is_option_type(&f.rust_type);
 
-            let body = match (f.db_type_safe, is_option) {
+            let body = if f.db_type_uuid {
+                quote! { ::lib_sqlx::FromDb::from_db(sqlx::types::Uuid::from_bytes(self.#name)) }
+            } else { match (f.db_type_safe, is_option) {
                 // (safe,     Option) → map + unwrap_or_default
                 (true, true) => quote! {
                     self.#name
@@ -107,7 +109,7 @@ pub fn generate(struct_ident: &Ident, fields: &[FieldInfo]) -> Result<TokenStrea
                 (false, _) => quote! {
                     ::lib_sqlx::FromDb::from_db(self.#name)
                 },
-            };
+            }};
 
             Some(quote! {
                 #[inline]

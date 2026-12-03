@@ -8,6 +8,9 @@ mod error;
 #[cfg(test)]
 mod headless_alloc_test;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod storage;
+
 pub(crate) mod media;
 pub mod voxy_ui;
 

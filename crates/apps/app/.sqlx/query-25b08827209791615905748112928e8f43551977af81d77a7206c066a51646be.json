@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(SELECT 1 FROM \"messages\" WHERE \"scope\" = ?1 AND \"kind\" = ?2 AND \"server_id\" = ?3 AND \"channel_id\" = ?4 AND \"message_id\" = ?5) AS \"exists!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "exists!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "25b08827209791615905748112928e8f43551977af81d77a7206c066a51646be"
+}

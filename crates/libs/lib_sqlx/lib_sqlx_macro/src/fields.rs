@@ -24,6 +24,7 @@ pub struct FieldInfo {
     // --- доменный тип ---
     pub db_type: Option<syn::Path>,
     pub db_type_safe: bool,
+    pub db_type_uuid: bool,
     pub no_accessor: bool,
 
     // --- домен (select) ---
@@ -70,7 +71,9 @@ impl FieldInfo {
         let source = quote! { db.#name };
 
         // Шаг 1: применить db_type, если есть.
-        let after_db_type = if self.db_type.is_some() {
+        let after_db_type = if self.db_type_uuid {
+            quote! { ::lib_sqlx::FromDb::from_db(sqlx::types::Uuid::from_bytes(#source)) }
+        } else if self.db_type.is_some() {
             if self.db_type_safe {
                 if Self::is_option_type(&self.rust_type) {
                     quote! {
@@ -104,9 +107,15 @@ impl FieldInfo {
         let name = &self.rust_name;
         let kind = classify_type(&self.rust_type);
 
+        if self.db_type_uuid {
+            return quote! { &<sqlx::types::Uuid as ::core::convert::From<_>>::from(item.#name).into_bytes()[..] };
+        }
         if self.db_type.is_some() {
             return match kind {
-                TypeKind::Array => quote! { &::lib_sqlx::AsDb::as_db(item.#name) },
+                TypeKind::Array => {
+                    let ty = &self.rust_type;
+                    quote! { &<_ as ::lib_sqlx::AsDb<#ty>>::as_db(item.#name)[..] }
+                },
                 _ => quote! { ::lib_sqlx::AsDb::as_db(item.#name) },
             };
         }
@@ -116,7 +125,7 @@ impl FieldInfo {
             TypeKind::OptString => quote! { item.#name },
             TypeKind::Vec => quote! { item.#name },
             TypeKind::Option => quote! { item.#name },
-            TypeKind::Array => quote! { &item.#name },
+            TypeKind::Array => quote! { &item.#name[..] },
             TypeKind::Copy => quote! { item.#name },
             TypeKind::Ref => quote! { &item.#name },
         }
@@ -127,6 +136,10 @@ impl FieldInfo {
     }
 
     pub fn db_bind_expr_param(&self) -> TokenStream {
+        if self.db_type_uuid {
+            let name = &self.rust_name;
+            return quote! { &<sqlx::types::Uuid as ::core::convert::From<_>>::from(#name).into_bytes()[..] };
+        }
         if self.db_type.is_none() {
             return self.bind_expr_param();
         }
@@ -134,7 +147,10 @@ impl FieldInfo {
         let kind = classify_type(&self.rust_type);
         match kind {
             TypeKind::String | TypeKind::OptString | TypeKind::Vec => self.bind_expr_param(),
-            TypeKind::Array => quote! { &::lib_sqlx::AsDb::as_db(#name) },
+            TypeKind::Array => {
+                let ty = &self.rust_type;
+                quote! { &<_ as ::lib_sqlx::AsDb<#ty>>::as_db(#name)[..] }
+            },
             _ => quote! { ::lib_sqlx::AsDb::as_db(#name) },
         }
     }
@@ -146,7 +162,7 @@ impl FieldInfo {
             TypeKind::OptString => quote! { #name.as_deref() },
             TypeKind::Vec => quote! { &#name },
             TypeKind::Option => quote! { #name },
-            TypeKind::Array => quote! { &#name },
+            TypeKind::Array => quote! { &#name[..] },
             TypeKind::Copy => quote! { #name },
             TypeKind::Ref => quote! { &#name },
         }
@@ -433,10 +449,13 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
             ));
         }
 
-        let (db_type, db_type_safe) = match parse_db_type(&field.attrs)? {
-            Some(attr) => (Some(attr.path), attr.safe),
-            None => (None, false),
+        let (db_type, db_type_safe, db_type_uuid) = match parse_db_type(&field.attrs)? {
+            Some(attr) => (Some(attr.path), attr.safe, attr.uuid),
+            None => (None, false, false),
         };
+        if db_type_uuid && (db_type_safe || !matches!(&field.ty, syn::Type::Array(a) if quote!(#a).to_string().replace(" ", "") == "[u8;16]")) {
+            return Err(syn::Error::new_spanned(field, "db_type uuid requires [u8; 16] without safe"));
+        }
         let no_accessor = parse_no_accessor(&field.attrs);
 
         name_to_index.insert(column_name.clone(), i);
@@ -452,6 +471,7 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
             update_skip: field_attrs.update_skip,
             db_type,
             db_type_safe,
+            db_type_uuid,
             no_accessor,
             domain: domain_attrs.present,
             domain_convert: domain_attrs.convert,

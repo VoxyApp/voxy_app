@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE \"messages\" SET \"sequence\" = ?1, \"revision\" = ?2, \"tombstone\" = ?3, \"payload_version\" = ?4, \"payload\" = ?5 WHERE \"scope\" = ?6 AND \"kind\" = ?7 AND \"server_id\" = ?8 AND \"channel_id\" = ?9 AND \"message_id\" = ?10",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "2d25bcb6710243bcbc272aff4a360a24d1bdaacd49946c57864360178995efa6"
+}

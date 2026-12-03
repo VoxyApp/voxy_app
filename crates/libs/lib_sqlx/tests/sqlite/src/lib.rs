@@ -604,3 +604,192 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod revisioned_tests {
+    use lib_sqlx::{Repo, sqlx};
+
+    #[derive(Debug, Repo)]
+    #[table("messages")]
+    #[pk(scope, kind, server_id, channel_id, message_id)]
+    #[repo(backend = "sqlite", scoped, revisioned)]
+    struct Message {
+        scope: Vec<u8>,
+        kind: i64,
+        server_id: i64,
+        channel_id: i64,
+        message_id: Vec<u8>,
+        sequence: i64,
+        revision: i64,
+        tombstone: i64,
+        payload_version: i64,
+        payload: Vec<u8>,
+    }
+
+    fn item<'a>(
+        scope: &'a [u8],
+        id: &'a [u8],
+        revision: i64,
+        tombstone: i64,
+        payload: &'a [u8],
+    ) -> NewMessage<'a> {
+        NewMessage {
+            scope,
+            kind: 0,
+            server_id: 0,
+            channel_id: 7,
+            message_id: id,
+            sequence: 5,
+            revision,
+            tombstone,
+            payload_version: 1,
+            payload,
+        }
+    }
+
+    #[tokio::test]
+    async fn revisioned_operations_preserve_scope_cursor_and_transaction_semantics()
+    -> sqlx::Result<()> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::raw_sql(include_str!(
+            "../../../../../apps/app/migrations/20261204000000_message_cache.sql"
+        ))
+        .execute(&pool)
+        .await?;
+        let scope = [1; 32];
+        let other = [2; 32];
+        let mut bound = Message::scoped(&pool, scope.as_slice());
+        bound
+            .reborrow()
+            .upsert_revision(item(&scope, b"a", 3, 0, b"z"))
+            .await?;
+        bound
+            .reborrow()
+            .upsert_revision(item(&scope, b"b", 3, 0, b"b"))
+            .await?;
+        bound
+            .reborrow()
+            .upsert_revision(item(&scope, b"a", 2, 0, b"stale"))
+            .await?;
+        bound
+            .reborrow()
+            .upsert_revision(item(&scope, b"a", 3, 0, b"a"))
+            .await?;
+        assert!(matches!(
+            bound
+                .reborrow()
+                .upsert_revision(item(&other, b"c", 1, 0, b"spoof"))
+                .await,
+            Err(sqlx::Error::InvalidArgument(_))
+        ));
+        Message::scoped(&pool, other.as_slice())
+            .upsert_revision(item(&other, b"a", 99, 0, b"other"))
+            .await?;
+        let raw = Message::find_by_pk(&pool, scope.as_slice(), 0, 0, 7, b"a".as_slice())
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+        assert_eq!(raw.scope, scope);
+        assert_eq!((raw.kind, raw.server_id, raw.channel_id), (0, 0, 7));
+        assert_eq!(raw.message_id, b"a");
+        assert_eq!(
+            (
+                raw.sequence,
+                raw.revision,
+                raw.tombstone,
+                raw.payload_version
+            ),
+            (5, 3, 0, 1)
+        );
+        assert_eq!(raw.payload, b"z");
+        let newest = bound
+            .reborrow()
+            .before_in_scope(0, 0, 7, None, None, 1, 16, 32)
+            .await?;
+        assert_eq!(newest[0].message_id, b"b");
+        let older = bound
+            .reborrow()
+            .before_in_scope(0, 0, 7, Some(5), Some(b"b"), 2, 16, 32)
+            .await?;
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].payload, b"z");
+        assert_eq!(older[0].revision, 3);
+        assert!(
+            bound
+                .reborrow()
+                .before_in_scope(1, 0, 7, None, None, 2, 16, 32)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            bound
+                .reborrow()
+                .before_in_scope(0, 1, 7, None, None, 2, 16, 32)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            bound
+                .reborrow()
+                .before_in_scope(0, 0, 8, None, None, 2, 16, 32)
+                .await?
+                .is_empty()
+        );
+        assert!(
+            bound
+                .reborrow()
+                .before_in_scope(0, 0, 7, None, None, 0, 16, 32)
+                .await
+                .is_err()
+        );
+        assert!(
+            bound
+                .reborrow()
+                .before_in_scope(0, 0, 7, Some(5), None, 1, 16, 32)
+                .await
+                .is_err()
+        );
+        bound
+            .reborrow()
+            .upsert_revision(item(&scope, b"a", 3, 1, b""))
+            .await?;
+        bound
+            .reborrow()
+            .upsert_revision(item(&scope, b"a", 4, 0, b"resurrect"))
+            .await?;
+        let mut connection = pool.acquire().await?;
+        let rows = Message::scoped(&mut *connection, scope.as_slice())
+            .before_in_scope(0, 0, 7, Some(5), Some(b"b"), 2, 16, 32)
+            .await?;
+        assert_eq!(rows[0].tombstone, 1);
+        assert_eq!(rows[0].revision, 3);
+        drop(connection);
+        let mut tx = pool.begin().await?;
+        Message::scoped(&mut *tx, scope.as_slice())
+            .upsert_revision(item(&scope, b"c", 1, 0, b"rollback"))
+            .await?;
+        tx.rollback().await?;
+        assert_eq!(bound.reborrow().count_in_scope().await?, 2);
+        bound
+            .reborrow()
+            .upsert_revision(item(&scope, b"b", 4, 0, b"oversized"))
+            .await?;
+        let rows = bound
+            .reborrow()
+            .before_in_scope(0, 0, 7, None, None, 2, 2, 32)
+            .await?;
+        assert!(rows[0].payload.is_empty());
+        assert_eq!(rows[0].payload_bytes, 9);
+        assert_eq!(rows[0].payload_type, "blob");
+        assert_eq!(rows[0].payload_version, 1);
+        assert_eq!(rows[0].sequence, 5);
+        let rows = bound
+            .reborrow()
+            .before_in_scope(0, 0, 7, None, None, 2, 16, 2)
+            .await?;
+        assert!(rows.iter().all(|row| row.payload.is_empty()));
+        Ok(())
+    }
+}

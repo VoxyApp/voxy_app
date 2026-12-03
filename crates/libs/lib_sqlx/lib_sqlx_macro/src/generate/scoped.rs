@@ -40,6 +40,8 @@ pub fn generate(
         "count_in_scope".to_owned(),
         "insert".to_owned(),
         "update".to_owned(),
+        "upsert_revision".to_owned(),
+        "before_in_scope".to_owned(),
     ];
     for field in fields {
         if let Some(kind) = field.index_kind {
@@ -62,7 +64,7 @@ pub fn generate(
             if !supported.iter().any(|allowed| name == allowed) {
                 continue;
             }
-            let mutation = name == "insert" || name == "update";
+            let mutation = name == "insert" || name == "update" || name == "upsert_revision";
             let mut arguments = Vec::new();
             let mut inputs = syn::punctuated::Punctuated::new();
             inputs.push(syn::parse_quote!(self));
@@ -97,6 +99,11 @@ pub fn generate(
                 quote! {}
             };
             method.attrs.clear();
+            if name == "before_in_scope" {
+                method
+                    .attrs
+                    .push(syn::parse_quote!(#[allow(clippy::too_many_arguments)]));
+            }
             method.sig.inputs = inputs;
             method.sig.generics = syn::Generics::default();
             // Self in a raw-row return type refers to the model, not this context.

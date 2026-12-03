@@ -17,6 +17,8 @@ if database.exists():
     database.unlink()
 with sqlite3.connect(database) as connection:
     connection.executescript((root / "tests/sqlite/schema.sql").read_text())
+with sqlite3.connect(database) as connection:
+    connection.executescript((root.parents[1] / "apps/app/migrations/20261204000000_message_cache.sql").read_text())
 env = os.environ.copy()
 env["DATABASE_URL"] = "sqlite://" + database.as_posix()
 env["SQLX_OFFLINE"] = "false"

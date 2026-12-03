@@ -295,8 +295,15 @@ pub fn count_in_scope(
     )
 }
 
-fn column_expr(backend: Backend, f: &FieldInfo) -> String {
-    match &f.sqlx_type {
+pub(super) fn column_expr(backend: Backend, f: &FieldInfo) -> String {
+    let fixed = match (&f.rust_type, backend) {
+        (syn::Type::Array(array), Backend::Sqlite) if quote!(#array).to_string().starts_with("[u8 ;") => {
+            let len = &array.len;
+            Some(format!("::lib_sqlx::FixedBlob<{}>", quote!(#len)))
+        }
+        _ => None,
+    };
+    match fixed.as_ref().or(f.sqlx_type.as_ref()) {
         Some(ty) => format!(
             r#"{} AS "{}!: {}""#,
             backend.identifier(&f.column_name),
