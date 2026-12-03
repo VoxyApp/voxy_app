@@ -5,7 +5,9 @@ pub mod popups;
 
 use lib_protocol::identifiers::MessageId;
 use lib_utils::time::Duration;
+use voxy_dock::ComponentCx;
 
+use crate::voxy_ui::app::registry::AppEnvState;
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{
     PresenceStatus, TransferState, VoxyButton, VoxyTextInput, WaveformStyle, voxy_audio_waveform,
@@ -70,12 +72,16 @@ impl Default for ChatsScreenState {
     }
 }
 
-pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut DataManager) {
+pub fn show_chats_screen(ui: &mut Ui, cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>) {
     voxy_common::alloc_scope!("chat::screen");
     let theme = VoxyTheme::current(ui);
-    state.selected_chat_id = state.main_chats_selected_id;
+    cx.env.state.app.chats.selected_chat_id = cx.env.state.app.chats.main_chats_selected_id;
 
-    let has_inline_preview = dm
+    let has_inline_preview = cx
+        .env
+        .state
+        .app
+        .data
         .ui()
         .file_preview
         .as_ref()
@@ -113,8 +119,10 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             if show_split {
-                                let list_w = if state.active_nav == BottomNavTab::Servers {
-                                    if dm.server().server_list_collapsed {
+                                let is_servers =
+                                    cx.env.state.app.chats.active_nav == BottomNavTab::Servers;
+                                let list_w = if is_servers {
+                                    if cx.env.state.app.data.server().server_list_collapsed {
                                         230.0
                                     } else if main_w < 860.0 {
                                         250.0
@@ -132,14 +140,12 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                     Vec2::new(list_w, avail_h),
                                     Layout::top_down(Align::Min),
                                     |ui| {
-                                        if state.active_nav == BottomNavTab::Servers {
+                                        if is_servers {
                                             columns::show_servers_list_column(
-                                                ui, state, dm, &theme, false,
+                                                ui, cx, &theme, false,
                                             );
                                         } else {
-                                            columns::show_chat_list_column(
-                                                ui, state, dm, &theme, false,
-                                            );
+                                            columns::show_chat_list_column(ui, cx, &theme, false);
                                         }
                                     },
                                 );
@@ -147,29 +153,47 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                     Vec2::new(dialog_w, avail_h),
                                     Layout::top_down(Align::Min),
                                     |ui| {
-                                        if state.active_nav == BottomNavTab::Servers {
+                                        let app = &mut cx.env.state.app;
+                                        if is_servers {
                                             columns::show_server_channel_dialog_column(
-                                                ui, state, dm, &theme, false,
+                                                ui,
+                                                &mut app.chats,
+                                                &mut app.data,
+                                                &theme,
+                                                false,
                                             );
                                         } else {
                                             columns::show_active_dialog_column(
-                                                ui, state, dm, &theme, false,
+                                                ui,
+                                                &mut app.chats,
+                                                &mut app.data,
+                                                &theme,
+                                                false,
                                             );
                                         }
                                     },
                                 );
-                            } else if state.narrow_dialog_open {
+                            } else if cx.env.state.app.chats.narrow_dialog_open {
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(main_w, avail_h),
                                     Layout::top_down(Align::Min),
                                     |ui| {
-                                        if state.active_nav == BottomNavTab::Servers {
+                                        let app = &mut cx.env.state.app;
+                                        if app.chats.active_nav == BottomNavTab::Servers {
                                             columns::show_server_channel_dialog_column(
-                                                ui, state, dm, &theme, true,
+                                                ui,
+                                                &mut app.chats,
+                                                &mut app.data,
+                                                &theme,
+                                                true,
                                             );
                                         } else {
                                             columns::show_active_dialog_column(
-                                                ui, state, dm, &theme, true,
+                                                ui,
+                                                &mut app.chats,
+                                                &mut app.data,
+                                                &theme,
+                                                true,
                                             );
                                         }
                                     },
@@ -179,14 +203,12 @@ pub fn show_chats_screen(ui: &mut Ui, state: &mut ChatsScreenState, dm: &mut Dat
                                     Vec2::new(main_w, avail_h),
                                     Layout::top_down(Align::Min),
                                     |ui| {
-                                        if state.active_nav == BottomNavTab::Servers {
-                                            columns::show_servers_list_column(
-                                                ui, state, dm, &theme, true,
-                                            );
+                                        if cx.env.state.app.chats.active_nav
+                                            == BottomNavTab::Servers
+                                        {
+                                            columns::show_servers_list_column(ui, cx, &theme, true);
                                         } else {
-                                            columns::show_chat_list_column(
-                                                ui, state, dm, &theme, true,
-                                            );
+                                            columns::show_chat_list_column(ui, cx, &theme, true);
                                         }
                                     },
                                 );

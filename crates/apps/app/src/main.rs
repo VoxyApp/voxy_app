@@ -4,11 +4,6 @@ use eframe::egui;
 use lib_media::runtime::*;
 use tracing::info;
 
-#[global_allocator]
-#[cfg(any(debug_assertions, feature = "alloc-profiling"))]
-static GLOBAL_ALLOC: voxy_common::alloc::tracker::CountingAllocator =
-    voxy_common::alloc::tracker::CountingAllocator;
-
 #[cfg(not(target_arch = "wasm32"))]
 fn run_native(address: String) -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {

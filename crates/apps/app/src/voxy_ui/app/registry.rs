@@ -97,22 +97,7 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
         c: &mut Component,
         cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     ) {
-        let has_embedded = cx
-            .env
-            .world
-            .embed_space(c.id, SLOT_DOCK)
-            .and_then(|sp| cx.env.world.tree(sp))
-            .is_some_and(|t| !t.is_empty());
-        if has_embedded || cx.env.world.is_dragging() {
-            egui::Panel::bottom(egui::Id::new(("chats_dock_slot", c.id)))
-                .resizable(true)
-                .default_size(130.0)
-                .min_size(44.0)
-                .show(ui, |ui| {
-                    cx.embed(ui, SLOT_DOCK);
-                });
-        }
-        show_chats_screen(ui, &mut cx.env.state.app.chats, &mut cx.env.state.app.data);
+        show_chats_screen(ui, cx);
         DockRenderer::collect_chat_events(cx.env.state.app);
     }
 }
@@ -277,24 +262,9 @@ impl ComponentBehavior<AppEnvState<'_>> for PlayerBehavior {
         &self,
         ui: &mut egui::Ui,
         _c: &mut Component,
-        _cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
+        cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     ) {
-        ui.vertical(|ui| {
-            ui.heading("Плеер");
-            ui.add_space(6.0);
-            let video_rect = ui.available_rect_before_wrap().shrink(6.0);
-            if video_rect.height() > 24.0 {
-                ui.painter()
-                    .rect_filled(video_rect, 8, egui::Color32::from_rgb(20, 20, 28));
-                ui.painter().text(
-                    video_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "▶  Видео",
-                    egui::FontId::proportional(15.0),
-                    egui::Color32::from_rgb(180, 180, 200),
-                );
-            }
-        });
+        crate::voxy_ui::components::show_player_ui(ui, &mut cx.env.state.app.player);
     }
 }
 

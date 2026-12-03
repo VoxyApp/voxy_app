@@ -2,7 +2,9 @@ use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, Response,
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use voxy_dock::ComponentCx;
 
+use crate::voxy_ui::app::registry::{AppEnvState, SLOT_DOCK};
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{VoxyButton, voxy_presence_avatar, voxy_status_tag};
 use crate::voxy_ui::theme::Palette;
@@ -11,180 +13,272 @@ use crate::voxy_ui::{
     PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind, VoxyTheme,
 };
 
+#[inline]
+fn chats_slot_height(cx: &ComponentCx<'_, '_, AppEnvState<'_>>) -> f32 {
+    let has_embedded = cx
+        .env
+        .world
+        .embed_space(cx.host.id, SLOT_DOCK)
+        .and_then(|sp| cx.env.world.tree(sp))
+        .is_some_and(|t| !t.is_empty());
+
+    if has_embedded {
+        172.0
+    } else if cx.env.world.is_dragging() {
+        68.0
+    } else {
+        0.0
+    }
+}
+
+fn render_chats_embed_slot(
+    ui: &mut Ui,
+    cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
+    slot_rect: Rect,
+) {
+    if !slot_rect.is_positive() {
+        return;
+    }
+    let mut slot_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("chats_slot_box", cx.host.id))
+            .max_rect(slot_rect)
+            .layout(Layout::top_down(Align::LEFT)),
+    );
+    slot_ui.set_clip_rect(slot_rect);
+    cx.embed(&mut slot_ui, SLOT_DOCK);
+}
+
 pub fn show_chat_list_column(
     ui: &mut Ui,
-    state: &mut ChatsScreenState,
-    dm: &mut DataManager,
+    cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
     voxy_common::alloc_scope!("chat::list_col");
-    super::popups::show_active_call_top_pill(ui, state, dm, theme);
+    {
+        let app = &mut cx.env.state.app;
+        super::popups::show_active_call_top_pill(ui, &mut app.chats, &mut app.data, theme);
 
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Чаты")
-                .size(21.0)
-                .strong()
-                .color(theme.text_highlight),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-            if s_resp.hovered() {
-                ui.painter()
-                    .rect_filled(s_rect, CornerRadius::same(6), theme.bg_hover);
-            }
-            paint_icon(
-                ui.painter(),
-                s_rect.shrink(5.0),
-                VoxyIcon::Search,
-                theme.text_primary,
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Чаты")
+                    .size(21.0)
+                    .strong()
+                    .color(theme.text_highlight),
             );
-            if s_resp.clicked() {
-                state.requested_search_context = Some(SearchContext::ChatList);
-                let cr = ui.clip_rect();
-                dm.ui().popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                if s_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(s_rect, CornerRadius::same(6), theme.bg_hover);
+                }
+                paint_icon(
+                    ui.painter(),
+                    s_rect.shrink(5.0),
+                    VoxyIcon::Search,
+                    theme.text_primary,
+                );
+                if s_resp.clicked() {
+                    app.chats.requested_search_context = Some(SearchContext::ChatList);
+                    let cr = ui.clip_rect();
+                    app.data.ui().popup_context_rect =
+                        Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                }
+            });
         });
-    });
 
-    ui.add_space(8.0);
-    super::list_items::show_filter_tabs(ui, state, theme);
-    ui.add_space(8.0);
+        ui.add_space(8.0);
+        super::list_items::show_filter_tabs(ui, &mut app.chats, theme);
+        ui.add_space(8.0);
+    }
 
-    let nav_bar_height = 66.0;
-    let list_height = (ui.available_height() - nav_bar_height).max(100.0);
+    let col_rect = ui.available_rect_before_wrap();
+    let nav_h = 64.0;
+    let slot_h = chats_slot_height(cx).min((col_rect.height() - nav_h - 90.0).max(0.0));
 
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), list_height),
-        Layout::top_down(Align::Min),
-        |ui| {
-            ScrollArea::vertical()
-                .id_salt(("chats_sidebar_scroll", ui.id()))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let mut clicked_id = None;
+    let nav_y = (col_rect.max.y - nav_h).max(col_rect.min.y);
+    let slot_top_y = (nav_y - slot_h).max(col_rect.min.y);
 
-                    let filtered: Vec<&ChatPreview> = dm
-                        .chats()
-                        .chats
-                        .iter()
-                        .filter(|c| match state.active_filter {
-                            ChatTab::All => true,
-                            other => c.category == other,
-                        })
-                        .collect();
-
-                    let pinned: Vec<&&ChatPreview> = filtered.iter().filter(|c| c.pinned).collect();
-                    let regular: Vec<&&ChatPreview> =
-                        filtered.iter().filter(|c| !c.pinned).collect();
-
-                    for chat in &pinned {
-                        if super::list_items::show_chat_row(
-                            ui,
-                            chat,
-                            state.selected_chat_id == Some(chat.id),
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            clicked_id = Some(chat.id);
-                        }
-                    }
-
-                    if !pinned.is_empty() && !regular.is_empty() {
-                        ui.add_space(6.0);
-                        let (sep_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 1.0),
-                            Sense::hover(),
-                        );
-                        ui.painter().rect_filled(sep_rect, 0.0, theme.border_subtle);
-                        ui.add_space(6.0);
-                    }
-
-                    for chat in regular {
-                        if super::list_items::show_chat_row(
-                            ui,
-                            chat,
-                            state.selected_chat_id == Some(chat.id),
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            clicked_id = Some(chat.id);
-                        }
-                    }
-
-                    if let Some(id) = clicked_id {
-                        state.main_chats_selected_id = Some(id);
-                        state.selected_chat_id = Some(id);
-                        dm.chats().selected_chat_id = Some(id);
-                        dm.ui().green_outline_chat_id = Some(id);
-                        if is_narrow {
-                            state.narrow_dialog_open = true;
-                        }
-                        if let Some(c) = dm.chats().chats.iter_mut().find(|c| c.id == id) {
-                            c.unread_count = 0;
-                        }
-                    }
-                });
-        },
+    let list_rect = Rect::from_min_max(col_rect.min, Pos2::new(col_rect.max.x, slot_top_y));
+    let slot_rect = Rect::from_min_max(
+        Pos2::new(col_rect.min.x, (slot_top_y + 4.0).min(nav_y)),
+        Pos2::new(col_rect.max.x, (nav_y - 4.0).max(slot_top_y)),
     );
+    let nav_rect = Rect::from_min_max(Pos2::new(col_rect.min.x, nav_y), col_rect.max);
 
-    ui.add_space(6.0);
-    super::list_items::show_floating_bottom_nav(ui, state, theme);
+    if list_rect.is_positive() {
+        let mut list_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("chats_list_region", cx.host.id))
+                .max_rect(list_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        list_ui.set_clip_rect(list_rect);
+
+        let app = &mut cx.env.state.app;
+        let state = &mut app.chats;
+        let dm = &mut app.data;
+        ScrollArea::vertical()
+            .id_salt(("chats_sidebar_scroll", list_ui.id()))
+            .auto_shrink([false, false])
+            .show(&mut list_ui, |ui| {
+                let mut clicked_id = None;
+
+                let filtered: Vec<&ChatPreview> = dm
+                    .chats()
+                    .chats
+                    .iter()
+                    .filter(|c| match state.active_filter {
+                        ChatTab::All => true,
+                        other => c.category == other,
+                    })
+                    .collect();
+
+                let pinned: Vec<&&ChatPreview> = filtered.iter().filter(|c| c.pinned).collect();
+                let regular: Vec<&&ChatPreview> = filtered.iter().filter(|c| !c.pinned).collect();
+
+                for chat in &pinned {
+                    if super::list_items::show_chat_row(
+                        ui,
+                        chat,
+                        state.selected_chat_id == Some(chat.id),
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        clicked_id = Some(chat.id);
+                    }
+                }
+
+                if !pinned.is_empty() && !regular.is_empty() {
+                    ui.add_space(6.0);
+                    let (sep_rect, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().rect_filled(sep_rect, 0.0, theme.border_subtle);
+                    ui.add_space(6.0);
+                }
+
+                for chat in regular {
+                    if super::list_items::show_chat_row(
+                        ui,
+                        chat,
+                        state.selected_chat_id == Some(chat.id),
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        clicked_id = Some(chat.id);
+                    }
+                }
+
+                if let Some(id) = clicked_id {
+                    state.main_chats_selected_id = Some(id);
+                    state.selected_chat_id = Some(id);
+                    dm.chats().selected_chat_id = Some(id);
+                    dm.ui().green_outline_chat_id = Some(id);
+                    if is_narrow {
+                        state.narrow_dialog_open = true;
+                    }
+                    if let Some(c) = dm.chats().chats.iter_mut().find(|c| c.id == id) {
+                        c.unread_count = 0;
+                    }
+                }
+            });
+    }
+
+    if slot_h > 0.0 {
+        render_chats_embed_slot(ui, cx, slot_rect);
+    }
+
+    if nav_rect.is_positive() {
+        let mut nav_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("chats_nav_region", cx.host.id))
+                .max_rect(nav_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        nav_ui.set_clip_rect(nav_rect);
+        super::list_items::show_floating_bottom_nav(
+            &mut nav_ui,
+            &mut cx.env.state.app.chats,
+            theme,
+        );
+    }
+
+    // Занимаем всю высоту колонки, чтобы родительский layout знал конечный размер
+    let _ = ui.allocate_rect(col_rect, Sense::hover());
 }
 
 pub fn show_servers_list_column(
     ui: &mut Ui,
-    state: &mut ChatsScreenState,
-    dm: &mut DataManager,
+    cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
     voxy_common::alloc_scope!("chat::servers_col");
-    super::popups::show_active_call_top_pill(ui, state, dm, theme);
+    {
+        let app = &mut cx.env.state.app;
+        super::popups::show_active_call_top_pill(ui, &mut app.chats, &mut app.data, theme);
 
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Сервера")
-                .size(21.0)
-                .strong()
-                .color(theme.text_highlight),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if dm.server().server_list_collapsed {
-                if ui.add(VoxyButton::new("Список").ghost().small()).clicked() {
-                    dm.server().server_list_collapsed = false;
-                }
-            }
-            let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-            if s_resp.hovered() {
-                ui.painter()
-                    .rect_filled(s_rect, CornerRadius::same(6), theme.bg_hover);
-            }
-            paint_icon(
-                ui.painter(),
-                s_rect.shrink(5.0),
-                VoxyIcon::Search,
-                theme.text_primary,
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Сервера")
+                    .size(21.0)
+                    .strong()
+                    .color(theme.text_highlight),
             );
-            if s_resp.clicked() {
-                state.requested_search_context = Some(SearchContext::Servers);
-                let cr = ui.clip_rect();
-                dm.ui().popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if app.data.server().server_list_collapsed {
+                    if ui.add(VoxyButton::new("Список").ghost().small()).clicked() {
+                        app.data.server().server_list_collapsed = false;
+                    }
+                }
+                let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                if s_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(s_rect, CornerRadius::same(6), theme.bg_hover);
+                }
+                paint_icon(
+                    ui.painter(),
+                    s_rect.shrink(5.0),
+                    VoxyIcon::Search,
+                    theme.text_primary,
+                );
+                if s_resp.clicked() {
+                    app.chats.requested_search_context = Some(SearchContext::Servers);
+                    let cr = ui.clip_rect();
+                    app.data.ui().popup_context_rect =
+                        Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                }
+            });
         });
-    });
 
-    ui.add_space(8.0);
+        ui.add_space(8.0);
+    }
+
+    // Фиксируем геометрию колонки ДО body, пока курсор в начале
+    let col_rect = ui.available_rect_before_wrap();
+    let slot_h = chats_slot_height(cx);
     let nav_bar_height = 66.0;
-    let body_h = (ui.available_height() - nav_bar_height).max(100.0);
+
+    let nav_y = (col_rect.max.y - nav_bar_height).max(col_rect.min.y);
+    let slot_rect = Rect::from_min_max(
+        Pos2::new(col_rect.min.x, (nav_y - slot_h - 6.0).max(col_rect.min.y)),
+        Pos2::new(col_rect.max.x, (nav_y - 6.0).max(col_rect.min.y)),
+    );
+    let nav_rect = Rect::from_min_max(Pos2::new(col_rect.min.x, nav_y), col_rect.max);
+
+    // Высота списка: всё между шапкой и слотом/навбаром
+    let body_h = ((nav_y - col_rect.min.y) - slot_h - 12.0).max(100.0);
 
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), body_h),
         Layout::top_down(Align::Min),
         |ui| {
+            let app = &mut cx.env.state.app;
+            let state = &mut app.chats;
+            let dm = &mut app.data;
             if !dm.server().server_list_collapsed {
                 ScrollArea::vertical()
                     .id_salt(("servers_full_list_scroll", ui.id()))
@@ -464,8 +558,6 @@ pub fn show_servers_list_column(
                                         }
                                         let mut picked_voice_user: Option<(String, [f32; 2])> =
                                             None;
-                                        let mut picked_voice_user_dup: Option<(String, [f32; 2])> =
-                                            None;
                                         for u in users_to_show {
                                             let is_spk = active_v
                                                 && active_speaker.as_deref() == Some(u.as_str());
@@ -547,8 +639,25 @@ pub fn show_servers_list_column(
         },
     );
 
-    ui.add_space(6.0);
-    super::list_items::show_floating_bottom_nav(ui, state, theme);
+    render_chats_embed_slot(ui, cx, slot_rect);
+
+    if nav_rect.is_positive() {
+        let mut nav_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("servers_nav_region", cx.host.id))
+                .max_rect(nav_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        nav_ui.set_clip_rect(nav_rect);
+        super::list_items::show_floating_bottom_nav(
+            &mut nav_ui,
+            &mut cx.env.state.app.chats,
+            theme,
+        );
+    }
+
+    // Занимаем всю высоту колонки, чтобы родительский layout знал конечный размер
+    let _ = ui.allocate_rect(col_rect, Sense::hover());
 }
 
 pub fn show_server_channel_dialog_column(

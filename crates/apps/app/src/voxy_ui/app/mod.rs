@@ -8,6 +8,7 @@ use egui::{CornerRadius, Key, Sense, Vec2};
 use crate::media::MediaController;
 #[cfg(feature = "alloc-profiling")]
 use crate::voxy_ui::app::bench::BenchAllocState;
+use crate::voxy_ui::components::PlayerUiState;
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{
     CallBannerAction, VoxyButton, voxy_call_banner, voxy_kbd, voxy_unread_badge,
@@ -49,6 +50,7 @@ pub(crate) struct AppState {
     #[cfg(target_os = "linux")]
     pub(crate) screen: ScreenUiState,
     pub(crate) ui_kit: UiKitState,
+    pub(crate) player: PlayerUiState,
     pub(crate) pending_nav: Option<ScreenNavAction>,
     pub(crate) top_bar_visible_until: f64,
 }
@@ -71,6 +73,7 @@ impl AppState {
             #[cfg(target_os = "linux")]
             screen: ScreenUiState::new(),
             ui_kit: UiKitState::default(),
+            player: PlayerUiState::default(),
             pending_nav: None,
             top_bar_visible_until: 0.0,
         }
@@ -279,6 +282,10 @@ impl VoxyApp {
         }
 
         self.media.poll();
+
+        // РўРёРє РїР»РµРµСЂР° (Р°РІС‚РѕРїСЂРѕРіСЂРµСЃСЃ РїСЂРё playing)
+        let dt = ctx.input(|i| i.stable_dt).max(0.0).min(0.1) as f64;
+        self.state.player.tick(dt);
 
         #[cfg(not(target_arch = "wasm32"))]
         self.state.camera.tick(ctx);
