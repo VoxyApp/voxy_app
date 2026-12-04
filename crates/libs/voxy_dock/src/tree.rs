@@ -43,21 +43,13 @@ pub fn shares(ratios: &[f32], n: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(n);
     let mut used = 0.0_f32;
     for i in 0..n {
-        let s = if i < n - 1 {
-            let r = ratios.get(i).copied().unwrap_or(1.0 / n as f32);
-            let clamped = r.clamp(MIN_RATIO, (1.0 - used - MIN_RATIO).max(MIN_RATIO));
-            used += clamped;
-            clamped
+        let s = if i + 1 < n {
+            ratios.get(i).copied().unwrap_or(1.0 / n as f32)
         } else {
-            (1.0 - used).max(MIN_RATIO)
+            (1.0 - used).max(1e-6)
         };
+        used += s;
         out.push(s);
-    }
-    let sum: f32 = out.iter().sum();
-    if sum > 0.0 {
-        for x in &mut out {
-            *x /= sum;
-        }
     }
     out
 }
@@ -491,6 +483,7 @@ impl DockTree {
                 None => return false,
             },
         };
+
         match self.root.at_mut(target) {
             Some(Node::Split {
                 children, ratios, ..
@@ -508,6 +501,368 @@ impl DockTree {
 
     fn simplify(&mut self) {
         let old = std::mem::replace(&mut self.root, Node::empty());
-        self.root = old.simplify().unwrap_or_else(Node::empty);
+        if let Some(node) = old.simplify() {
+            self.root = node;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ComponentType;
+
+    use super::*;
+
+    fn c(id: u32) -> Component {
+        Component {
+            id: ComponentId(id),
+            r#ref: ComponentRef::new(ComponentType("t"), u64::from(id)),
+        }
+    }
+
+    fn id(n: u32) -> ComponentId {
+        ComponentId(n)
+    }
+
+    /// `1` — Leaf, `S(1,2)@0` — Stack, `H[..]`/`V[..]` — Split.
+    fn shape(node: &Node) -> String {
+        match node {
+            Node::Leaf(x) => x.id.0.to_string(),
+            Node::Stack { children, active } => {
+                let ids: Vec<_> = children.iter().map(|x| x.id.0.to_string()).collect();
+                format!("S({})@{active}", ids.join(","))
+            }
+            Node::Split {
+                horizontal,
+                children,
+                ..
+            } => {
+                let inner: Vec<_> = children.iter().map(shape).collect();
+                format!(
+                    "{}[{}]",
+                    if *horizontal { "H" } else { "V" },
+                    inner.join(",")
+                )
+            }
+        }
+    }
+
+    fn ratios_of(node: &Node) -> Vec<f32> {
+        match node {
+            Node::Split { ratios, .. } => ratios.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn assert_invariants(node: &Node) {
+        match node {
+            Node::Leaf(_) => {}
+            Node::Stack { children, active } => {
+                assert!(children.len() >= 2, "Stack из <2 вкладок: {}", shape(node));
+                assert!(*active < children.len());
+            }
+            Node::Split {
+                horizontal,
+                children,
+                ratios,
+            } => {
+                for child in children {
+                    if let Node::Split { horizontal: h, .. } = child {
+                        assert_ne!(
+                            h,
+                            horizontal,
+                            "вложенный Split той же ориентации: {}",
+                            shape(node)
+                        );
+                    }
+                }
+                assert!(children.len() >= 2, "Split из <2 детей: {}", shape(node));
+                assert_eq!(ratios.len(), children.len() - 1, "{}", shape(node));
+                assert!(ratios.iter().all(|r| *r > 0.0 && *r < 1.0));
+                assert!(shares(ratios, children.len()).iter().all(|s| *s > 0.0));
+                children.iter().for_each(assert_invariants);
+            }
+        }
+    }
+
+    fn tree_of(ids: &[u32]) -> DockTree {
+        let mut t = DockTree::new();
+        for &n in ids {
+            t.push_tab(c(n));
+        }
+        t
+    }
+
+    // ---- вкладки ----
+
+    #[test]
+    fn push_tab_builds_leaf_then_stack_with_new_tab_active() {
+        let mut t = DockTree::new();
+        assert!(t.is_empty());
+        t.push_tab(c(1));
+        assert_eq!(shape(t.root()), "1");
+        t.push_tab(c(2));
+        assert_eq!(shape(t.root()), "S(1,2)@1");
+        t.push_tab(c(3));
+        assert_eq!(shape(t.root()), "S(1,2,3)@2");
+    }
+
+    #[test]
+    fn push_tab_goes_into_the_first_pane_of_a_split() {
+        let mut t = tree_of(&[1]);
+        assert!(t.split_beside(id(1), Scope::Panel, Edge::Right, c(2), 0.5));
+        t.push_tab(c(3));
+        assert_eq!(shape(t.root()), "H[S(1,3)@1,2]");
+    }
+
+    #[test]
+    fn stack_with_turns_leaf_into_stack_and_appends_to_stack() {
+        let mut t = tree_of(&[1]);
+        assert!(t.stack_with(id(1), c(2)));
+        assert!(t.stack_with(id(2), c(3)));
+        assert_eq!(shape(t.root()), "S(1,2,3)@2");
+        assert!(!t.stack_with(id(99), c(4)));
+    }
+
+    #[test]
+    fn activate_selects_tab_even_inside_split() {
+        let mut t = tree_of(&[1, 2]);
+        t.split_beside(id(1), Scope::Panel, Edge::Right, c(3), 0.5);
+        assert_eq!(shape(t.root()), "H[S(1,2)@1,3]");
+        assert!(t.activate(id(1)));
+        assert_eq!(shape(t.root()), "H[S(1,2)@0,3]");
+        assert!(!t.activate(id(9)));
+    }
+
+    // ---- split ----
+
+    #[test]
+    fn split_edges_give_expected_order_and_orientation() {
+        let cases = [
+            (Edge::Left, "H[2,1]"),
+            (Edge::Right, "H[1,2]"),
+            (Edge::Top, "V[2,1]"),
+            (Edge::Bottom, "V[1,2]"),
+        ];
+        for (edge, expected) in cases {
+            let mut t = tree_of(&[1]);
+            assert!(t.split_beside(id(1), Scope::Panel, edge, c(2), 0.4));
+            assert_eq!(shape(t.root()), expected, "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn split_ratio_is_the_share_of_the_new_panel() {
+        let mut t = tree_of(&[1]);
+        t.split_beside(id(1), Scope::Panel, Edge::Right, c(2), 0.3);
+        let r = ratios_of(t.root());
+        assert!((r[0] - 0.7).abs() < 1e-6, "{r:?}");
+
+        let mut t = tree_of(&[1]);
+        t.split_beside(id(1), Scope::Panel, Edge::Left, c(2), 0.3);
+        let r = ratios_of(t.root());
+        assert!((r[0] - 0.3).abs() < 1e-6, "{r:?}");
+    }
+
+    #[test]
+    fn split_next_to_a_panel_of_a_same_orientation_split_flattens() {
+        let mut t = tree_of(&[1]);
+        t.split_beside(id(1), Scope::Panel, Edge::Right, c(2), 0.5);
+        t.split_beside(id(2), Scope::Panel, Edge::Right, c(3), 0.5);
+        assert_eq!(shape(t.root()), "H[1,2,3]");
+        let s = shares(&ratios_of(t.root()), 3);
+        assert!(
+            (s[0] - 0.5).abs() < 1e-5 && (s[1] - 0.25).abs() < 1e-5 && (s[2] - 0.25).abs() < 1e-5,
+            "{s:?}"
+        );
+        assert_invariants(t.root());
+    }
+
+    #[test]
+    fn split_in_other_orientation_nests() {
+        let mut t = tree_of(&[1]);
+        t.split_beside(id(1), Scope::Panel, Edge::Right, c(2), 0.5);
+        t.split_beside(id(2), Scope::Panel, Edge::Bottom, c(3), 0.5);
+        assert_eq!(shape(t.root()), "H[1,V[2,3]]");
+        assert_invariants(t.root());
+    }
+
+    #[test]
+    fn split_root_appends_to_same_orientation_or_wraps() {
+        let mut t = tree_of(&[1]);
+        t.split_root(Edge::Right, c(2), 0.5);
+        t.split_root(Edge::Right, c(3), 0.5);
+        assert_eq!(shape(t.root()), "H[1,2,3]");
+        t.split_root(Edge::Bottom, c(4), 0.25);
+        assert_eq!(shape(t.root()), "V[H[1,2,3],4]");
+        assert_invariants(t.root());
+
+        let mut empty = DockTree::new();
+        empty.split_root(Edge::Left, c(1), 0.5);
+        assert_eq!(shape(empty.root()), "1");
+    }
+
+    #[test]
+    fn subtree_scope_splits_the_whole_group_that_starts_with_the_component() {
+        let mut t = tree_of(&[1]);
+        t.split_beside(id(1), Scope::Panel, Edge::Bottom, c(2), 0.5);
+        t.split_beside(id(1), Scope::Subtree, Edge::Right, c(3), 0.5);
+        assert_eq!(shape(t.root()), "H[V[1,2],3]");
+
+        let mut t2 = tree_of(&[1]);
+        t2.split_beside(id(1), Scope::Panel, Edge::Bottom, c(2), 0.5);
+        t2.split_beside(id(1), Scope::Panel, Edge::Right, c(3), 0.5);
+        assert_eq!(shape(t2.root()), "V[H[1,3],2]");
+    }
+
+    #[test]
+    fn center_edge_means_tab() {
+        let mut t = tree_of(&[1]);
+        assert!(t.split_beside(id(1), Scope::Panel, Edge::Center, c(2), 0.5));
+        assert_eq!(shape(t.root()), "S(1,2)@1");
+    }
+
+    // ---- удаление ----
+
+    #[test]
+    fn removing_a_tab_leaves_embedded_leaf_not_one_tab_stack() {
+        let mut t = tree_of(&[1, 2]);
+        assert!(t.remove(id(1)));
+        assert_eq!(shape(t.root()), "2");
+    }
+
+    #[test]
+    fn removing_from_split_collapses_it() {
+        let mut t = tree_of(&[1]);
+        t.split_beside(id(1), Scope::Panel, Edge::Right, c(2), 0.5);
+        assert!(t.remove(id(2)));
+        assert_eq!(shape(t.root()), "1");
+    }
+
+    #[test]
+    fn removing_the_only_component_leaves_empty_tree() {
+        let mut t = tree_of(&[1]);
+        assert!(t.remove(id(1)));
+        assert!(t.is_empty());
+        assert!(!t.remove(id(1)));
+    }
+
+    #[test]
+    fn removal_keeps_active_in_range() {
+        let mut t = tree_of(&[1, 2, 3]);
+        t.activate(id(3));
+        t.remove(id(3));
+        assert_eq!(shape(t.root()), "S(1,2)@1");
+    }
+
+    // ---- доли ----
+
+    #[test]
+    fn set_ratios_targets_the_parent_split_or_the_subtree_itself() {
+        let mut t = tree_of(&[1]);
+        t.split_beside(id(1), Scope::Panel, Edge::Right, c(2), 0.5);
+        t.split_beside(id(2), Scope::Panel, Edge::Right, c(3), 0.5);
+        assert!(t.set_ratios(id(1), Scope::Panel, &[0.2, 0.3]));
+        assert_eq!(ratios_of(t.root()), vec![0.2, 0.3]);
+        assert!(!t.set_ratios(id(1), Scope::Panel, &[0.5]), "неверная длина");
+        assert!(
+            t.set_ratios(id(1), Scope::Subtree, &[0.6, 0.2]),
+            "поддерево 1 = весь корень"
+        );
+        assert_eq!(ratios_of(t.root()), vec![0.6, 0.2]);
+        let mut single = tree_of(&[1]);
+        assert!(
+            !single.set_ratios(id(1), Scope::Panel, &[0.5]),
+            "нет родителя"
+        );
+    }
+
+    #[test]
+    fn nested_split_of_the_same_orientation_is_flattened_with_multiplied_shares() {
+        let mut t = tree_of(&[1]);
+        t.split_beside(id(1), Scope::Panel, Edge::Right, c(2), 0.5);
+        t.split_beside(id(2), Scope::Panel, Edge::Bottom, c(3), 0.5);
+        t.split_beside(id(3), Scope::Panel, Edge::Right, c(4), 0.5);
+        assert_eq!(shape(t.root()), "H[1,V[2,H[3,4]]]");
+        assert!(t.remove(id(2)));
+        assert_eq!(shape(t.root()), "H[1,3,4]");
+        let s = shares(&ratios_of(t.root()), 3);
+        assert!(
+            (s[0] - 0.5).abs() < 1e-5 && (s[1] - 0.25).abs() < 1e-5 && (s[2] - 0.25).abs() < 1e-5,
+            "{s:?}"
+        );
+        assert_invariants(t.root());
+    }
+
+    #[test]
+    fn panel_members_lists_all_tabs_of_the_panel() {
+        let mut t = tree_of(&[1, 2]);
+        t.split_beside(id(1), Scope::Panel, Edge::Right, c(3), 0.5);
+        assert_eq!(t.panel_members(id(2)), vec![id(1), id(2)]);
+        assert_eq!(t.panel_members(id(3)), vec![id(3)]);
+        assert!(t.panel_members(id(9)).is_empty());
+    }
+
+    // ---- перебор ----
+
+    /// Любая последовательность операций сохраняет инварианты и ровно тот же набор компонентов.
+    #[test]
+    fn random_operations_keep_invariants() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut rnd = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let edges = [
+            Edge::Left,
+            Edge::Right,
+            Edge::Top,
+            Edge::Bottom,
+            Edge::Center,
+        ];
+        let mut t = tree_of(&[1]);
+        let mut next = 2;
+        for _ in 0..3000 {
+            let comps = t.components();
+            match rnd(6) {
+                0..=2 if !comps.is_empty() => {
+                    let of = comps[rnd(comps.len())].id;
+                    let scope = if rnd(2) == 0 {
+                        Scope::Panel
+                    } else {
+                        Scope::Subtree
+                    };
+                    assert!(t.split_beside(
+                        of,
+                        scope,
+                        edges[rnd(5)],
+                        c(next),
+                        0.1 + 0.8 * rnd(100) as f32 / 100.0
+                    ));
+                    next += 1;
+                }
+                3 => {
+                    t.push_tab(c(next));
+                    next += 1;
+                }
+                4 => {
+                    t.split_root(edges[rnd(5)], c(next), 0.5);
+                    next += 1;
+                }
+                _ if comps.len() > 1 => {
+                    let victim = comps[rnd(comps.len())].id;
+                    assert!(t.remove(victim));
+                }
+                _ => {}
+            }
+            assert_invariants(t.root());
+            let mut ids: Vec<_> = t.components().iter().map(|x| x.id.0).collect();
+            let n = ids.len();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), n, "дубликаты id");
+        }
     }
 }

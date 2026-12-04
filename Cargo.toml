@@ -130,6 +130,10 @@ grapple_utils = { version = "0.2", features = ["b64", "b58", "cuuid"] }
 grapple_db = { version = "0.5", default-features = false, features = ["redis"] }
 grapple_pwd = { git = "ssh://git@github.com/grapple228/rust_grapple_pwd.git" }
 
+# UI
+egui = { version = "0.36.2", features = ["color-hex"] }
+eframe = { version = "0.36.2", features = ["glow"] }
+
 # ─── Async ───
 tokio = { version = "1", features = [
     "macros",

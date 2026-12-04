@@ -12,7 +12,7 @@ alloc-profiling = []
 workspace = true
 
 [dependencies]
-egui = { version = "0.36.2", features = ["color-hex"] }
+egui = { workspace = true }
 rustc-hash = { workspace = true }
 lib_utils = { workspace = true }
 

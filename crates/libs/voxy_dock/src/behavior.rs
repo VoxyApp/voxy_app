@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use egui::{Align2, CornerRadius, FontId, Rect, Response, Stroke, StrokeKind, Ui};
+use egui::{Align2, CornerRadius, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui};
 use rustc_hash::FxHashMap;
 use voxy_common::str::SharedStr;
 
@@ -120,6 +120,7 @@ impl<S> ComponentCx<'_, '_, S> {
                     visuals.weak_text_color(),
                 );
             }
+            ui.allocate_rect(rect, Sense::hover());
             return EmbedResponse { children: 0 };
         }
 

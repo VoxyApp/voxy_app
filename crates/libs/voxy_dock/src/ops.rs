@@ -69,9 +69,16 @@ pub enum DockOp {
         name: Option<Anchor>,
     },
     /// Перенести существующий компонент (между любыми пространствами).
-    Move { what: Target, to: MoveTo },
-    Close { what: Target },
-    Focus { what: Target },
+    Move {
+        what: Target,
+        to: MoveTo,
+    },
+    Close {
+        what: Target,
+    },
+    Focus {
+        what: Target,
+    },
     /// Доли `Split` (см. [`crate::DockTree::set_ratios`]).
     SetRatio {
         of: Target,
@@ -144,19 +151,35 @@ impl NodeHandle<'_> {
         })
     }
 
-    pub fn split_left(&mut self, ratio: f32, comp: ComponentRef) -> Result<NodeHandle<'_>, DropError> {
+    pub fn split_left(
+        &mut self,
+        ratio: f32,
+        comp: ComponentRef,
+    ) -> Result<NodeHandle<'_>, DropError> {
         self.split(Scope::Panel, Edge::Left, ratio, comp)
     }
 
-    pub fn split_right(&mut self, ratio: f32, comp: ComponentRef) -> Result<NodeHandle<'_>, DropError> {
+    pub fn split_right(
+        &mut self,
+        ratio: f32,
+        comp: ComponentRef,
+    ) -> Result<NodeHandle<'_>, DropError> {
         self.split(Scope::Panel, Edge::Right, ratio, comp)
     }
 
-    pub fn split_top(&mut self, ratio: f32, comp: ComponentRef) -> Result<NodeHandle<'_>, DropError> {
+    pub fn split_top(
+        &mut self,
+        ratio: f32,
+        comp: ComponentRef,
+    ) -> Result<NodeHandle<'_>, DropError> {
         self.split(Scope::Panel, Edge::Top, ratio, comp)
     }
 
-    pub fn split_bottom(&mut self, ratio: f32, comp: ComponentRef) -> Result<NodeHandle<'_>, DropError> {
+    pub fn split_bottom(
+        &mut self,
+        ratio: f32,
+        comp: ComponentRef,
+    ) -> Result<NodeHandle<'_>, DropError> {
         self.split(Scope::Panel, Edge::Bottom, ratio, comp)
     }
 
@@ -185,7 +208,11 @@ impl NodeHandle<'_> {
     }
 
     /// Встроить внутрь этого компонента (в его слот).
-    pub fn embed(&mut self, slot: SlotName, comp: ComponentRef) -> Result<NodeHandle<'_>, DropError> {
+    pub fn embed(
+        &mut self,
+        slot: SlotName,
+        comp: ComponentRef,
+    ) -> Result<NodeHandle<'_>, DropError> {
         let out = self.world.apply(DockOp::Embed {
             host: Target::Id(self.id),
             slot,
@@ -230,14 +257,15 @@ impl NodeHandle<'_> {
     }
 }
 
-/// Точка входа для кода: `world.root().tab(..)`.
+/// Точка входа для кода: `world.root().tab(..)`. Методы потребляют `self`, поэтому возвращаемая
+/// ручка привязана к миру, а не к временному `SpaceHandle`.
 pub struct SpaceHandle<'w> {
     pub(crate) world: &'w mut DockWorld,
     pub(crate) space: SpaceId,
 }
 
-impl SpaceHandle<'_> {
-    pub fn tab(&mut self, comp: ComponentRef) -> Result<NodeHandle<'_>, DropError> {
+impl<'w> SpaceHandle<'w> {
+    pub fn tab(self, comp: ComponentRef) -> Result<NodeHandle<'w>, DropError> {
         let out = self.world.apply(DockOp::Tab {
             space: self.space,
             comp,
@@ -245,18 +273,18 @@ impl SpaceHandle<'_> {
         })?;
         let id = out.created.ok_or(DropError::UnknownTarget)?;
         Ok(NodeHandle {
-            world: &mut *self.world,
+            world: self.world,
             id,
         })
     }
 
     /// Новая панель у края всего пространства.
     pub fn split_root(
-        &mut self,
+        self,
         edge: Edge,
         ratio: f32,
         comp: ComponentRef,
-    ) -> Result<NodeHandle<'_>, DropError> {
+    ) -> Result<NodeHandle<'w>, DropError> {
         let out = self.world.apply(DockOp::Split {
             of: Target::Root(self.space),
             scope: Scope::Panel,
@@ -267,23 +295,23 @@ impl SpaceHandle<'_> {
         })?;
         let id = out.created.ok_or(DropError::UnknownTarget)?;
         Ok(NodeHandle {
-            world: &mut *self.world,
+            world: self.world,
             id,
         })
     }
 
-    pub fn find(&mut self, comp: ComponentRef) -> Option<NodeHandle<'_>> {
+    pub fn find(self, comp: ComponentRef) -> Option<NodeHandle<'w>> {
         let id = self.world.find(comp)?;
         Some(NodeHandle {
-            world: &mut *self.world,
+            world: self.world,
             id,
         })
     }
 
-    pub fn anchor(&mut self, name: Anchor) -> Option<NodeHandle<'_>> {
+    pub fn anchor(self, name: Anchor) -> Option<NodeHandle<'w>> {
         let id = self.world.anchor(name)?;
         Some(NodeHandle {
-            world: &mut *self.world,
+            world: self.world,
             id,
         })
     }

@@ -53,8 +53,8 @@ serde_json = { workspace = true }
 # serde_with removed (unused per cargo-machete)
 
 # -- UI
-egui = { version = "0.36.2", features = ["color-hex"] }
-eframe = { version = "0.36.2", features = ["glow"] }
+egui = { workspace = true }
+eframe = { workspace = true }
 # egui_extras = "0.36.2"
 # egui_virtual_list = "0.12.0"
 # egui_infinite_scroll = "0.12.0"
@@ -72,8 +72,16 @@ rustc-hash = { workspace = true }
 indexmap = "2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["sync", "rt", "time"] }
-lib_sqlx = { workspace = true, default-features = false, features = ["sqlite", "runtime-tokio"] }
-sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "macros", "migrate", "runtime-tokio"] }
+lib_sqlx = { workspace = true, default-features = false, features = [
+    "sqlite",
+    "runtime-tokio",
+] }
+sqlx = { version = "0.9.0", default-features = false, features = [
+    "sqlite",
+    "macros",
+    "migrate",
+    "runtime-tokio",
+] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tokio_with_wasm = { workspace = true, features = ["sync"] }

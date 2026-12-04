@@ -37,11 +37,10 @@ pub fn show_dock<S>(ui: &mut Ui, env: &mut Env<'_, S>) {
     let root = env.world.root_space();
     render_space(ui, root, env);
 
-    let drag_events = finish_drag_frame(ui, env.world);
+    finish_drag_frame(ui, env.world);
     env.world.flush();
 
-    let mut events = env.world.take_events();
-    events.extend(drag_events);
+    let events = env.world.take_events();
 
     for ev in events {
         if let Some(host_id) = event_host(&ev)
@@ -111,11 +110,12 @@ fn render_leaf<S>(
     if !rect.is_positive() {
         return;
     }
-    let Some(behavior) = env.registry.get(component.ty()) else {
-        return;
-    };
-    let caps = behavior.caps();
-    let title = behavior.title(component, env.state);
+    let behavior = env.registry.get(component.ty());
+    let caps = env.world.caps_or_default(component.ty());
+    let title = behavior.as_ref().map_or_else(
+        || SharedStr::from(component.ty().0),
+        |b| b.title(component, env.state),
+    );
     let presentation = if is_embedded_space {
         Presentation::Embedded
     } else {
@@ -282,14 +282,21 @@ fn render_leaf<S>(
                 .layout(Layout::top_down(Align::LEFT)),
         );
         content_ui.set_clip_rect(inner_rect);
-        let mut cx = ComponentCx {
-            env,
-            host: *component,
-            presentation,
-        };
+        match behavior {
+            Some(behavior) => {
+                let mut cx = ComponentCx {
+                    env,
+                    host: *component,
+                    presentation,
+                };
 
-        voxy_common::alloc_scope!("dock::behavior_ui");
-        behavior.ui(&mut content_ui, component, &mut cx);
+                voxy_common::alloc_scope!("dock::behavior_ui");
+                behavior.ui(&mut content_ui, component, &mut cx);
+            }
+            None => {
+                content_ui.label(format!("Неизвестный компонент: {}", component.ty().0));
+            }
+        }
     }
 
     if dragged {
@@ -351,11 +358,12 @@ fn render_stack<S>(
     let mut tab_x = tab_bar_rect.min.x + 4.0;
 
     for (i, child) in children.iter().enumerate() {
-        let Some(behavior) = env.registry.get(child.ty()) else {
-            continue;
-        };
-        let caps = behavior.caps();
-        let label = behavior.title(child, env.state);
+        let behavior = env.registry.get(child.ty());
+        let caps = env.world.caps_or_default(child.ty());
+        let label = behavior.as_ref().map_or_else(
+            || SharedStr::from(child.ty().0),
+            |b| b.title(child, env.state),
+        );
 
         let tab_rect = Rect::from_min_size(
             pos2(tab_x, tab_bar_rect.min.y + 2.0),
@@ -486,7 +494,6 @@ fn render_stack<S>(
 
     if content_rect.is_positive()
         && let Some(active_child) = children.get_mut(*active)
-        && let Some(behavior) = env.registry.get(active_child.ty())
     {
         let presentation = if is_embedded_space {
             Presentation::Embedded
@@ -500,14 +507,21 @@ fn render_stack<S>(
                 .layout(Layout::top_down(Align::LEFT)),
         );
         content_ui.set_clip_rect(content_rect);
-        let mut cx = ComponentCx {
-            env,
-            host: *active_child,
-            presentation,
-        };
+        match env.registry.get(active_child.ty()) {
+            Some(behavior) => {
+                let mut cx = ComponentCx {
+                    env,
+                    host: *active_child,
+                    presentation,
+                };
 
-        voxy_common::alloc_scope!("dock::behavior_ui");
-        behavior.ui(&mut content_ui, active_child, &mut cx);
+                voxy_common::alloc_scope!("dock::behavior_ui");
+                behavior.ui(&mut content_ui, active_child, &mut cx);
+            }
+            None => {
+                content_ui.label(format!("Неизвестный компонент: {}", active_child.ty().0));
+            }
+        }
     }
 
     if children
@@ -636,36 +650,36 @@ fn render_split<S>(
     }
 }
 
-fn finish_drag_frame(ui: &Ui, world: &mut DockWorld) -> Vec<DockEvent> {
+fn finish_drag_frame(ui: &Ui, world: &mut DockWorld) {
     let Some(session) = world.drag.clone() else {
-        return Vec::new();
+        return;
     };
 
-    let (released, escape, pointer) = ui.input(|i| {
+    let (released, any_down, escape, pointer) = ui.input(|i| {
         (
             i.pointer.any_released(),
+            i.pointer.any_down(),
             i.key_pressed(Key::Escape),
             i.pointer.latest_pos(),
         )
     });
 
+    if escape || (!any_down && !released) {
+        world.drag = None;
+        world.preview = None;
+        return;
+    }
+
     let preview = pointer.and_then(|pos| world.resolve_drag(pos));
     world.preview = preview.clone();
 
-    if escape {
-        world.drag = None;
-        world.preview = None;
-        return Vec::new();
-    }
-
     if released {
-        let events = preview
-            .as_ref()
-            .and_then(|p| world.commit(p).ok())
-            .unwrap_or_default();
+        if let Some(p) = preview.as_ref() {
+            let _ = world.commit(p);
+        }
         world.drag = None;
         world.preview = None;
-        return events;
+        return;
     }
 
     if let Some(prev) = preview.as_ref() {
@@ -714,8 +728,6 @@ fn finish_drag_frame(ui: &Ui, world: &mut DockWorld) -> Vec<DockEvent> {
                 );
             });
     }
-
-    Vec::new()
 }
 
 #[inline]
@@ -816,11 +828,10 @@ impl DockWorld {
             };
             render_space(ui, root, &mut env);
         }
-        let drag_events = finish_drag_frame(ui, self);
+        finish_drag_frame(ui, self);
         self.flush();
 
         let mut all_events = self.take_events();
-        all_events.extend(drag_events);
         all_events.extend(ui_events);
 
         let mut forwarded = Vec::new();

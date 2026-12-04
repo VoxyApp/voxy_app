@@ -70,6 +70,7 @@ impl DbMessage {
         pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
         item: NewDbMessage,
     ) -> sqlx::Result<()> {
+        // todo! replace to sqlx::query!
         let _ = sqlx::query(
             "INSERT INTO messages (scope, kind, server_id, channel_id, message_id, sequence, revision, tombstone, payload_version, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(scope, kind, server_id, channel_id, message_id) DO UPDATE SET sequence=excluded.sequence, revision=excluded.revision, tombstone=excluded.tombstone, payload_version=excluded.payload_version, payload=excluded.payload WHERE (messages.tombstone = 0 OR excluded.tombstone = 1) AND (excluded.revision > messages.revision OR (excluded.revision = messages.revision AND (excluded.tombstone, excluded.payload_version, excluded.payload, excluded.sequence) > (messages.tombstone, messages.payload_version, messages.payload, messages.sequence)))",
         )
@@ -111,6 +112,7 @@ impl DbMessage {
                 "invalid revisioned page bounds".into(),
             ));
         }
+        // todo! replace to sqlx::query_as!
         sqlx::query_as::<_, DbMessagePageRow>(
             "WITH page AS MATERIALIZED (SELECT * FROM messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND (?5 IS NULL OR (sequence, message_id) < (?5, ?6)) ORDER BY sequence DESC, message_id DESC LIMIT ?7) SELECT message_id, sequence, revision, tombstone, payload_version, length(payload) AS payload_bytes, typeof(payload) AS payload_type, CASE WHEN length(payload) <= ?8 AND (SELECT total(length(payload)) FROM page) <= ?9 THEN payload ELSE X'' END AS payload FROM page ORDER BY sequence DESC, message_id DESC",
         )

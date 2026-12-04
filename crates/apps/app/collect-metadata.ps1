@@ -485,10 +485,10 @@ if ($gitAvailable) { [void]$sb.AppendLine("Git commit: $GitCommit") }
 [void]$sb.AppendLine()
 [void]$sb.AppendLine('```')
 foreach ($e in ($locSorted | Select-Object -First 20)) {
-    $c = if ($e.Churn) { \$e.Churn } else { '-' }
+    $c = if ($e.Churn) { $e.Churn } else { '-' }
     [void]$sb.AppendLine(("{0,8} {1,4}  {2}" -f $e.Loc, $c, $e.Path))
 }
-[void]\$sb.AppendLine('```')
+[void]$sb.AppendLine('```')
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("## Most-imported crate paths (coupling hint)")
 [void]$sb.AppendLine()

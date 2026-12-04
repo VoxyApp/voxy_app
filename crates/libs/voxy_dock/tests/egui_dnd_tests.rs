@@ -970,5 +970,5 @@ fn unregistered_types_render_a_placeholder_instead_of_panicking() {
     for _ in 0..3 {
         rig.frame(vec![]);
     }
-    assert!(rig.world.hits().is_empty());
+    assert!(!rig.world.hits().is_empty());
 }

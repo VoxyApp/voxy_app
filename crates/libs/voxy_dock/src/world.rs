@@ -156,6 +156,12 @@ impl DockWorld {
         SpaceHandle { world: self, space }
     }
 
+    /// Ручка на существующий компонент.
+    pub fn node(&mut self, id: ComponentId) -> Option<NodeHandle<'_>> {
+        self.component(id)?;
+        Some(NodeHandle { world: self, id })
+    }
+
     pub fn space(&mut self, id: SpaceId) -> SpaceHandle<'_> {
         SpaceHandle {
             world: self,
