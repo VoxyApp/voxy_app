@@ -14,11 +14,13 @@ default = []
 ## `auth`. Enable in your service's `[dev-dependencies]` to write unit
 ## tests without duplicating mocks.
 testing = []
+model-streams = ["dep:lib_models"]
 
 [lints]
 workspace = true
 
 [dependencies]
+lib_models = { workspace = true, optional = true }
 lib_auth     = { workspace = true }
 lib_protocol = { workspace = true, features = ["state"] }
 lib_transport     = { workspace = true, features = ["server"] }

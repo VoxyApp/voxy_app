@@ -12,8 +12,15 @@ alloc-profiling = []
 workspace = true
 
 [dependencies]
+
 egui = { workspace = true }
 rustc-hash = { workspace = true }
+lib_protocol = { workspace = true, default-features = false, features = [
+    "types",
+] }
 lib_utils = { workspace = true }
-
 [dev-dependencies]
+lib_macros = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }

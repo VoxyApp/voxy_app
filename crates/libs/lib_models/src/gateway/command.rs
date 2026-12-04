@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use lib_protocol::{identifiers::StreamId, ResumeSecret};
-use lib_transport::stream::opened::WantedStream;
+use lib_protocol::types::WantedStream;
 use serde::Deserialize;
 
 use crate::{

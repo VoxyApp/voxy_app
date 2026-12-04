@@ -30,7 +30,7 @@ lib_protocol = { workspace = true, features = [
 lib_transport = { workspace = true, features = ["server", "bus"] }
 lib_bus = { workspace = true }
 lib_auth = { workspace = true, features = ["file"] }
-service_framework = { workspace = true }
+service_framework = { workspace = true, features = ["model-streams"] }
 
 # -- Async
 tokio = { workspace = true }

@@ -3,6 +3,7 @@
 pub(crate) mod cache;
 pub mod domain;
 pub mod generator;
+pub mod ingress;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
 pub(crate) mod storage;

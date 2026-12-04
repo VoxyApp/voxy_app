@@ -15,6 +15,8 @@ pub use region::Region;
 pub use resume::{ResumeHash, ResumeSecret};
 pub use source_kind::SourceKind;
 pub use trust_level::TrustLevel;
+pub use utf8::Utf8Bytes;
+pub use stream::{Kind, OpenedStream, StreamKind, WantedStream, KIND_SIZE};
 
 pub mod uuid {
     pub use uuid::*;
@@ -29,6 +31,8 @@ mod region;
 mod resume;
 mod source_kind;
 mod trust_level;
+mod utf8;
+pub mod stream;
 
 #[derive(Debug, Clone)]
 #[cfg(feature = "envelope")]

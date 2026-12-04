@@ -25,6 +25,8 @@ Parent-owned runtime wiring has passed the recorded native/full WASM/package/smo
 
 ## Canonical links
 
+- [codec_concept.md](codec_concept.md) — proposed schema-driven MessagePack proc-macro, generated partial/header views, Bytes ownership, converters, model/token adoption and validation gates. Concept only, not implemented.
+
 - [REFACTOR_PLAN.md](REFACTOR_PLAN.md) — ordered remaining work and boundaries.
 - [MESSAGE_STORAGE_PLAN.md](MESSAGE_STORAGE_PLAN.md) — L1/L2/L3 contract, cache limits, future server contract, and tests.
 - [RATIONALE.md](RATIONALE.md) — concise decisions, evidence, and limitations.

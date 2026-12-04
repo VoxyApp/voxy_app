@@ -36,6 +36,7 @@ lib_transport = { workspace = true }
 lib_crypto = { workspace = true }
 lib_token = { workspace = true }
 lib_utils = { workspace = true }
+lib_models = { workspace = true }
 lib_bus = { workspace = true }
 
 voxy_dock = { workspace = true, default-features = false }

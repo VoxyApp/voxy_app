@@ -39,7 +39,9 @@ tokio = { workspace = true, optional = true, features = ["sync"] }
 tokio_with_wasm = { workspace = true, optional = true, features = ["sync"] }
 web-time = "1"
 wasm_thread = { workspace = true }
-getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = [
+    "wasm_js",
+] }
 
 [dev-dependencies]
 anyhow = { workspace = true }

@@ -7,9 +7,9 @@ mod message;
 mod topics;
 
 pub use command::{ChatCommand, ChatCommandType, ChatType};
-pub use event::{ChatEvent, ChatEventType, ChatTarget};
+pub use event::{ChatEvent, ChatEventType};
 pub use kind::*;
-pub use message::ChatMessage;
+pub use message::{ChatMessage, ChatTarget};
 
 use lib_protocol::envelope::{ServiceKind, ServiceTrait, ServiceTypeTrait};
 

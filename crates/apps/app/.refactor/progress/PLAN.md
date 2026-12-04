@@ -2,6 +2,40 @@
 
 Updated 2026-12-04. Canonical requirements: [current snapshot](../current/README.md), [storage contract](../current/MESSAGE_STORAGE_PLAN.md), [ordered work](../current/REFACTOR_PLAN.md).
 
+## Realtime cooperation — binding architectural requirement
+
+Realtime collaborative editing of documents, code, diagrams, charts and drawing is a product requirement, not an optional extension. Current refactoring must preserve a path to typed document operations, stable operation identities, durable local intent/recovery, reconnect/resync, immutable shared projections and platform-independent storage/transport contracts.
+
+Merge/conflict policy belongs to each document domain and versioned model, not to lib_bus, SQLite/IndexedDB or a generic last-write-wins timestamp rule. UUID v7 is identity/time locality, not causal order. Durable edits, ephemeral cursors/presence and media have separate delivery policies. Document/session lifetime is independent of Dock pane lifetime. Bus notifications are not an operation log or a durability acknowledgement.
+
+CRDT/OT/server-ordering engine selection remains a later approved implementation step; no claim is made that collaboration or merge is already implemented. Reuse mature engines where appropriate; do not invent one universal merge algorithm for all file types.
+
+## Protocol/model boundary correction — in progress
+
+- Utf8Bytes now belongs to lib_protocol::types (private immutable Bytes, checked UTF-8 construction, shared slicing, validated binary serde). Removed the temporary lib_utils text module/export; SharedStr consumes the protocol primitive.
+- lib_models no longer depends on lib_transport. Shared Kind/StreamKind/WantedStream/OpenedStream live in lib_protocol::types; transport preserves compatibility reexports. Domain stream markers remain models; networking extension helpers live in service_framework's opt-in model-streams integration, with service_voice callsites updated.
+- ChatMessage uses protocol Utf8Bytes and typed history events; ChatIngress checks version/service/kind/body and preserves original Envelope<Bytes>. It currently uses owned serde decoding, NOT zero-copy payload field decoding.
+- Native checks: lib_protocol 148 passed; lib_models 13 passed; voxy_common 13 passed; app 105 passed. WASM app check passed. Existing strict lint debt remains separately tracked.
+- Not complete: app demo storage/runtime still uses ChatMessageItem. Project shared chat models are not yet the sole end-to-end message representation. No live chat gateway integration or generated MessagePack codec is claimed. No new commit for this correction yet.
+
+## Codec concept — design deliverable
+
+The detailed concept is [../current/codec_concept.md](../current/codec_concept.md). It specifies a single schema declaration with generated full/partial/domain codecs, explicit raw MessagePack payload versus bin semantics, checked Bytes-backed views, custom field adapters, runtime/proc-macro dependency direction and phased adoption across protocol/models/app and selected token payloads. Includes audit findings to verify (integer overflow, bin tag families, array arity), cryptographic token boundaries, independent vectors and benchmark gates. No codec implementation or claimed speedup in this documentation step.
+
+## TODO — generated MessagePack model codec
+
+User-requested follow-up: design a proc-macro that generates MessagePack serialization/deserialization from model fields and attributes, following the declarative approach of lib_sqlx. Reuse/audit existing lib_models service macros and protocol codec before introducing another generator; consolidate duplicated MessagePack layout logic across modules.
+
+- Support field attributes describing wire representation, validation and Bytes-backed fields; exact syntax remains a design task.
+- Decode from an owned immutable Bytes buffer and construct checked subranges (Bytes::slice / split_to) for selected binary/text fields instead of materializing each field through generic serde. Treat SubBytes as a conceptual view until an existing type is found; do not invent a duplicate byte owner.
+- Validate MessagePack tags, lengths, overflow, nesting/allocation budgets and UTF-8 before exposing typed values. Bytes sharing must preserve the backing owner and field boundaries, never rely on unchecked offsets from untrusted input.
+- Generate encode/decode from one schema source, with explicit field order, enum discriminants and version/evolution rules; avoid serializing pointers, in-memory layout or UI-only fields.
+- Integrate with existing Envelope payload/kind dispatch and lib_protocol::types primitives; keep lib_models independent of networking. Utf8Bytes belongs in lib_protocol::types, not lib_utils.
+- Provide compile-fail tests for invalid/conflicting attributes and unsupported layouts, binary golden vectors, differential tests against existing MessagePack codec, malformed/truncated/fuzz tests, native/WASM tests, and allocation/backing-pointer benchmarks.
+- Benchmark full payload decoding separately from header parsing. No blanket zero-copy claim: storage/browser crossings and copied/owned fields may still allocate; small slices may retain large receive buffers.
+
+This is a TODO/design item, not an instruction to implement the proc-macro during the current dependency-boundary correction.
+
 ## Approved binary and bus direction — 2026-12-04
 
 User permits breaking development schemas: no JSON legacy compatibility required.

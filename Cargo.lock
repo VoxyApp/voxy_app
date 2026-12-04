@@ -353,6 +353,7 @@ dependencies = [
  "lib_bus",
  "lib_crypto",
  "lib_media",
+ "lib_models",
  "lib_protocol",
  "lib_sqlx",
  "lib_token",
@@ -4058,10 +4059,9 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "lib_bus",
- "lib_nats",
  "lib_protocol",
  "lib_thread",
- "lib_transport",
+ "lib_utils",
  "serde",
  "serde_repr",
  "thiserror 2.0.21",
@@ -6627,6 +6627,7 @@ version = "0.1.0"
 dependencies = [
  "crossfire",
  "lib_auth",
+ "lib_models",
  "lib_protocol",
  "lib_transport",
  "rustc-hash 2.1.3",
@@ -8303,8 +8304,11 @@ name = "voxy_common"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "lib_macros",
+ "lib_protocol",
  "lib_utils",
  "rustc-hash 2.1.3",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

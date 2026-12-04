@@ -1,3 +1,6 @@
+use service_framework::stream::models::{
+    VoiceControlReader, VoiceControlStreamExt, VoiceControlWriter,
+};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
@@ -9,9 +12,7 @@ use lib_auth::{
 use lib_models::{
     StreamType,
     gateway::{GatewayCommand, GatewayEvent, ProtocolVersions},
-    voice_control::{
-        VoiceControlEvent, VoiceControlReader, VoiceControlStreamExt, VoiceControlWriter,
-    },
+    voice_control::VoiceControlEvent,
 };
 use lib_protocol::{
     Envelope, Lang, Message, ResumeSecret,

@@ -181,7 +181,13 @@ impl<T: StreamTransport + 'static, R: Role + 'static> Handler for ChatStreamHand
                     id: message_id,
                     target,
                     user_id: UserId::from_u128(3),
-                    content: content.clone(),
+                    content: match lib_protocol::types::Utf8Bytes::try_from(content) {
+                                            Ok(content) => content,
+                                            Err(error) => {
+                                                warn!("Invalid UTF-8 chat content: {error}");
+                                                return Ok(false);
+                                            }
+                                        },
                     created_at: chrono::Utc::now().timestamp_micros(),
                     edited_at: None,
                     reply_to: None,

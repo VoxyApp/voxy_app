@@ -7,7 +7,7 @@ use lib_protocol::{
     identifiers::{ConnectionId, RequestId, SessionId, StreamId, UserId},
     HeartbeatKind, PermMask, ResumeSecret,
 };
-use lib_transport::stream::opened::OpenedStream;
+use lib_protocol::types::OpenedStream;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

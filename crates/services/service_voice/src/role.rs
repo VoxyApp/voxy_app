@@ -13,10 +13,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use lib_auth::token::keystore::KeyStore;
 use lib_models::gateway::{GatewayCommand, GatewayEvent, ProtocolVersions};
-use lib_models::voice_control::{
-    VoiceControlCommand, VoiceControlEvent, VoiceControlKind, VoiceControlReader,
-    VoiceControlStreamExt, VoiceControlWriter,
-};
+use lib_models::voice_control::{VoiceControlCommand, VoiceControlEvent, VoiceControlKind};
 use lib_protocol::crypto::random::{Random, TryRandom};
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
@@ -25,6 +22,9 @@ use lib_transport::StreamTransport;
 use lib_transport::stream::opened::{OpenedStream, OpenedStreams, WantedStream};
 use lib_transport::stream::{Kind, StreamKind};
 use service_framework::stream::CONTROL_KIND;
+use service_framework::stream::models::{
+    VoiceControlReader, VoiceControlStreamExt, VoiceControlWriter,
+};
 use service_framework::{
     AuthContext, Error, HandshakeOutcome, Result, ServiceRole, StreamBudget, StreamContext,
 };

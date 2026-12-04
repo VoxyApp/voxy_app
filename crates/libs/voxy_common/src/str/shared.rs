@@ -4,6 +4,8 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::Arc;
 
+use lib_protocol::types::Utf8Bytes;
+
 /// Форматирует строку и возвращает [`SharedStr`] (`Arc<str>` для непустых строк,
 /// [`SharedStr::EMPTY`] без аллокаций для пустой строки).
 ///
@@ -19,11 +21,12 @@ macro_rules! __shared_str_format {
 
 pub use crate::__shared_str_format as format;
 
-/// Строка с нулевой стоимостью для `&'static str` и O(1) клонированием (`Arc<str>`) для динамических строк.
+/// Строка с нулевой стоимостью для `&'static str` и O(1) клонированием динамических строк.
 #[derive(Clone)]
 pub enum SharedStr {
     Static(&'static str),
     Shared(Arc<str>),
+    Bytes(Utf8Bytes),
 }
 
 impl SharedStr {
@@ -44,6 +47,7 @@ impl SharedStr {
         match self {
             Self::Static(s) => s,
             Self::Shared(s) => s,
+            Self::Bytes(s) => s.as_str(),
         }
     }
 
@@ -62,6 +66,7 @@ impl SharedStr {
         match self {
             Self::Static(s) => Cow::Borrowed(s),
             Self::Shared(s) => Cow::Owned(s.to_string()),
+            Self::Bytes(s) => Cow::Owned(s.as_str().to_owned()),
         }
     }
 }
@@ -177,6 +182,13 @@ impl From<String> for SharedStr {
     }
 }
 
+impl From<Utf8Bytes> for SharedStr {
+    #[inline]
+    fn from(s: Utf8Bytes) -> Self {
+        Self::Bytes(s)
+    }
+}
+
 impl From<Arc<str>> for SharedStr {
     #[inline]
     fn from(s: Arc<str>) -> Self {
@@ -198,8 +210,38 @@ impl From<Cow<'static, str>> for SharedStr {
 mod tests {
     use super::*;
     use crate::alloc;
+    use lib_macros::target_test;
     use rustc_hash::FxHashMap;
     use std::collections::HashSet;
+
+    #[target_test]
+    fn utf8_bytes_preserves_backing_and_string_semantics() {
+        let text = Utf8Bytes::from(String::from("hello 世界"));
+        let pointer = text.as_bytes().as_ptr();
+        let shared = SharedStr::from(text);
+        assert!(matches!(&shared, SharedStr::Bytes(_)));
+        assert_eq!(shared.as_str().as_ptr(), pointer);
+        assert_eq!(shared.clone().as_str().as_ptr(), pointer);
+        assert_eq!(shared, SharedStr::from_static("hello 世界"));
+        let mut set = HashSet::new();
+        set.insert(shared);
+        assert!(set.contains("hello 世界"));
+    }
+
+    #[target_test]
+    fn into_cow_preserves_borrowed_and_owned_semantics() {
+        assert!(matches!(
+            SharedStr::from_static("static").into_cow(),
+            Cow::Borrowed("static")
+        ));
+        for shared in [
+            SharedStr::from(String::from("dynamic")),
+            SharedStr::from(Utf8Bytes::from_static("dynamic")),
+            SharedStr::from(Arc::<str>::from("dynamic")),
+        ] {
+            assert!(matches!(shared.into_cow(), Cow::Owned(s) if s == "dynamic"));
+        }
+    }
 
     fn measure_allocs<F: FnOnce()>(f: F) -> (u64, u64) {
         let before = alloc::tracker::thread_snapshot();

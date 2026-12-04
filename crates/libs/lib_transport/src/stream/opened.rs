@@ -1,57 +1,10 @@
-//! Stream descriptors exchanged in the gateway handshake.
-//!
-//! `WantedStream` travels in `ClientHello::Connect::wanted_streams`: it names
-//! the control-plane streams the client wants the server to open.
-//!
-//! `OpenedStream` travels back in `ServerHello::opened_streams`: it names the
-//! streams the server actually opened, with the `stream_id` that will appear
-//! in the wire prefix.
-//!
-//! Both carry only `Kind` — `lib_transport`'s wire discriminant. No service-specific
-//! enum here: each service declares its own `Kind` constants locally, callers
-//! pass them in as plain `Kind` values.
+//! Transport-owned bookkeeping for opened streams.
 
 use lib_protocol::identifiers::StreamId;
 use rustc_hash::{FxBuildHasher, FxHashMap};
-use serde::{Deserialize, Serialize};
-
 use crate::stream::Kind;
 
-/// One entry in `ClientHello::Connect::wanted_streams`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WantedStream {
-    pub kind: Kind,
-}
-
-impl WantedStream {
-    pub const fn new(kind: Kind) -> Self {
-        Self { kind }
-    }
-}
-
-impl From<Kind> for WantedStream {
-    fn from(kind: Kind) -> Self {
-        Self { kind }
-    }
-}
-
-/// One entry in `ServerHello.opened_streams`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OpenedStream {
-    pub kind: Kind,
-    pub id: StreamId,
-}
-
-impl OpenedStream {
-    pub const fn new(kind: Kind, stream_id: StreamId) -> Self {
-        Self {
-            kind,
-            id: stream_id,
-        }
-    }
-}
+pub use lib_protocol::types::{OpenedStream, WantedStream};
 
 pub struct OpenedStreams {
     streams: FxHashMap<StreamId, OpenedStream>,
