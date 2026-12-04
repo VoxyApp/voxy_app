@@ -1,12 +1,19 @@
 //! Native background coordinator. UI submits/polls bounded queues; no DB work in draw.
-use crate::message_server::cache::{Cache, decode, encode};
-use crate::message_server::{Before, ConversationId, MessageServer, PAGE_SIZE, Page};
+use crate::message_server::cache::Cache;
+#[cfg(test)]
+use crate::message_server::cache::{decode, encode};
+use crate::message_server::storage::MessageStorage;
+use crate::message_server::{
+    Before, ConversationId, MessageServer, PAGE_SIZE, Page, PendingMessage, SendAck, SendMessage,
+};
 use crate::storage::MessageCache;
 use crossfire::{AsyncRx, AsyncTx, TryRecvError, TrySendError, spsc};
+use lib_protocol::identifiers::IdUuid;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 const QUEUE_CAPACITY: usize = 32;
+const SERVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Rejected work stays with the caller and is not entered into deduplication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +40,24 @@ pub struct RuntimeEvent {
 }
 
 #[derive(Debug)]
+pub enum DeliveryEvent {
+    Restored(Vec<PendingMessage>),
+    Persisted {
+        conversation: ConversationId,
+        nonce: lib_protocol::identifiers::MessageId,
+    },
+    Failed {
+        conversation: ConversationId,
+        nonce: lib_protocol::identifiers::MessageId,
+        error: String,
+    },
+    Accepted(SendAck),
+}
+
+#[derive(Debug)]
 pub struct MessageRuntime {
+    sends: Option<AsyncTx<spsc::Array<SendMessage>>>,
+    delivery: AsyncRx<spsc::Array<DeliveryEvent>>,
     requests: Option<AsyncTx<spsc::Array<Before>>>,
     events: AsyncRx<spsc::Array<RuntimeEvent>>,
     pending: HashSet<Before>,
@@ -67,15 +91,47 @@ impl MessageRuntime {
         let handle = tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
         let (requests, receiver) = spsc::bounded_async(QUEUE_CAPACITY);
         let (sender, events) = spsc::bounded_async(QUEUE_CAPACITY);
+        let (sends, send_receiver) = spsc::bounded_async(QUEUE_CAPACITY);
+        let (delivery_sender, delivery) = spsc::bounded_async(QUEUE_CAPACITY);
         let wake = Wake(Arc::new(wake));
-        let worker = handle.spawn(run(client, server, receiver, sender, Arc::clone(&wake.0)));
+        let worker = handle.spawn(run(
+            client,
+            server,
+            receiver,
+            sender,
+            send_receiver,
+            delivery_sender,
+            Arc::clone(&wake.0),
+        ));
         Ok(Self {
+            sends: Some(sends),
+            delivery,
             requests: Some(requests),
             events,
             pending: HashSet::new(),
             worker,
             wake,
         })
+    }
+
+    pub fn send_message(&mut self, request: SendMessage) -> Result<(), String> {
+        self.sends
+            .as_mut()
+            .ok_or("message runtime closed")?
+            .try_send(request)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn retry_message(&mut self, request: SendMessage) -> Result<(), String> {
+        self.send_message(request)
+    }
+
+    pub fn try_recv_delivery(&mut self) -> Result<Option<DeliveryEvent>, String> {
+        match self.delivery.try_recv() {
+            Ok(event) => Ok(Some(event)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err("message delivery runtime closed".into()),
+        }
     }
 
     /// Compatibility facade for the current L1 error presentation.
@@ -117,29 +173,79 @@ impl MessageRuntime {
     /// Drain completions while joining so result backpressure cannot deadlock close.
     pub async fn shutdown(mut self) -> Result<(), String> {
         drop(self.requests.take());
-        while self.events.recv().await.is_ok() {}
+        drop(self.sends.take());
+        let mut history_open = true;
+        let mut delivery_open = true;
+        while history_open || delivery_open {
+            tokio::select! {
+                result = self.events.recv(), if history_open => history_open = result.is_ok(),
+                result = self.delivery.recv(), if delivery_open => delivery_open = result.is_ok(),
+            }
+        }
         self.worker.await.map_err(|e| e.to_string())?
     }
 }
 
 async fn run<S: MessageServer>(
     client: MessageCache,
-    mut server: S,
+    server: S,
     requests: AsyncRx<spsc::Array<Before>>,
     events: AsyncTx<spsc::Array<RuntimeEvent>>,
+    sends: AsyncRx<spsc::Array<SendMessage>>,
+    mut delivery: AsyncTx<spsc::Array<DeliveryEvent>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
+    let mut server = TimedServer(server);
     // Startup failure is delivered for every accepted request, not hidden in a task.
     let mut client = Cache::ready(client).await;
-    while let Ok(request) = requests.recv().await {
-        let result = match &mut client {
-            Ok(cache) => load(cache, &mut server, request).await,
-            Err(error) => Err(error.to_owned()),
+    let mut after = 0;
+    // Recovery must not scan intents created by newly accepted send commands.
+    loop {
+        let page = match &mut client {
+            Ok(cache) => MessageStorage::pending(cache, &after).await?,
+            Err(_) => break,
         };
-        if events.send(RuntimeEvent { request, result }).await.is_err() {
+        let (pending, cursor) = page;
+        after = cursor;
+        let count = pending.len();
+        if count == 0 {
+            break;
+        }
+
+        // Restored owns the records; the send contract consumes each retry request.
+        let requests: Vec<_> = pending.iter().map(|p| p.request.clone()).collect();
+        if delivery
+            .send(DeliveryEvent::Restored(pending))
+            .await
+            .is_err()
+        {
             break;
         }
         wake();
+        for request in requests {
+            deliver(&mut client, &mut server, request, &mut delivery, &wake).await;
+        }
+        if count < 16 {
+            break;
+        }
+    }
+    let mut history_open = true;
+    let mut sends_open = true;
+    while history_open || sends_open {
+        tokio::select! {
+            request = requests.recv(), if history_open => match request {
+                Ok(request) => {
+                    let result = match &mut client { Ok(cache) => load(cache, &mut server, request).await, Err(error) => Err(error.to_owned()) };
+                    if events.send(RuntimeEvent { request, result }).await.is_err() { break; }
+                    wake();
+                }
+                Err(_) => history_open = false,
+            },
+            request = sends.recv(), if sends_open => match request {
+                Ok(request) => deliver(&mut client, &mut server, request, &mut delivery, &wake).await,
+                Err(_) => sends_open = false,
+            },
+        }
     }
     let client_close = match &mut client {
         Ok(cache) => cache.shutdown().await,
@@ -149,73 +255,75 @@ async fn run<S: MessageServer>(
     client_close.and(server_close)
 }
 
+async fn deliver<S: MessageServer>(
+    client: &mut Result<Cache, String>,
+    server: &mut S,
+    request: SendMessage,
+    delivery: &mut AsyncTx<spsc::Array<DeliveryEvent>>,
+    wake: &Arc<dyn Fn() + Send + Sync>,
+) {
+    let conversation = request.conversation;
+    let nonce = request.nonce;
+    let delivery_work = &mut *delivery;
+    let result = async move {
+        let cache = client.as_mut().map_err(|e| e.to_owned())?;
+        let pending = PendingMessage {
+            request,
+            error: None,
+        };
+        cache.put_pending(&pending).await?;
+        delivery_work
+            .send(DeliveryEvent::Persisted {
+                conversation,
+                nonce,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        wake();
+        // The transport consumes a copy; shared policy retains the durable body.
+        let remote = async {
+            tokio::time::timeout(SERVER_TIMEOUT, server.send(pending.request.clone()))
+                .await
+                .map_err(|_| "server send timed out".to_owned())?
+        };
+        let request = pending.request.clone();
+        crate::message_server::storage::send(cache, request, remote).await
+    }
+    .await;
+    let event = match result {
+        Ok(ack) => DeliveryEvent::Accepted(ack),
+        Err(error) => DeliveryEvent::Failed {
+            conversation,
+            nonce,
+            error,
+        },
+    };
+    let _ = delivery.send(event).await;
+    wake();
+}
+
 async fn load<S: MessageServer>(
     client: &mut Cache,
     server: &mut S,
     request: Before,
 ) -> Result<Page, String> {
-    // Validate before subtraction or the cache fast path, including hostile cursors.
-    if request.cursor.is_some_and(|cursor| {
-        !(1..=crate::message_server::LATEST_SEQUENCE + 1).contains(&cursor.sequence)
-    }) {
-        return Err("cursor outside fake server history".into());
-    }
-    let rows = client.before(request.conversation, request.cursor).await?;
-    let cached = rows
-        .into_iter()
-        .map(decode)
-        .collect::<Result<Vec<_>, _>>()?;
-    // Count alone is insufficient: a cache can contain holes or stale latest data.
-    let end = request
-        .cursor
-        .map_or(crate::message_server::LATEST_SEQUENCE + 1, |c| c.sequence);
-    let start = (end - i64::from(PAGE_SIZE)).max(1);
-    let complete = cached.len() == (end - start) as usize
-        && cached
-            .iter()
-            .enumerate()
-            .all(|(i, m)| m.sequence == start + i as i64);
-    if complete {
-        return Ok(Page {
-            messages: cached,
-            has_older: start > 1,
-        });
-    }
-    let page = server.before(request).await?;
-    validate_page(request, &page)?;
-    if !page.messages.is_empty() {
-        client
-            .write(
-                request.conversation,
-                page.messages
-                    .iter()
-                    .map(encode)
-                    .collect::<Result<Vec<_>, _>>()?,
-            )
-            .await?;
-    }
-    Ok(page)
-}
-
-fn validate_page(request: Before, page: &Page) -> Result<(), String> {
-    let end = request
-        .cursor
-        .map_or(crate::message_server::LATEST_SEQUENCE + 1, |c| c.sequence);
-    if page.messages.len() > PAGE_SIZE as usize
-        || page.messages.iter().any(|m| {
-            m.sequence <= 0
-                || m.sequence >= end
-                || m.version != crate::message_server::PAYLOAD_VERSION
-        })
-        || page
-            .messages
-            .windows(2)
-            .any(|w| w[0].sequence >= w[1].sequence)
-    {
-        return Err("invalid server history page".into());
-    }
-    Ok(())
+    crate::message_server::storage::load(client, server, request).await
 }
 
 #[cfg(test)]
 mod tests;
+
+struct TimedServer<S>(S);
+impl<S: MessageServer> MessageServer for TimedServer<S> {
+    async fn send(&mut self, request: SendMessage) -> Result<SendAck, String> {
+        self.0.send(request).await
+    }
+    async fn before(&mut self, request: Before) -> Result<Page, String> {
+        tokio::time::timeout(SERVER_TIMEOUT, self.0.before(request))
+            .await
+            .map_err(|_| "server history timed out".to_owned())?
+    }
+    async fn shutdown(&mut self) -> Result<(), String> {
+        self.0.shutdown().await
+    }
+}

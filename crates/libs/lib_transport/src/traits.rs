@@ -6,26 +6,7 @@ use bytes::{Bytes, BytesMut};
 use lib_protocol::identifiers::StreamId;
 use lib_utils::runtime::AsyncReadExt;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub trait MaybeSend: Send {}
-#[cfg(not(target_arch = "wasm32"))]
-impl<T: Send> MaybeSend for T {}
-
-#[cfg(target_arch = "wasm32")]
-pub trait MaybeSend {}
-#[cfg(target_arch = "wasm32")]
-impl<T> MaybeSend for T {}
-
-// Аналогично для MaybeSync
-#[cfg(not(target_arch = "wasm32"))]
-pub trait MaybeSync: Sync {}
-#[cfg(not(target_arch = "wasm32"))]
-impl<T: Sync> MaybeSync for T {}
-
-#[cfg(target_arch = "wasm32")]
-pub trait MaybeSync {}
-#[cfg(target_arch = "wasm32")]
-impl<T> MaybeSync for T {}
+pub use lib_utils::runtime::{MaybeSend, MaybeSync};
 
 /// Send-половина стрима.
 #[allow(async_fn_in_trait)]

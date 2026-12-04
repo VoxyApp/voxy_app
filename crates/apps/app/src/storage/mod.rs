@@ -6,7 +6,8 @@
 //! the worker rather than dropping acknowledgements. `Flush` is a FIFO commit
 //! barrier; `Shutdown` closes the connection after earlier requests and acknowledges
 //! closure. Dropping the handle is NOT an acknowledged flush. A cache miss says
-//! nothing about remote coverage. This is not a durable outbound-message outbox.
+//! nothing about remote coverage. Pending requests and server nonce mappings are
+//! scoped to the same authenticated identity as message history.
 
 mod repository;
 #[cfg(test)]
@@ -180,6 +181,21 @@ pub struct Cursor {
     pub id: MessageId,
 }
 
+#[derive(Debug, Clone)]
+pub struct PendingMessage {
+    pub conversation: ConversationId,
+    pub nonce: MessageId,
+    pub payload: Payload,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ServerAccept {
+    pub conversation: ConversationId,
+    pub nonce: MessageId,
+    pub payload: Payload,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
     pub id: MessageId,
@@ -192,6 +208,17 @@ pub struct StoredMessage {
 
 #[derive(Debug)]
 pub enum Command {
+    PendingPut(PendingMessage),
+    PendingList {
+        after: i64,
+        limit: u16,
+    },
+    PendingAck {
+        conversation: ConversationId,
+        nonce: MessageId,
+        message: StoredMessage,
+    },
+    ServerAccept(ServerAccept),
     Write {
         conversation: ConversationId,
         messages: Vec<StoredMessage>,
@@ -213,6 +240,11 @@ pub struct Request {
 
 #[derive(Debug)]
 pub enum Completion {
+    Pending(Vec<(i64, PendingMessage)>),
+    Accepted {
+        nonce: MessageId,
+        message: StoredMessage,
+    },
     /// Includes tombstones so consumers can invalidate stale L1 entries.
     Page(Vec<StoredMessage>),
     Written,

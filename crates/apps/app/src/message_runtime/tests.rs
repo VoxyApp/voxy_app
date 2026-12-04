@@ -27,6 +27,35 @@ async fn event(runtime: &mut MessageRuntime) -> RuntimeEvent {
     .await
     .unwrap()
 }
+async fn delivery_event(runtime: &mut MessageRuntime) -> DeliveryEvent {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(event) = runtime.try_recv_delivery().unwrap() {
+                break event;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+fn send_request() -> SendMessage {
+    SendMessage {
+        conversation: ConversationId::Chat(88),
+        nonce: MessageId::new_v4(),
+        message: crate::message_server::domain::ChatMessageItem {
+            id: MessageId::new_v4(),
+            author: "You".into(),
+            is_own: true,
+            text: "Durable hello".into(),
+            timestamp: "12:00".into(),
+            attachment: None,
+            reactions: Vec::new(),
+        },
+    }
+}
+
 fn payload(page: &Page) -> Vec<u8> {
     serde_json::to_vec(&page.messages).unwrap()
 }
@@ -121,6 +150,302 @@ async fn persistent_history_reopens_and_reset_client_fetches_identical_payloads(
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[tokio::test]
+async fn send_deduplicates_after_reopen_rejects_conflict_and_discovers_latest() {
+    let root = std::env::temp_dir().join(format!("voxy-send-{}", MessageId::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let server_path = root.join("server.sqlite");
+    let client_path = root.join("client.sqlite");
+    let request = send_request();
+    let mut server = FakeMessageServer::ready(cache(&server_path, 1))
+        .await
+        .unwrap();
+    // The first acknowledgement is deliberately lost before the client sees it.
+    let accepted = server.send(request.clone()).await.unwrap();
+    assert_ne!(accepted.message.message.id, request.message.id);
+    assert_eq!(accepted.message.sequence, 1_000_001);
+    server.shutdown().await.unwrap();
+    let mut server = FakeMessageServer::ready(cache(&server_path, 2))
+        .await
+        .unwrap();
+    let duplicate = server.send(request.clone()).await.unwrap();
+    assert_eq!(
+        serde_json::to_vec(&accepted).unwrap(),
+        serde_json::to_vec(&duplicate).unwrap()
+    );
+    let mut conflict = request.clone();
+    conflict.message.text.push('!');
+    assert!(
+        server
+            .send(conflict)
+            .await
+            .unwrap_err()
+            .contains("conflicting")
+    );
+    let mut another = request.clone();
+    another.nonce = MessageId::new_v4();
+    let second = server.send(another).await.unwrap();
+    assert_eq!(second.message.sequence, 1_000_002);
+    assert_ne!(second.message.message.id, accepted.message.message.id);
+    let mut runtime = MessageRuntime::start(cache(&client_path, 3), server, || {}).unwrap();
+    runtime.send_message(request.clone()).unwrap();
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    let DeliveryEvent::Accepted(ack) = delivery_event(&mut runtime).await else {
+        panic!("expected accepted");
+    };
+    assert_eq!(ack.message.message.id, accepted.message.message.id);
+    runtime
+        .request(Before {
+            conversation: request.conversation,
+            cursor: None,
+        })
+        .unwrap();
+    let latest = event(&mut runtime).await.result.unwrap();
+    assert_eq!(latest.messages.last().unwrap().sequence, 1_000_002);
+    runtime.shutdown().await.unwrap();
+    let mut client = Cache::ready(cache(&client_path, 4)).await.unwrap();
+    assert!(client.pending(0).await.unwrap().is_empty());
+    client.shutdown().await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn failed_send_survives_restart_restores_and_retries_same_nonce() {
+    let root = std::env::temp_dir().join(format!("voxy-recover-{}", MessageId::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let client_path = root.join("client.sqlite");
+    let server_path = root.join("server.sqlite");
+    let request = send_request();
+    let mut runtime = MessageRuntime::start(cache(&client_path, 1), Offline, || {}).unwrap();
+    runtime.send_message(request.clone()).unwrap();
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Failed { .. }
+    ));
+    runtime.shutdown().await.unwrap();
+    let server = FakeMessageServer::ready(cache(&server_path, 2))
+        .await
+        .unwrap();
+    let mut runtime = MessageRuntime::start(cache(&client_path, 3), server, || {}).unwrap();
+    let DeliveryEvent::Restored(pending) = delivery_event(&mut runtime).await else {
+        panic!("expected restoration");
+    };
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].request.nonce, request.nonce);
+    assert!(pending[0].error.is_some());
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    let DeliveryEvent::Accepted(ack) = delivery_event(&mut runtime).await else {
+        panic!("expected acceptance");
+    };
+    assert_eq!(ack.nonce, request.nonce);
+    runtime.shutdown().await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+struct LostAck {
+    inner: FakeMessageServer,
+    accepted: Arc<std::sync::Mutex<Option<SendAck>>>,
+}
+
+impl MessageServer for LostAck {
+    async fn send(&mut self, request: SendMessage) -> Result<SendAck, String> {
+        let ack = self.inner.send(request).await?;
+        let mut accepted = self.accepted.lock().unwrap();
+        if accepted.is_none() {
+            *accepted = Some(ack);
+            Err("connection lost after acceptance".into())
+        } else {
+            Ok(ack)
+        }
+    }
+    async fn before(&mut self, request: Before) -> Result<Page, String> {
+        self.inner.before(request).await
+    }
+    async fn shutdown(&mut self) -> Result<(), String> {
+        self.inner.shutdown().await
+    }
+}
+
+#[tokio::test]
+async fn lost_ack_is_retryable_without_creating_a_second_server_message() {
+    let root = std::env::temp_dir().join(format!("voxy-lost-ack-{}", MessageId::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let client_path = root.join("client.sqlite");
+    let accepted = Arc::new(std::sync::Mutex::new(None));
+    let server = LostAck {
+        inner: FakeMessageServer::ready(cache(&root.join("server.sqlite"), 1))
+            .await
+            .unwrap(),
+        accepted: Arc::clone(&accepted),
+    };
+    let mut runtime = MessageRuntime::start(cache(&client_path, 2), server, || {}).unwrap();
+    let request = send_request();
+    runtime.send_message(request.clone()).unwrap();
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    let DeliveryEvent::Failed { error, nonce, .. } = delivery_event(&mut runtime).await else {
+        panic!("expected lost ack failure");
+    };
+    assert!(error.contains("connection lost"));
+    assert_eq!(nonce, request.nonce);
+    runtime.retry_message(request.clone()).unwrap();
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    let DeliveryEvent::Accepted(ack) = delivery_event(&mut runtime).await else {
+        panic!("expected acceptance");
+    };
+    assert_eq!(
+        serde_json::to_vec(&ack).unwrap(),
+        serde_json::to_vec(accepted.lock().unwrap().as_ref().unwrap()).unwrap()
+    );
+    runtime.shutdown().await.unwrap();
+    let mut client = Cache::ready(cache(&client_path, 3)).await.unwrap();
+    assert!(client.pending(0).await.unwrap().is_empty());
+    client.shutdown().await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+struct HangingSend;
+impl MessageServer for HangingSend {
+    async fn send(&mut self, _: SendMessage) -> Result<SendAck, String> {
+        std::future::pending().await
+    }
+    async fn before(&mut self, _: Before) -> Result<Page, String> {
+        Err("offline".into())
+    }
+}
+
+#[tokio::test]
+async fn send_timeout_reports_failure_and_leaves_durable_retry() {
+    let mut client = Ok(Cache::ready(
+        MessageCache::start(DatabaseLocation::Memory, scope(), 1, 2).unwrap(),
+    )
+    .await
+    .unwrap());
+    let (mut sender, receiver) = spsc::bounded_async(2);
+    let request = send_request();
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    tokio::time::timeout(
+        SERVER_TIMEOUT + std::time::Duration::from_secs(3),
+        deliver(
+            &mut client,
+            &mut HangingSend,
+            request.clone(),
+            &mut sender,
+            &wake,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        receiver.recv().await.unwrap(),
+        DeliveryEvent::Persisted { .. }
+    ));
+    assert!(
+        matches!(receiver.recv().await.unwrap(), DeliveryEvent::Failed { error, .. } if error.contains("timed out"))
+    );
+    let client = client.as_mut().unwrap();
+    let pending = client.pending(0).await.unwrap();
+    assert_eq!(pending[0].1.request.nonce, request.nonce);
+    assert!(pending[0].1.error.as_deref().unwrap().contains("timed out"));
+    client.shutdown().await.unwrap();
+}
+
+struct MalformedAck;
+impl MessageServer for MalformedAck {
+    async fn send(&mut self, request: SendMessage) -> Result<SendAck, String> {
+        let mut message = request.message;
+        message.text.push_str(" corrupted");
+        message.id = MessageId::new_v4();
+        Ok(SendAck {
+            conversation: request.conversation,
+            nonce: request.nonce,
+            message: crate::message_server::MessageDto {
+                nonce: Some(request.nonce),
+                version: crate::message_server::PAYLOAD_VERSION,
+                sequence: 1_000_001,
+                revision: 1,
+                message,
+            },
+        })
+    }
+    async fn before(&mut self, _: Before) -> Result<Page, String> {
+        Err("offline".into())
+    }
+}
+
+#[tokio::test]
+async fn malformed_ack_preserves_pending_and_does_not_promote() {
+    let root = std::env::temp_dir().join(format!("voxy-bad-ack-{}", MessageId::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("client.sqlite");
+    let mut runtime = MessageRuntime::start(cache(&path, 1), MalformedAck, || {}).unwrap();
+    let request = send_request();
+    runtime.send_message(request.clone()).unwrap();
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    assert!(
+        matches!(delivery_event(&mut runtime).await, DeliveryEvent::Failed { error, .. } if error.contains("content mismatch"))
+    );
+    runtime.shutdown().await.unwrap();
+    let mut client = Cache::ready(cache(&path, 2)).await.unwrap();
+    let pending = client.pending(0).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1.request.nonce, request.nonce);
+    assert!(pending[0].1.error.is_some());
+    assert!(
+        client
+            .before(request.conversation, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    client.shutdown().await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_drains_delivery_backpressure_and_history_concurrently() {
+    let mut runtime = MessageRuntime::start(
+        MessageCache::start(DatabaseLocation::Memory, scope(), 1, 2).unwrap(),
+        Offline,
+        || {},
+    )
+    .unwrap();
+    // Each send produces two delivery events, exceeding the result queue capacity.
+    for _ in 0..QUEUE_CAPACITY {
+        runtime.send_message(send_request()).unwrap();
+    }
+    for id in 0..QUEUE_CAPACITY as u64 {
+        runtime
+            .request(Before {
+                conversation: ConversationId::Chat(id),
+                cursor: None,
+            })
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), runtime.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 // Queue-only fixture isolates Crossfire ownership and shutdown from SQLite.
 fn queue_runtime() -> MessageRuntime {
     let (requests, receiver) = spsc::bounded_async::<Before>(QUEUE_CAPACITY);
@@ -140,7 +465,11 @@ fn queue_runtime() -> MessageRuntime {
         }
         Ok(())
     });
+    let (sends, _) = spsc::bounded_async(1);
+    let (_, delivery) = spsc::bounded_async(1);
     MessageRuntime {
+        sends: Some(sends),
+        delivery,
         requests: Some(requests),
         events,
         pending: HashSet::new(),
@@ -247,12 +576,7 @@ async fn extreme_cursors_are_rejected_before_cache_or_arithmetic() {
         Cache::ready(MessageCache::start(DatabaseLocation::Memory, scope(), 1, 2).unwrap())
             .await
             .unwrap();
-    for sequence in [
-        i64::MIN,
-        0,
-        crate::message_server::LATEST_SEQUENCE + 2,
-        i64::MAX,
-    ] {
+    for sequence in [i64::MIN, 0] {
         let request = Before {
             conversation: ConversationId::Chat(1),
             cursor: Some(Cursor {
@@ -311,7 +635,7 @@ async fn partial_client_window_requires_server_and_preserves_error() {
 }
 
 #[tokio::test]
-async fn complete_cache_does_not_call_offline_server() {
+async fn complete_cached_latest_revalidates_but_remains_available_offline() {
     let mut server = FakeMessageServer::ready(
         MessageCache::start(DatabaseLocation::Memory, scope(), 1, 2).unwrap(),
     )
@@ -329,6 +653,34 @@ async fn complete_cache_does_not_call_offline_server() {
     assert_eq!(
         payload(&load(&mut client, &mut Offline, request).await.unwrap()),
         payload(&first)
+    );
+    let mut outbound = send_request();
+    outbound.conversation = request.conversation;
+    let ack = server.send(outbound).await.unwrap();
+    let refreshed = load(&mut client, &mut server, request).await.unwrap();
+    assert_eq!(
+        refreshed.messages.last().unwrap().message.id,
+        ack.message.message.id
+    );
+    assert_eq!(refreshed.messages.last().unwrap().sequence, 1_000_001);
+    assert_eq!(
+        payload(&load(&mut client, &mut Offline, request).await.unwrap()),
+        payload(&refreshed)
+    );
+    let cursor_request = Before {
+        conversation: request.conversation,
+        cursor: Some(Cursor {
+            sequence: 1_000_002,
+            id: MessageId::nil(),
+        }),
+    };
+    assert_eq!(
+        payload(
+            &load(&mut client, &mut Offline, cursor_request)
+                .await
+                .unwrap()
+        ),
+        payload(&refreshed)
     );
     client.shutdown().await.unwrap();
     server.shutdown().await.unwrap();

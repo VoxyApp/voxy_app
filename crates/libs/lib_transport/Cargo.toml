@@ -47,10 +47,17 @@ workspace = true
 
 [dependencies]
 # -- My libs
-lib_protocol = { workspace = true, features = [ "types", "envelope", "codec", "commands", "handler", ] }
+lib_protocol = { workspace = true, features = [
+    "types",
+    "envelope",
+    "codec",
+    "commands",
+    "handler",
+] }
 lib_crypto = { workspace = true, features = [] }
 lib_bus = { workspace = true, optional = true, features = [] }
 lib_utils = { workspace = true, features = ["runtime"] }
+
 
 # -- TLS
 
@@ -69,7 +76,10 @@ paste = { workspace = true }
 thiserror = { workspace = true }
 rustc-hash = { workspace = true }
 url.workspace = true
-wtx = { version = "0.52", default-features = false, features = ["tokio", "crypto-ring"], optional = true }
+wtx = { version = "0.52", default-features = false, features = [
+    "tokio",
+    "crypto-ring",
+], optional = true }
 crossfire = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -90,5 +100,7 @@ webtrans = { workspace = true, features = ["quinn"], optional = true }
 webtrans = { workspace = true, optional = true }
 tokio_with_wasm = { workspace = true, features = ["sync"] }
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
-getrandom_04 = { package = "getrandom", version = "0.4", features = [ "wasm_js", ] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = [
+    "wasm_js",
+] }
 futures-util = "0.3.34"

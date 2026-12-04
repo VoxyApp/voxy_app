@@ -6,6 +6,7 @@
 //! compatibility during migration. The shared types live in `data::types`.
 
 pub mod store;
+pub use store::message_view::DeliveryState;
 
 use std::collections::HashSet;
 
@@ -96,6 +97,14 @@ impl DataManager {
 
     pub fn message_runtime_error(&self, conv: ConvKey) -> Option<&str> {
         self.message_view_store.runtime_error(conv)
+    }
+
+    pub fn delivery_state(&self, conv: ConvKey, id: MessageId) -> Option<&DeliveryState> {
+        self.message_view_store.delivery_state(conv, id)
+    }
+
+    pub fn retry_message(&mut self, conv: ConvKey, id: MessageId) {
+        self.message_view_store.retry_message(conv, id);
     }
 
     pub fn retry_message_history(&mut self, conv: ConvKey) {
@@ -1040,9 +1049,20 @@ impl DataManager {
         conv: ConvKey,
         build: impl FnOnce(MessageId) -> ChatMessageItem,
     ) -> Option<MessageId> {
-        if let ConvKey::Channel { server_idx, .. } = conv {
-            self.server_store.servers.get(server_idx)?;
-        }
+        let identity = match conv {
+            ConvKey::Chat(id) => crate::message_server::ConversationId::Chat(id),
+            ConvKey::Channel {
+                server_idx,
+                channel_id,
+            } => {
+                let server = self.server_store.servers.get(server_idx)?;
+                crate::message_server::ConversationId::Channel {
+                    server_id: server.id,
+                    channel_id,
+                }
+            }
+        };
+        self.message_view_store.register_remote(conv, identity);
         self.message_view_store.push_message(conv, build)
     }
 

@@ -1,36 +1,17 @@
 //! Browser persistence. L2 and L3 never share a database or an in-memory fallback.
 //! Scope is intentionally demo-only: tenant/account are both [1; 16], not auth.
-use super::generator::{SimpleRng, mock_message};
+use super::storage::{self, MessageStorage};
 use super::{
-    Before, ConversationId, LATEST_SEQUENCE, MessageDto, PAGE_SIZE, PAYLOAD_VERSION, Page,
+    Before, ConversationId, Cursor, LATEST_SEQUENCE, MessageDto, PAGE_SIZE, PAYLOAD_VERSION, Page,
+    PendingMessage, SendAck, SendMessage,
 };
 use lib_protocol::identifiers::{IdUuid, MessageId};
 use serde::{Deserialize, Serialize};
 
-use js_sys::Promise;
+#[path = "indexed_db.rs"]
+mod indexed_db;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-
-#[wasm_bindgen(module = "/src/message_server/indexed_db.js")]
-extern "C" {
-    #[wasm_bindgen(catch, js_name = startupOptions)]
-    fn startup_options() -> Result<String, JsValue>;
-    #[wasm_bindgen(catch, js_name = openDatabase)]
-    fn open_database(name: &str, reset: bool) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(catch, js_name = readRange)]
-    fn read_range(db: &JsValue, scope: &str, start: i32, end: i32) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(catch, js_name = writeRange)]
-    fn write_range(
-        db: &JsValue,
-        scope: &str,
-        rows: &str,
-        insert_only: bool,
-    ) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(catch)]
-    fn delay(milliseconds: u32) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(js_name = closeDatabase)]
-    fn close_database(db: &JsValue);
-}
 
 const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -49,18 +30,12 @@ pub struct StartupOptions {
 
 impl StartupOptions {
     pub fn from_location() -> Result<Self, String> {
-        serde_json::from_str(&startup_options().map_err(js_error)?).map_err(|e| e.to_string())
+        indexed_db::startup_options()
     }
 }
 
 #[derive(Debug)]
-struct Database(JsValue);
-
-impl Drop for Database {
-    fn drop(&mut self) {
-        close_database(&self.0);
-    }
-}
+struct Database(indexed_db::Database);
 
 #[derive(Serialize, Deserialize)]
 struct Row {
@@ -78,28 +53,32 @@ impl Database {
             return Err("invalid IndexedDB namespace".into());
         }
         let name = format!("voxy.messages.v1:{namespace}:{role}");
-        open_database(&name, reset)
-            .map_err(js_error)?
-            .await
-            .map(Self)
-            .map_err(js_error)
+        indexed_db::Database::open(&name, reset).await.map(Self)
+    }
+
+    async fn resolve_latest(&self, mut request: Before) -> Result<Before, String> {
+        if request.cursor.is_none() {
+            let latest = self.0.latest(&scope(request.conversation)).await? as f64;
+            if !latest.is_finite()
+                || latest.fract() != 0.0
+                || !(1.0..9_007_199_254_740_991.0).contains(&latest)
+            {
+                return Err("invalid latest sequence".into());
+            }
+            request.cursor = Some(Cursor {
+                sequence: latest as i64 + 1,
+                id: MessageId::new_v4(),
+            });
+        }
+        Ok(request)
     }
 
     async fn read(&self, request: Before) -> Result<Vec<MessageDto>, String> {
         let (start, end) = bounds(request)?;
-        let value = read_range(
-            &self.0,
-            &scope(request.conversation),
-            start as i32,
-            end as i32,
-        )
-        .map_err(js_error)?
-        .await
-        .map_err(js_error)?;
-        let json = value
-            .as_string()
-            .ok_or("IndexedDB returned non-string rows")?;
-        let rows: Vec<Row> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let rows = self
+            .0
+            .read(&scope(request.conversation), start, end)
+            .await?;
         if rows.len() > usize::from(PAGE_SIZE) {
             return Err("IndexedDB page exceeds message limit".into());
         }
@@ -148,7 +127,7 @@ impl Database {
                 bytes += payload.len();
                 if payload.len() > MAX_PAYLOAD_BYTES
                     || bytes > MAX_PAGE_BYTES
-                    || !(1..=LATEST_SEQUENCE).contains(&message.sequence)
+                    || !(1..9_007_199_254_740_991).contains(&message.sequence)
                     || message.version != PAYLOAD_VERSION
                     || message.revision < 1
                 {
@@ -164,16 +143,151 @@ impl Database {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
-        write_range(&self.0, &scope(conversation), &json, insert_only)
-            .map_err(js_error)?
-            .await
-            .map_err(js_error)?;
+        self.0
+            .write(&scope(conversation), rows, insert_only)
+            .await?;
         Ok(())
     }
 }
 
-fn scope(conversation: ConversationId) -> String {
+impl Database {
+    async fn persist_pending(
+        &self,
+        request: &SendMessage,
+        error: Option<String>,
+    ) -> Result<(), String> {
+        let payload = serde_json::to_string(request).map_err(|e| e.to_string())?;
+        let error = error.map(|text| {
+            let utf16: Vec<u16> = text.encode_utf16().take(1024).collect();
+            String::from_utf16_lossy(&utf16)
+        });
+        self.0
+            .put_pending(indexed_db::PendingRow {
+                account: DEMO_SCOPE.to_owned(),
+                scope: scope(request.conversation),
+                nonce: request.nonce.to_string(),
+                payload,
+                error,
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn promote_ack(&self, ack: &SendAck) -> Result<(), String> {
+        let row = &ack.message;
+        let row = Row {
+            sequence: row.sequence,
+            id: row.message.id,
+            revision: row.revision,
+            version: row.version,
+            tombstone: 0,
+            payload: serde_json::to_string(row).map_err(|e| e.to_string())?,
+        };
+        self.0
+            .promote(
+                DEMO_SCOPE,
+                &scope(ack.conversation),
+                &ack.nonce.to_string(),
+                row,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn pending(&self, after: &str) -> Result<(Vec<PendingMessage>, String), String> {
+        let (rows, cursor) = self.0.pending(DEMO_SCOPE, after).await?;
+        let pending = rows
+            .into_iter()
+            .map(|row| {
+                let request: SendMessage =
+                    serde_json::from_str(&row.payload).map_err(|e| e.to_string())?;
+                if row.scope != scope(request.conversation)
+                    || row.nonce != request.nonce.to_string()
+                {
+                    return Err("pending metadata mismatch".into());
+                }
+                Ok(PendingMessage {
+                    request,
+                    error: row.error,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((pending, cursor))
+    }
+
+    async fn send(&self, request: &SendMessage) -> Result<SendAck, String> {
+        // Keep the original body for nonce conflict detection; canonical ID differs.
+        let mut canonical = request.message.clone();
+        canonical.id = MessageId::new_v4();
+        let body = serde_json::to_string(&request.message).map_err(|e| e.to_string())?;
+        let payload = self
+            .0
+            .send(
+                &scope(request.conversation),
+                &request.nonce.to_string(),
+                body,
+                canonical,
+            )
+            .await?;
+        let message: MessageDto = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+        Ok(SendAck {
+            conversation: request.conversation,
+            nonce: request.nonce,
+            message,
+        })
+    }
+}
+
+impl super::storage::MessageStorage for Database {
+    type RecoveryCursor = String;
+
+    async fn before(&mut self, request: Before) -> Result<Vec<MessageDto>, String> {
+        let request = self.resolve_latest(request).await?;
+        self.read(request).await
+    }
+
+    async fn write(
+        &mut self,
+        conversation: ConversationId,
+        messages: &[MessageDto],
+        insert_only: bool,
+    ) -> Result<(), String> {
+        Database::write(self, conversation, messages, insert_only).await
+    }
+
+    async fn put_pending(&mut self, pending: &PendingMessage) -> Result<(), String> {
+        self.persist_pending(&pending.request, pending.error.clone())
+            .await
+    }
+
+    async fn pending(&mut self, after: &String) -> Result<(Vec<PendingMessage>, String), String> {
+        Database::pending(self, after).await
+    }
+
+    async fn promote(&mut self, ack: &SendAck) -> Result<(), String> {
+        self.promote_ack(ack).await
+    }
+
+    async fn accept(&mut self, request: &SendMessage) -> Result<SendAck, String> {
+        self.send(request).await
+    }
+
+    async fn shutdown(&mut self) -> Result<(), String> {
+        self.0.close();
+        Ok(())
+    }
+}
+
+impl crate::message_server::MessageServer for FakeMessageServer {
+    async fn send(&mut self, request: SendMessage) -> Result<SendAck, String> {
+        self.database.accept(&request).await
+    }
+    async fn before(&mut self, request: Before) -> Result<Page, String> {
+        FakeMessageServer::before(self, request).await
+    }
+}
+
+pub(crate) fn scope(conversation: ConversationId) -> String {
     match conversation {
         ConversationId::Chat(id) => format!("{DEMO_SCOPE}:chat:{id}"),
         ConversationId::Channel {
@@ -185,19 +299,10 @@ fn scope(conversation: ConversationId) -> String {
 
 fn bounds(request: Before) -> Result<(i64, i64), String> {
     let end = request.cursor.map_or(LATEST_SEQUENCE + 1, |c| c.sequence);
-    if !(1..=LATEST_SEQUENCE + 1).contains(&end) {
+    if !(1..=9_007_199_254_740_991).contains(&end) {
         return Err("cursor outside fake server history".into());
     }
     Ok(((end - i64::from(PAGE_SIZE)).max(1), end))
-}
-
-fn complete(request: Before, messages: &[MessageDto]) -> Result<bool, String> {
-    let (start, end) = bounds(request)?;
-    Ok(messages.len() == (end - start) as usize
-        && messages
-            .iter()
-            .enumerate()
-            .all(|(i, m)| m.sequence == start + i as i64))
 }
 
 fn js_error(error: JsValue) -> String {
@@ -222,42 +327,13 @@ impl FakeMessageServer {
         })
     }
 
-    /// Inherent local future until the parent provides a non-Send wasm trait.
+    pub async fn send(&mut self, request: &SendMessage) -> Result<SendAck, String> {
+        self.database.accept(request).await
+    }
+
     pub async fn before(&mut self, request: Before) -> Result<Page, String> {
-        let (start, end) = bounds(request)?;
-        delay(75).map_err(js_error)?.await.map_err(js_error)?;
-        let existing = self.database.read(request).await?;
-        let mut rng = SimpleRng::new();
-        let mut generated = Vec::new();
-        for sequence in start..end {
-            if existing.iter().any(|m| m.sequence == sequence) {
-                continue;
-            }
-            generated.push(MessageDto {
-                version: PAYLOAD_VERSION,
-                sequence,
-                revision: 1,
-                message: mock_message(
-                    &mut rng,
-                    MessageId::new_v4(),
-                    matches!(request.conversation, ConversationId::Channel { .. }),
-                ),
-            });
-        }
-        if !generated.is_empty() {
-            self.database
-                .write(request.conversation, &generated, true)
-                .await?;
-        }
-        // Re-read committed winners: another tab may have inserted the same range.
-        let messages = self.database.read(request).await?;
-        if !complete(request, &messages)? {
-            return Err("incomplete committed server range".into());
-        }
-        Ok(Page {
-            messages,
-            has_older: start > 1,
-        })
+        indexed_db::delay(75).await?;
+        storage::history(&mut self.database, request).await
     }
 }
 
@@ -281,19 +357,33 @@ impl BrowserHistory {
         Ok(Self { client, server })
     }
 
-    pub async fn before(&mut self, request: Before) -> Result<Page, String> {
-        let (start, _) = bounds(request)?;
-        let messages = self.client.read(request).await?;
-        if complete(request, &messages)? {
-            return Ok(Page {
-                messages,
-                has_older: start > 1,
-            });
-        }
-        let page = self.server.before(request).await?;
+    pub async fn persist(&mut self, request: &SendMessage) -> Result<(), String> {
+        // Persistence owns serialized bytes; the runtime retains its send request.
         self.client
-            .write(request.conversation, &page.messages, false)
-            .await?;
-        Ok(page)
+            .put_pending(&PendingMessage {
+                request: request.clone(),
+                error: None,
+            })
+            .await
+    }
+
+    pub async fn send(&mut self, request: SendMessage) -> Result<SendAck, String> {
+        // The server consumes a copy; policy retains the original durable body.
+        let remote = crate::message_server::MessageServer::send(&mut self.server, request.clone());
+        storage::send(&mut self.client, request, remote).await
+    }
+
+    pub async fn pending(&mut self, after: &str) -> Result<(Vec<PendingMessage>, String), String> {
+        MessageStorage::pending(&mut self.client, &after.to_owned()).await
+    }
+
+    pub async fn before(&mut self, request: Before) -> Result<Page, String> {
+        storage::load(&mut self.client, &mut self.server, request).await
+    }
+
+    pub async fn shutdown(&mut self) -> Result<(), String> {
+        let client = self.client.shutdown().await;
+        let server = self.server.database.shutdown().await;
+        client.and(server)
     }
 }

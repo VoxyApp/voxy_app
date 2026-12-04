@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(MAX(sequence), 1000000) AS \"latest!: i64\" FROM messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "latest!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7f73e19a7a112f0b05f659998d316cee9c1ad573a6b687717f8d00c9d00cb730"
+}

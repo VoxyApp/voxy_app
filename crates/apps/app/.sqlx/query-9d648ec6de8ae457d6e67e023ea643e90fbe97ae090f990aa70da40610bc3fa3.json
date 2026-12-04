@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT n.request, m.message_id, m.sequence, m.revision, m.tombstone, m.payload_version, m.payload FROM message_nonces n JOIN messages m USING(scope, kind, server_id, channel_id, message_id) WHERE n.scope=?1 AND n.kind=?2 AND n.server_id=?3 AND n.channel_id=?4 AND n.nonce=?5",
+  "describe": {
+    "columns": [
+      {
+        "name": "request",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "message_nonces",
+            "name": "request"
+          }
+        }
+      },
+      {
+        "name": "message_id",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "name": "sequence",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "sequence"
+          }
+        }
+      },
+      {
+        "name": "revision",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "name": "tombstone",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "tombstone"
+          }
+        }
+      },
+      {
+        "name": "payload_version",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "payload_version"
+          }
+        }
+      },
+      {
+        "name": "payload",
+        "ordinal": 6,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "payload"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9d648ec6de8ae457d6e67e023ea643e90fbe97ae090f990aa70da40610bc3fa3"
+}

@@ -17,6 +17,7 @@ mod native_runtime_tests {
             let message = mock_message(&mut SimpleRng::new(), MessageId::new_v4(), false);
             Ok(Page {
                 messages: vec![MessageDto {
+                    nonce: None,
                     version: message_server::PAYLOAD_VERSION,
                     sequence: message_server::LATEST_SEQUENCE,
                     revision: 1,
@@ -25,6 +26,95 @@ mod native_runtime_tests {
                 has_older: false,
             })
         }
+    }
+
+    fn runtime_cache() -> MessageCache {
+        MessageCache::start(
+            DatabaseLocation::Memory,
+            CacheScope {
+                tenant: [31; 16],
+                account: [32; 16],
+            },
+            1,
+            2,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn optimistic_send_is_immediate_and_failed_retry_keeps_nonce() {
+        let runtime = MessageRuntime::start(
+            runtime_cache(),
+            RecordingServer(Arc::new(Mutex::new(Vec::new()))),
+            || {},
+        )
+        .unwrap();
+        let mut dm = DataManager::default();
+        dm.attach_message_runtime(runtime);
+        let conv = ConvKey::Chat(1);
+        let nonce = dm
+            .push_message(conv, |id| {
+                let mut item = mock_message(&mut SimpleRng::new(), id, false);
+                item.is_own = true;
+                item.text = "never lose this draft".into();
+                item
+            })
+            .unwrap();
+        assert_eq!(dm.message_count(conv), 1);
+        assert_eq!(dm.delivery_state(conv, nonce), Some(&DeliveryState::Saving));
+        let snapshot = Arc::clone(dm.master_ref(conv).unwrap().get(&nonce).unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for frame in 1.. {
+                dm.tick_message_runtime(frame);
+                if matches!(
+                    dm.delivery_state(conv, nonce),
+                    Some(DeliveryState::Failed(_))
+                ) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        dm.retry_message(conv, nonce);
+        assert_eq!(dm.delivery_state(conv, nonce), Some(&DeliveryState::Saving));
+        assert_eq!(dm.message_count(conv), 1);
+        assert!(Arc::ptr_eq(
+            &snapshot,
+            dm.master_ref(conv).unwrap().get(&nonce).unwrap()
+        ));
+        dm.take_message_runtime().unwrap().shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn full_send_queue_retains_failed_record_and_nonce() {
+        let runtime = MessageRuntime::start(
+            runtime_cache(),
+            RecordingServer(Arc::new(Mutex::new(Vec::new()))),
+            || {},
+        )
+        .unwrap();
+        let mut dm = DataManager::default();
+        dm.attach_message_runtime(runtime);
+        let conv = ConvKey::Chat(1);
+        // No await: the worker cannot drain the bounded queue on this executor yet.
+        let ids: Vec<_> = (0..40)
+            .map(|_| {
+                dm.push_message(conv, |id| mock_message(&mut SimpleRng::new(), id, false))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(dm.message_count(conv), 40);
+        let nonce = ids[39];
+        assert!(matches!(
+            dm.delivery_state(conv, nonce),
+            Some(DeliveryState::Failed(_))
+        ));
+        dm.retry_message(conv, nonce);
+        assert_eq!(dm.message_count(conv), 40);
+        assert!(dm.master_ref(conv).unwrap().contains_key(&nonce));
+        dm.take_message_runtime().unwrap().shutdown().await.unwrap();
     }
 
     #[tokio::test]

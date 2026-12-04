@@ -634,6 +634,7 @@ async fn worker(mut cmd_rx: CommandRx, update_tx: UpdateTx, address: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lib_utils::test::tokio_target_test;
 
     fn fixture() -> (MediaController, CommandRx, UpdateTx) {
         let (cmd_tx, cmd_rx) = mpsc::bounded_async(1);
@@ -721,7 +722,7 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 
-    #[tokio::test]
+    #[tokio_target_test]
     async fn full_queue_retries_enable_and_disable() {
         let (mut controller, rx, _updates) = fixture();
         assert!(controller.cmd_tx.try_send(Cmd::DisableAudio).is_ok());
@@ -741,7 +742,7 @@ mod tests {
         assert!(controller.audio_request.stop.is_none());
     }
 
-    #[tokio::test]
+    #[tokio_target_test]
     async fn stop_start_with_full_queue_preserves_disable_before_new_generation() {
         let (mut controller, rx, _updates) = fixture();
         controller.request_audio_connect();
@@ -762,7 +763,7 @@ mod tests {
         assert!(controller.audio_request.pending.is_none());
     }
 
-    #[tokio::test]
+    #[tokio_target_test]
     async fn late_ready_and_failed_do_not_resurrect_or_replace_new_attempt() {
         let (mut controller, rx, updates) = fixture();
         controller.request_audio_connect();
@@ -796,7 +797,7 @@ mod tests {
         assert_eq!(controller.audio_status(), AudioStatus::Connected);
     }
 
-    #[tokio::test]
+    #[tokio_target_test]
     async fn closed_command_channel_resets_requests_and_status() {
         let (mut controller, rx, _updates) = fixture();
         drop(rx);
@@ -807,7 +808,7 @@ mod tests {
         assert!(controller.audio_request.stop.is_none());
     }
 
-    #[tokio::test]
+    #[tokio_target_test]
     async fn closed_update_channel_resets_active_state() {
         let (mut controller, rx, updates) = fixture();
         controller.request_audio_connect();
@@ -911,6 +912,8 @@ mod tests {
         assert!(controller.take_screen_stream().is_none());
     }
 
+    // Requires native Tokio scheduling: yield_now must process the aborted worker's drop.
+    #[cfg(not(target_arch = "wasm32"))]
     #[tokio::test]
     async fn controller_drop_cancels_blocked_worker_and_drops_owned_resources() {
         let (mut controller, _rx, _updates) = fixture();

@@ -599,25 +599,27 @@ pub fn draw_chat_conversation_pane(
                     dm.push_mention_notifications(chat_id, &full_name, &text);
                 }
 
+                if !is_server_channel {
+                    if let Some(chat) = dm.chats().chats.iter_mut().find(|c| c.id == chat_id) {
+                        if !chat.is_typing {
+                            // Preview and the immutable send record independently own this text.
+                            chat.preview_text = text.clone();
+                        }
+                        chat.timestamp = "Сейчас".into();
+                    }
+                }
+
                 if files.is_empty() {
-                    dm.push_message(conv, |id| own_message(id, text.clone(), None));
+                    dm.push_message(conv, |id| own_message(id, text, None));
                 } else {
-                    for (i, (fname, fsize)) in files.into_iter().enumerate() {
-                        let body = if i == 0 { text.clone() } else { fname.clone() };
+                    let mut first_body = Some(text);
+                    for (fname, fsize) in files {
+                        let body = first_body.take().unwrap_or_else(|| fname.clone());
                         let attachment = MessageAttachment::File {
                             name: fname,
                             size_label: fsize,
                         };
                         dm.push_message(conv, |id| own_message(id, body, Some(attachment)));
-                    }
-                }
-
-                if !is_server_channel {
-                    if let Some(chat) = dm.chats().chats.iter_mut().find(|c| c.id == chat_id) {
-                        if !chat.is_typing {
-                            chat.preview_text = text;
-                        }
-                        chat.timestamp = "Сейчас".into();
                     }
                 }
             }

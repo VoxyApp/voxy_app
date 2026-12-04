@@ -1,5 +1,6 @@
 use lib_crypto::random::{self, Random};
 use lib_sqlx::{AsDb, core::FromDb};
+pub use lib_utils::time::Timestamp;
 use paste::paste;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -8,20 +9,42 @@ use std::str::FromStr;
 mod stream_id;
 
 pub use stream_id::{StreamId, StreamIdError};
-pub use uuid::{Timestamp, Uuid};
+pub use uuid::Uuid;
+
+// UUID v7 stores its creation time in milliseconds. The application-facing
+// timestamp remains lib_utils' microsecond-precision type.
+fn uuid_timestamp(timestamp: Timestamp) -> uuid::Timestamp {
+    uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        timestamp.as_secs(),
+        ((timestamp.as_micros() % 1_000_000) * 1_000) as u32,
+    )
+}
+
+fn app_timestamp(timestamp: uuid::Timestamp) -> Timestamp {
+    let (seconds, nanos) = timestamp.to_unix();
+    Timestamp::from_micros(
+        seconds
+            .saturating_mul(1_000_000)
+            .saturating_add(u64::from(nanos) / 1_000),
+    )
+}
 
 // Базовый trait для всех ID
 pub trait IdUuid: Copy + fmt::Display + FromStr + Into<Uuid> {
     fn new_v4() -> Self;
     fn now_v7() -> Self;
+    /// Создать UUID v7, усекая микросекунды до миллисекунд.
+    /// Время UUID не заменяет server sequence/revision/cursor при clock skew.
     fn new_v7(ts: Timestamp) -> Self;
     fn nil() -> Self;
     fn as_uuid(&self) -> Uuid;
     fn from_uuid(uuid: Uuid) -> Self;
     fn from_u128(value: u128) -> Self;
     fn from_bytes(bytes: [u8; 16]) -> Self;
+    /// Время UUID; для v7 точность ограничена миллисекундами.
     fn timestamp(&self) -> Option<Timestamp>;
-    /// Получить timestamp создания (для UUID v7) в формате Unix (секунды, наносекунды)
+    /// Unix timestamp (секунды, наносекунды); сохраняет прежние единицы API.
     fn to_unix_timestamp(&self) -> Option<(u64, u32)>;
     /// Получить Unix timestamp в секундах
     fn unix_seconds(&self) -> Option<i64>;
@@ -64,7 +87,7 @@ macro_rules! id_type {
                 #[inline(always)]
                 fn new_v7(ts: Timestamp) -> Self {
                     Self {
-                        value: Uuid::new_v7(ts),
+                        value: Uuid::new_v7(uuid_timestamp(ts)),
                     }
                 }
 
@@ -99,7 +122,7 @@ macro_rules! id_type {
 
                 #[inline(always)]
                 fn timestamp(&self) -> Option<Timestamp> {
-                    self.value.get_timestamp()
+                    self.value.get_timestamp().map(app_timestamp)
                 }
 
                 /// Получить timestamp создания (для UUID v7) в формате Unix (секунды, наносекунды)
@@ -428,6 +451,37 @@ pub struct KeyId(pub u8);
 mod tests {
     use super::*;
     use rmp_serde::{from_slice, to_vec};
+
+    #[test]
+    fn v7_application_timestamp_truncates_to_milliseconds() {
+        let timestamp = Timestamp::from_micros(1_700_000_000_123_456);
+        let id = MessageId::new_v7(timestamp);
+        assert_eq!(id.as_uuid().get_version_num(), 7);
+        assert_eq!(
+            id.timestamp(),
+            Some(Timestamp::from_millis(1_700_000_000_123))
+        );
+        assert_eq!(id.to_unix_timestamp(), Some((1_700_000_000, 123_000_000)));
+        assert_eq!(id.unix_ms(), Some(1_700_000_000_123));
+        assert_eq!(id.unix_seconds(), Some(1_700_000_000));
+    }
+
+    #[test]
+    fn v7_and_legacy_v4_preserve_wire_and_database_identity() {
+        for id in [MessageId::now_v7(), MessageId::new_v4()] {
+            let binary = to_vec(&id).unwrap();
+            assert_eq!(&binary[..2], &[0xc4, 16]);
+            assert_eq!(&binary[2..], id.as_bytes());
+            assert_eq!(from_slice::<MessageId>(&binary).unwrap(), id);
+            let json = serde_json::to_string(&id).unwrap();
+            assert_eq!(serde_json::from_str::<MessageId>(&json).unwrap(), id);
+            assert_eq!(MessageId::from_bytes(id.as_bytes_exact()), id);
+            assert_eq!(MessageId::from_db(id.as_db()), id);
+            assert_eq!(std::mem::size_of_val(&id), 16);
+        }
+        assert!(MessageId::new_v4().timestamp().is_none());
+        assert!(MessageId::nil().timestamp().is_none());
+    }
 
     #[test]
     fn test_id_creation() {

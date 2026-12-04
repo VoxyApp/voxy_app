@@ -36,6 +36,7 @@ lib_transport = { workspace = true }
 lib_crypto = { workspace = true }
 lib_token = { workspace = true }
 lib_utils = { workspace = true }
+
 voxy_dock = { workspace = true, default-features = false }
 voxy_common = { workspace = true, default-features = false }
 
@@ -95,7 +96,30 @@ web-sys = { version = "0.3", features = [
     "Document",
     "HtmlCanvasElement",
     "Navigator",
+    "Location",
+    "UrlSearchParams",
+    "DomException",
+    "DomStringList",
+    "Event",
+    "EventTarget",
+    "IdbFactory",
+    "IdbDatabase",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbRequestReadyState",
+    "IdbObjectStore",
+    "IdbObjectStoreParameters",
+    "IdbTransaction",
+    "IdbTransactionMode",
+    "IdbKeyRange",
+    "IdbCursor",
+    "IdbCursorWithValue",
+    "IdbCursorDirection",
 ] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
 anyhow = { workspace = true }

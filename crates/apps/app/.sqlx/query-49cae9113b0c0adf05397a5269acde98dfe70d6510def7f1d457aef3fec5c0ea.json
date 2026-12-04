@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO message_nonces(scope, kind, server_id, channel_id, nonce, message_id, request) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "49cae9113b0c0adf05397a5269acde98dfe70d6510def7f1d457aef3fec5c0ea"
+}

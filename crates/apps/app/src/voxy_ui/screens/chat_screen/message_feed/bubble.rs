@@ -216,17 +216,13 @@ pub fn draw_message_bubble(
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(if msg.is_own {
-                                format!("{}  ✓✓", msg.timestamp)
-                            } else {
-                                msg.timestamp.clone()
-                            })
-                            .size(10.0)
-                            .color(if msg.is_own {
-                                theme.accent_muted
-                            } else {
-                                theme.text_muted
-                            }),
+                            RichText::new(&msg.timestamp)
+                                .size(10.0)
+                                .color(if msg.is_own {
+                                    theme.accent_muted
+                                } else {
+                                    theme.text_muted
+                                }),
                         );
                     });
                 });
@@ -245,6 +241,46 @@ pub fn draw_message_bubble(
     });
 
     toggled_kind
+}
+
+pub fn draw_delivery_status(
+    ui: &mut Ui,
+    dm: &mut DataManager,
+    conv: crate::voxy_ui::ConvKey,
+    id: lib_protocol::identifiers::MessageId,
+    theme: &VoxyTheme,
+) {
+    use crate::voxy_ui::data_manager::DeliveryState;
+    let mut retry = false;
+    ui.with_layout(Layout::top_down(Align::Max), |ui| {
+        match dm.delivery_state(conv, id) {
+            Some(DeliveryState::Saving) => {
+                ui.label(RichText::new("Сохранение…").small().color(theme.text_muted));
+            }
+            Some(DeliveryState::Pending) => {
+                ui.label(
+                    RichText::new("Ожидает принятия сервером…")
+                        .small()
+                        .color(theme.text_muted),
+                );
+            }
+            Some(DeliveryState::Failed(error)) => {
+                ui.label(RichText::new(&**error).small().color(theme.text_muted));
+                retry = ui.small_button("Повторить отправку").clicked();
+            }
+            Some(DeliveryState::Accepted) => {
+                ui.label(
+                    RichText::new("Принято сервером")
+                        .small()
+                        .color(theme.text_muted),
+                );
+            }
+            None => {}
+        }
+    });
+    if retry {
+        dm.retry_message(conv, id);
+    }
 }
 
 pub fn render_rich_message_text(ui: &mut Ui, dm: &mut DataManager, text: &str, theme: &VoxyTheme) {

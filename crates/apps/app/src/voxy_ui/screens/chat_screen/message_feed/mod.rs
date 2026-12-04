@@ -78,6 +78,9 @@ pub fn draw_message_feed(
             if let Some(kind) = bubble::draw_message_bubble(ui, state, dm, msg, theme) {
                 toggle = Some((msg.id, kind));
             }
+            if msg.is_own {
+                bubble::draw_delivery_status(ui, dm, conv, msg.id, theme);
+            }
             ui.add_space(6.0);
             positions.push((msg.id, top, ui.cursor().min.y - origin));
         }

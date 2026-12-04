@@ -2,6 +2,28 @@
 
 Updated 2026-12-04. Canonical requirements: [current snapshot](../current/README.md), [storage contract](../current/MESSAGE_STORAGE_PLAN.md), [ordered work](../current/REFACTOR_PLAN.md).
 
+## Rust storage backend integration — 2026-12-04
+
+- User approved vibraudio-style common API with platform backends. Shared MessageStorage contract and send/ack/cache/history policies now live in message_server/storage.rs; native Cache and browser Database implement it. Execution drivers remain platform-specific.
+- MaybeSend/MaybeSync belong to lib_utils::runtime (NOT server-side lib_common). Transport reexports preserve existing import compatibility; app has no new lib_common dependency.
+- IndexedDB implementation moved to Rust web-sys, retaining v2 stores, keys and payload format. Legacy production indexed_db.js and its JS-only tests removed after real Rust browser validation. Test-only JS remains for corrupted fixtures and transaction-abort injection.
+- Browser tests use lib_utils::test::tokio_target_test. Six portable media tests use the same macro; native scheduler cancellation test remains explicitly native-only.
+- Native app: 98 tests passed. lib_transport: 38 passed. lib_utils: 26 passed. WASM app check and full app WASM test compilation passed.
+- Actual app WASM test artifact ran in headless Chrome: 8 IndexedDB tests passed, zero failed (migration/reopen/pending/dedup/conflict/concurrency/abort/bounds/corruption). Evidence: target/app-indexed-db-browser/results.json. Earlier isolated harness evidence is superseded by this actual-app run.
+- Native app deslop remains the same 3 baseline keys (media camera_stream field-leak, data_manager/store shallow-module). No allowlist growth. Strict app clippy remains blocked by unrelated dependencies; workspace fmt has unrelated existing differences.
+- This is not a full native/browser product smoke or a completed UUID generation rollout. No commits. Preserve pre-existing durable sending work.
+
+## Continuation 2026-12-04 — compatibility patch, not final acceptance
+
+- The two failures in prompt.md were already fixed in the starting working copy; targeted schema and cached-latest tests pass.
+- Added application Timestamp API to identifiers::new_v7/timestamp, retained Uuid::now_v7 generator and existing nanosecond tuple units. Added millisecond truncation and v4/v7 serde/16-byte/database conversion tests. No mass ID generation replacement or persisted-data rewrite.
+- Full native app tests exposed a reproducible lost-ack retry failure: startup recovery could scan a newly submitted send. Native recovery now runs in bounded pages before accepting new commands; the lost-ack test passes afterwards. This delays new history/send work until startup retries complete; browser recovery scheduling has not been changed.
+- lib_protocol full tests: 139 passed. Targeted identifiers tests: 11 passed. App suite rerun after fix passed. WASM app cargo check passed; Node query tests passed but real IndexedDB persistence skipped.
+- Updated .commands.md with actual startup/reset/recovery flags and browser namespace behavior.
+- Strict app clippy still fails in unrelated dependencies (including lib_crypto, camera-direct and lib_sqlx_macro). Workspace fmt check reports existing unrelated formatting differences; only touched Rust files were formatted directly.
+- deslop-please app --lang rust --json reports field-leak MediaController::camera_stream and shallow-module data_manager/store. No matched starting-copy baseline established; do not claim new-vs-existing attribution or structural acceptance. Allowlist unchanged. Stop further structural changes pending user approval; no commit.
+- Still pending: reviewed generation call-site inventory/migration policy, broad UUID v7 generation rollout, browser recovery parity review and actual browser/package/smoke validation. Current compatibility patch is not full task completion.
+
 ## Recorded user decisions
 
 - Deliver a working vertical history slice, not only interface stubs. Preserve the existing single L1 owner, at least ten independent panes and shared `Arc` payloads; implement bounded L1/window/geometry lifecycle rather than permanent full history in RAM.
@@ -14,7 +36,18 @@ Updated 2026-12-04. Canonical requirements: [current snapshot](../current/README
 - Reuse existing bounded Crossfire and lib_bus policies, preserve snapshots and behavior, do not add another message manager or generic event bus. Keep the existing deslop allowlist frozen.
 - Explicit documentation override: consolidate the former frozen analysis into one `current/`, preserve useful original evidence, then delete `this/`, `new/`, root/app `progress/` duplicates. No source/Cargo changes or commit for consolidation.
 
-## Resume here
+## Приостановлено по запросу пользователя — обязательные новые требования
+
+Работу остановить; в этом продолжении изменяются только документы. Точка входа для следующей сессии: [../../prompt.md](../../prompt.md).
+
+- Перед дальнейшей доработкой sending перевести генерацию основных entity ID (`MessageId`, `UserId` и аналогичных первичных идентификаторов) на UUID v7 через `now_v7()`. Проверить и nonce/temporary ID policy; не менять nonce между повторными попытками.
+- Обновить `crates/libs/lib_protocol/src/identifiers/mod.rs`: API времени идентификаторов должен использовать `lib_utils::time::Timestamp` для генерации/извлечения времени, не выставлять `uuid::Timestamp` как основной прикладной time type. Сохранить UUID payload 16 байт; не добавлять дублирующий timestamp в каждый ID без обоснования. Проверить call sites, serde/SQLx/wire и WASM.
+- Сейчас `IdUuid::now_v7()` уже есть, но вызывает `Uuid::now_v7()`, а `new_v7`/`timestamp()` используют re-export `uuid::Timestamp`. `lib_utils::time::Timestamp` имеет микросекундную wire-точность, UUID v7 содержит миллисекунды: документировать потерю субмиллисекундной точности.
+- Цель: получать время создания из ID без отдельного поля/lookup и улучшить локальность временно упорядоченных ключей. Это не гарантия глобального серверного порядка, одинаковой точности со всеми timestamp или измеренного ускорения; сохранять server sequence/revision/cursor и правила clock skew.
+- Обновить список команд в `../../.commands.md`: новые флаги, описание и примеры; TODO добавлен.
+- Приоритет — завершить end-to-end отправку, сохранение, retry/dedup и recovery, затем продолжать прочий рефакторинг.
+
+## Resume here (исторический план; актуальная остановка — в prompt.md)
 
 1. Full native build/check/all-targets, app tests (86), service_framework tests (63 with `lib_transport/rustls_ring,lib_transport/quic`), full WASM check/build, Trunk packaging, and native/actual Chrome startup smoke now PASS; see [VALIDATION](VALIDATION.md) and [smoke evidence](evidence/smoke-followup.txt). Parent is repeating checks/smoke after the final direct-Promise-await change; record that repeat separately. Strict app clippy remains FAIL on unrelated dependencies. Native app deslop is 0; measured WASM app shallow-components target is 1 with unknown comparable baseline, not a proven new violation.
 2. Implement portable server errors, epochs/revision merge and before/after/around/opaque-cursor contract without inventing Scylla or a real service.

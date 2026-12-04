@@ -8,7 +8,32 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use voxy_common::str::shared::SharedStr;
 
-use lib_protocol::identifiers::MessageId;
+use crate::message_runtime::DeliveryEvent;
+use crate::message_server::{ConversationId, MessageDto, SendMessage};
+use lib_protocol::identifiers::{IdUuid, MessageId};
+
+/// Local durability/server acceptance only; never recipient delivery or read status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryState {
+    Saving,
+    Pending,
+    Failed(SharedStr),
+    Accepted,
+}
+
+#[derive(Debug)]
+struct LocalSend {
+    message: Arc<ChatMessageItem>,
+    canonical: Option<MessageId>,
+    state: DeliveryState,
+}
+
+#[derive(Debug)]
+struct RemoteRevision {
+    sequence: i64,
+    revision: i64,
+    nonce: Option<MessageId>,
+}
 
 use crate::voxy_ui::data::message_view::{MessageMaster, MessageView, ViewFrame, ViewReport};
 use crate::voxy_ui::data::mock::{
@@ -26,6 +51,9 @@ pub struct MessageViewStore {
     runtime: Option<crate::message_runtime::MessageRuntime>,
     remote: FxHashMap<ConvKey, RemoteHistory>,
     runtime_frame: Option<u64>,
+    delivery_closed: bool,
+    sends: FxHashMap<(ConvKey, MessageId), LocalSend>,
+    revisions: FxHashMap<(ConvKey, MessageId), RemoteRevision>,
 }
 
 #[derive(Debug)]
@@ -47,6 +75,8 @@ impl MessageViewStore {
         self.clear_views();
         self.masters.clear();
         self.history.clear();
+        self.sends.clear();
+        self.revisions.clear();
         self.remote = conversations
             .into_iter()
             .map(|(key, identity)| {
@@ -64,6 +94,7 @@ impl MessageViewStore {
             .collect();
         self.runtime = Some(runtime);
         self.runtime_frame = None;
+        self.delivery_closed = false;
     }
 
     /// Keep runtime ownership and acknowledged closure inside the store.
@@ -100,12 +131,13 @@ impl MessageViewStore {
         }
     }
 
-    /// Drain at most four pages once per frame. Background completion requests repaint.
+    /// Each queue gets four events per frame so delivery cannot starve history.
     pub fn tick_runtime(&mut self, frame: u64) {
         if self.runtime_frame == Some(frame) {
             return;
         }
         self.runtime_frame = Some(frame);
+        let delivery_drained = self.poll_delivery();
         let mut drained = 0;
         for _ in 0..4 {
             let event = match self.runtime.as_mut().map(|r| r.try_recv()) {
@@ -139,26 +171,285 @@ impl MessageViewStore {
                             id: first.message.id,
                         });
                     }
-                    let master = self.masters.entry(conv).or_default();
-                    let mut merged =
-                        MessageMaster::with_capacity(page.messages.len() + master.len());
                     for dto in page.messages {
-                        merged.insert(dto.message.id, Arc::new(dto.message));
+                        self.merge_remote(conv, dto);
                     }
-                    merged.extend(master.drain(..));
-                    *master = merged;
-                    for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
-                        view.view.invalidate();
-                    }
+                    self.order_remote(conv);
                 }
             }
         }
         // Producer completion wakes handle latency. Only a saturated drain budget
         // needs another frame: previously coalesced wakes may cover more pages.
-        if drained == 4
+        if (drained == 4 || delivery_drained == 4)
             && let Some(runtime) = &self.runtime
         {
             runtime.request_repaint();
+        }
+    }
+
+    pub fn delivery_state(&self, conv: ConvKey, id: MessageId) -> Option<&DeliveryState> {
+        self.sends
+            .get(&(conv, id))
+            .or_else(|| {
+                self.sends.iter().find_map(|(&(key, _), send)| {
+                    (key == conv && send.canonical == Some(id)).then_some(send)
+                })
+            })
+            .map(|send| &send.state)
+    }
+
+    pub fn retry_message(&mut self, conv: ConvKey, id: MessageId) {
+        let nonce = self.sends.iter().find_map(|(&(key, nonce), send)| {
+            (key == conv
+                && (nonce == id || send.canonical == Some(id))
+                && matches!(send.state, DeliveryState::Failed(_)))
+            .then_some(nonce)
+        });
+        if let Some(nonce) = nonce {
+            self.submit_send(conv, nonce, true);
+        }
+    }
+
+    fn submit_send(&mut self, conv: ConvKey, nonce: MessageId, retry: bool) {
+        // Bound volatile in-flight submissions, not retained failed messages/drafts.
+        let saturated = self
+            .sends
+            .iter()
+            .filter(|(key, s)| **key != (conv, nonce) && s.state == DeliveryState::Saving)
+            .count()
+            >= 32;
+        let Some(send) = self.sends.get_mut(&(conv, nonce)) else {
+            return;
+        };
+        let result = if saturated {
+            Err("Too many messages awaiting durable storage; retry this message".into())
+        } else if let (Some(runtime), Some(remote)) = (&mut self.runtime, self.remote.get(&conv)) {
+            // Runtime takes owned work; the Arc remains the immutable retry source.
+            let request = SendMessage {
+                conversation: remote.identity,
+                nonce,
+                message: (*send.message).clone(),
+            };
+            if retry {
+                runtime.retry_message(request)
+            } else {
+                runtime.send_message(request)
+            }
+        } else {
+            Err("Message runtime or conversation unavailable".into())
+        };
+        send.state = match result {
+            Ok(()) => DeliveryState::Saving,
+            Err(error) => DeliveryState::Failed(error.into()),
+        };
+        let id = send.canonical.unwrap_or(nonce);
+        self.invalidate_delivery(conv, id);
+    }
+
+    fn invalidate_delivery(&mut self, conv: ConvKey, id: MessageId) {
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.heights.invalidate(&id);
+        }
+    }
+
+    fn poll_delivery(&mut self) -> usize {
+        if self.delivery_closed {
+            return 0;
+        }
+        let mut drained = 0;
+        for _ in 0..4 {
+            match self.runtime.as_mut().map(|r| r.try_recv_delivery()) {
+                Some(Ok(Some(event))) => {
+                    drained += 1;
+                    self.apply_delivery(event);
+                }
+                Some(Err(error)) => {
+                    self.delivery_closed = true;
+                    let error = SharedStr::from(error);
+                    for send in self.sends.values_mut().filter(|s| {
+                        matches!(s.state, DeliveryState::Saving | DeliveryState::Pending)
+                    }) {
+                        send.state = DeliveryState::Failed(error.clone());
+                    }
+                    for view in self.message_views.values_mut() {
+                        for (&id, _) in self.masters.get(&view.conv).into_iter().flatten() {
+                            view.heights.invalidate(&id);
+                        }
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        drained
+    }
+
+    fn apply_delivery(&mut self, event: DeliveryEvent) {
+        if let DeliveryEvent::Restored(pending) = event {
+            for pending in pending {
+                let request = pending.request;
+                let Some(conv) = self.conversation_key(request.conversation) else {
+                    continue;
+                };
+                if self.sends.contains_key(&(conv, request.nonce)) {
+                    continue;
+                }
+                let mut message = request.message;
+                message.id = request.nonce;
+                let message = Arc::new(message);
+                let canonical = self.revisions.iter().find_map(|(&(key, id), revision)| {
+                    (key == conv && revision.nonce == Some(request.nonce)).then_some(id)
+                });
+                if canonical.is_none() {
+                    self.masters
+                        .entry(conv)
+                        .or_default()
+                        .insert(request.nonce, Arc::clone(&message));
+                }
+                self.sends.insert(
+                    (conv, request.nonce),
+                    LocalSend {
+                        message,
+                        canonical,
+                        state: pending
+                            .error
+                            .map_or(DeliveryState::Pending, |e| DeliveryState::Failed(e.into())),
+                    },
+                );
+                self.order_remote(conv);
+            }
+            return;
+        }
+        let (conversation, nonce) = match &event {
+            DeliveryEvent::Persisted {
+                conversation,
+                nonce,
+            }
+            | DeliveryEvent::Failed {
+                conversation,
+                nonce,
+                ..
+            } => (*conversation, *nonce),
+            DeliveryEvent::Accepted(ack) => (ack.conversation, ack.nonce),
+            DeliveryEvent::Restored(_) => return,
+        };
+        let Some(conv) = self.conversation_key(conversation) else {
+            return;
+        };
+        match event {
+            DeliveryEvent::Accepted(ack) => {
+                let id = ack.message.message.id;
+                self.merge_remote(conv, ack.message);
+                if let Some(send) = self.sends.get_mut(&(conv, nonce)) {
+                    send.state = DeliveryState::Accepted;
+                }
+                self.invalidate_delivery(conv, id);
+                self.order_remote(conv);
+            }
+            DeliveryEvent::Persisted { .. } | DeliveryEvent::Failed { .. } => {
+                if let Some(send) = self.sends.get_mut(&(conv, nonce))
+                    && send.state != DeliveryState::Accepted
+                {
+                    send.state = match event {
+                        DeliveryEvent::Failed { error, .. } => DeliveryState::Failed(error.into()),
+                        _ => DeliveryState::Pending,
+                    };
+                    let id = send.canonical.unwrap_or(nonce);
+                    self.invalidate_delivery(conv, id);
+                }
+            }
+            DeliveryEvent::Restored(_) => {}
+        }
+    }
+
+    fn conversation_key(&self, identity: ConversationId) -> Option<ConvKey> {
+        self.remote
+            .iter()
+            .find_map(|(&key, remote)| (remote.identity == identity).then_some(key))
+    }
+
+    fn merge_remote(&mut self, conv: ConvKey, dto: MessageDto) {
+        let id = dto.message.id;
+        if let Some(nonce) = dto.nonce {
+            let old = self.sends.get_mut(&(conv, nonce)).map(|send| {
+                let old = send.canonical.unwrap_or(nonce);
+                send.canonical = Some(id);
+                old
+            });
+            if let Some(old) = old.filter(|old| *old != id) {
+                self.masters.entry(conv).or_default().shift_remove(&old);
+                self.remap_message(conv, old, id);
+            }
+        }
+        if self
+            .revisions
+            .get(&(conv, id))
+            .is_some_and(|r| r.revision >= dto.revision)
+        {
+            return;
+        }
+        self.revisions.insert(
+            (conv, id),
+            RemoteRevision {
+                sequence: dto.sequence,
+                revision: dto.revision,
+                nonce: dto.nonce,
+            },
+        );
+        self.masters
+            .entry(conv)
+            .or_default()
+            .insert(id, Arc::new(dto.message));
+        self.invalidate_delivery(conv, id);
+    }
+
+    fn remap_message(&mut self, conv: ConvKey, old: MessageId, id: MessageId) {
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            if view.anchor == Some(old) {
+                view.anchor = Some(id);
+            }
+            if let Some((anchor, _)) = &mut view.anchor_model_y
+                && *anchor == old
+            {
+                *anchor = id;
+            }
+            for (position, _, _) in &mut view.positions {
+                if *position == old {
+                    *position = id;
+                }
+            }
+            // Seed the private scroll tracker through its normal frame interface.
+            if let (Some(anchor), Some(offset)) = (view.anchor, view.offset_eff)
+                && let Some(&(_, top, bottom)) = view.positions.iter().find(|p| p.0 == anchor)
+            {
+                view.tracker
+                    .end_frame(&[(anchor, top, bottom)], offset, false, 0.0);
+            }
+            view.heights.invalidate(&old);
+            view.heights.invalidate(&id);
+            view.view.invalidate();
+        }
+    }
+
+    fn order_remote(&mut self, conv: ConvKey) {
+        if let Some(master) = self.masters.get_mut(&conv) {
+            // Stable ordering leaves all optimistic records in original send order at the tail.
+            master.sort_by(|a, _, b, _| {
+                self.revisions
+                    .get(&(conv, *a))
+                    .map(|r| r.sequence)
+                    .unwrap_or(i64::MAX)
+                    .cmp(
+                        &self
+                            .revisions
+                            .get(&(conv, *b))
+                            .map(|r| r.sequence)
+                            .unwrap_or(i64::MAX),
+                    )
+            });
+        }
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.view.invalidate();
         }
     }
 
@@ -409,10 +700,25 @@ impl MessageViewStore {
         build: impl FnOnce(MessageId) -> ChatMessageItem,
     ) -> Option<MessageId> {
         let master = self.masters.entry(conv).or_default();
-        let id = crate::voxy_ui::data::mock::next_message_id(master);
+        let id = if self.runtime.is_some() {
+            MessageId::new_v4()
+        } else {
+            crate::voxy_ui::data::mock::next_message_id(master)
+        };
         let mut message = build(id);
         message.id = id;
-        master.insert(id, Arc::new(message));
+        let message = Arc::new(message);
+        master.insert(id, Arc::clone(&message));
+        if self.runtime.is_some() {
+            self.sends.insert(
+                (conv, id),
+                LocalSend {
+                    message,
+                    canonical: None,
+                    state: DeliveryState::Saving,
+                },
+            );
+        }
         if let Some(history) = self.history.get_mut(&conv)
             && !history.seeded
         {
@@ -424,6 +730,9 @@ impl MessageViewStore {
         let master = &*master;
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.view.on_append(master, idx);
+        }
+        if self.runtime.is_some() {
+            self.submit_send(conv, id, false);
         }
         Some(id)
     }
@@ -551,5 +860,189 @@ impl MessageViewStore {
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.view.invalidate();
         }
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use crate::message_server::{PAYLOAD_VERSION, PendingMessage, SendAck};
+
+    const CONV: ConvKey = ConvKey::Chat(1);
+    const IDENTITY: ConversationId = ConversationId::Chat(1);
+
+    fn store() -> MessageViewStore {
+        let mut store = MessageViewStore::default();
+        store.remote.insert(
+            CONV,
+            RemoteHistory {
+                identity: IDENTITY,
+                cursor: None,
+                started: true,
+                has_older: false,
+                error: None,
+            },
+        );
+        store
+    }
+
+    fn request() -> SendMessage {
+        let nonce = MessageId::new_v4();
+        SendMessage {
+            conversation: IDENTITY,
+            nonce,
+            message: ChatMessageItem {
+                id: nonce,
+                author: "You".into(),
+                is_own: true,
+                text: "retained draft".into(),
+                timestamp: "Now".into(),
+                attachment: None,
+                reactions: Vec::new(),
+            },
+        }
+    }
+
+    fn canonical(request: &SendMessage, sequence: i64) -> MessageDto {
+        // Tests keep the original request to verify stable retry identity.
+        let mut message = request.message.clone();
+        message.id = MessageId::new_v4();
+        MessageDto {
+            nonce: Some(request.nonce),
+            version: PAYLOAD_VERSION,
+            sequence,
+            revision: 1,
+            message,
+        }
+    }
+
+    #[test]
+    fn restored_pending_messages_share_records_in_independent_views() {
+        let mut store = store();
+        let request = request();
+        let nonce = request.nonce;
+        store.apply_delivery(DeliveryEvent::Restored(vec![PendingMessage {
+            request,
+            error: Some("offline".into()),
+        }]));
+        assert_eq!(store.message_count(CONV), 1);
+        assert!(matches!(
+            store.delivery_state(CONV, nonce),
+            Some(DeliveryState::Failed(_))
+        ));
+        let original = Arc::clone(store.master_ref(CONV).unwrap().get(&nonce).unwrap());
+        for pane in 0..10 {
+            let frame = store.begin_message_view((CONV, pane), 1, 0.0, 400.0 + pane as f32);
+            assert!(Arc::ptr_eq(&original, frame.messages().next().unwrap()));
+            store.record_heights((CONV, pane), &[(nonce, 90.0 + pane as f32)]);
+        }
+        store
+            .message_views
+            .get_mut(&(CONV, 0))
+            .unwrap()
+            .heights
+            .invalidate(&nonce);
+        assert!(!store.is_height_known((CONV, 0), nonce));
+        assert!(store.is_height_known((CONV, 1), nonce));
+    }
+
+    #[test]
+    fn history_before_ack_promotes_once_without_losing_ten_pane_anchors() {
+        let mut store = store();
+        let request = request();
+        let nonce = request.nonce;
+        let dto = canonical(&request, 20);
+        let id = dto.message.id;
+        store.apply_delivery(DeliveryEvent::Restored(vec![PendingMessage {
+            request,
+            error: None,
+        }]));
+        for pane in 0..10 {
+            store.begin_message_view((CONV, pane), 1, 0.0, 400.0);
+            store.end_message_view(
+                (CONV, pane),
+                ViewReport {
+                    positions: vec![(nonce, 40.0, 140.0)],
+                    offset: 50.0,
+                    viewport_h: 100.0,
+                    content_h: 1000.0,
+                    content_w: 400.0,
+                },
+            );
+        }
+        // A history page can race ahead of the durable client promotion event.
+        store.merge_remote(CONV, dto.clone());
+        store.order_remote(CONV);
+        assert_eq!(store.message_count(CONV), 1);
+        assert!(!store.master_ref(CONV).unwrap().contains_key(&nonce));
+        assert_eq!(
+            store.delivery_state(CONV, id),
+            Some(&DeliveryState::Pending)
+        );
+        for pane in 0..10 {
+            let view = &store.message_views[&(CONV, pane)];
+            assert_eq!(view.anchor, Some(id));
+            assert_eq!(view.offset_eff, Some(50.0));
+            assert_eq!(view.anchor_model_y.map(|(id, _)| id), Some(id));
+        }
+        let ack = SendAck {
+            conversation: IDENTITY,
+            nonce,
+            message: dto,
+        };
+        store.apply_delivery(DeliveryEvent::Accepted(ack.clone()));
+        store.apply_delivery(DeliveryEvent::Accepted(ack));
+        assert_eq!(store.message_count(CONV), 1);
+        assert_eq!(
+            store.delivery_state(CONV, id),
+            Some(&DeliveryState::Accepted)
+        );
+        let current = Arc::clone(store.master_ref(CONV).unwrap().get(&id).unwrap());
+        for pane in 0..10 {
+            let frame = store.begin_message_view((CONV, pane), 2, 0.0, 400.0);
+            assert!(Arc::ptr_eq(&current, frame.messages().next().unwrap()));
+        }
+    }
+
+    #[test]
+    fn late_history_cannot_overwrite_accepted_revision_or_reorder_tail() {
+        let mut store = store();
+        let first = request();
+        let second = request();
+        let first_nonce = first.nonce;
+        let second_nonce = second.nonce;
+        let mut dto = canonical(&first, 20);
+        dto.revision = 2;
+        let id = dto.message.id;
+        store.apply_delivery(DeliveryEvent::Restored(vec![
+            PendingMessage {
+                request: first,
+                error: None,
+            },
+            PendingMessage {
+                request: second,
+                error: None,
+            },
+        ]));
+        store.apply_delivery(DeliveryEvent::Accepted(SendAck {
+            conversation: IDENTITY,
+            nonce: first_nonce,
+            message: dto.clone(),
+        }));
+        let mut stale = dto;
+        stale.revision = 1;
+        stale.message.text = "stale".into();
+        store.merge_remote(CONV, stale);
+        store.order_remote(CONV);
+        let master = store.master_ref(CONV).unwrap();
+        assert_eq!(
+            master.keys().copied().collect::<Vec<_>>(),
+            vec![id, second_nonce]
+        );
+        assert_eq!(master[&id].text, "retained draft");
+        assert_eq!(
+            store.delivery_state(CONV, second_nonce),
+            Some(&DeliveryState::Pending)
+        );
     }
 }

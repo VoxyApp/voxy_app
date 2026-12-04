@@ -164,6 +164,26 @@ pub(super) fn validate(command: &Command) -> Result<(), StorageError> {
             }
             Ok(())
         }
+        Command::PendingPut(pending)
+            if pending.payload.0.len() > MAX_PAYLOAD_BYTES
+                || pending.error.as_ref().is_some_and(|e| e.len() > 4096) =>
+        {
+            Err(StorageError::Invalid("pending payload"))
+        }
+        Command::ServerAccept(request) if request.payload.0.len() > MAX_PAYLOAD_BYTES - 1024 => {
+            Err(StorageError::Invalid("send payload"))
+        }
+        Command::PendingAck { message, .. } => validate(&Command::Write {
+            conversation: ConversationId::Chat(0),
+            messages: vec![message.clone()],
+        }),
+        Command::PendingList { after, limit }
+            if *after < 0
+                || *limit == 0
+                || usize::from(*limit) > MAX_BATCH_BYTES / MAX_PAYLOAD_BYTES =>
+        {
+            Err(StorageError::Invalid("pending page bounds"))
+        }
         Command::Before { limit, .. } if *limit == 0 || *limit > MAX_PAGE_MESSAGES => {
             Err(StorageError::Invalid("page limit"))
         }
@@ -207,6 +227,20 @@ impl Repository {
     ) -> Result<super::Completion, StorageError> {
         validate(&command)?;
         match command {
+            Command::PendingPut(pending) => {
+                self.pending_put(pending).await?;
+                Ok(super::Completion::Written)
+            }
+            Command::PendingList { after, limit } => self.pending_list(after, limit).await,
+            Command::PendingAck {
+                conversation,
+                nonce,
+                message,
+            } => {
+                self.promote(conversation, nonce, message).await?;
+                Ok(super::Completion::Written)
+            }
+            Command::ServerAccept(request) => self.accept(request).await,
             Command::Write {
                 conversation,
                 messages,
@@ -313,6 +347,172 @@ impl Repository {
         Ok(messages)
     }
 
+    async fn pending_put(&mut self, pending: super::PendingMessage) -> Result<(), StorageError> {
+        let (kind, server_id, channel_id) = conversation_key(pending.conversation);
+        let scope = &self.scope.0[..];
+        let nonce = pending.nonce.as_bytes();
+        let result = sqlx::query!("INSERT INTO pending_messages(scope, kind, server_id, channel_id, nonce, payload, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(scope, kind, server_id, channel_id, nonce) DO UPDATE SET error=excluded.error WHERE pending_messages.payload=excluded.payload", scope, kind, server_id, channel_id, nonce, pending.payload.0, pending.error).execute(&mut self.connection).await?;
+        if result.rows_affected() != 1 {
+            return Err(StorageError::Invalid(
+                "nonce reused with conflicting pending payload",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn pending_list(
+        &mut self,
+        after: i64,
+        limit: u16,
+    ) -> Result<super::Completion, StorageError> {
+        let scope = &self.scope.0[..];
+        let limit = i64::from(limit);
+        let rows = sqlx::query!("SELECT id, kind, server_id, channel_id, nonce, payload, error FROM pending_messages WHERE scope=?1 AND id>?2 ORDER BY id LIMIT ?3", scope, after, limit).fetch_all(&mut self.connection).await?;
+        let mut pending = Vec::with_capacity(rows.len());
+        for row in rows {
+            let conversation = match row.kind {
+                0 => ConversationId::Chat(row.channel_id as u64),
+                1 => ConversationId::Channel {
+                    server_id: row.server_id as u64,
+                    channel_id: row.channel_id as u64,
+                },
+                _ => return Err(StorageError::Invalid("pending conversation")),
+            };
+            pending.push((
+                row.id,
+                super::PendingMessage {
+                    conversation,
+                    nonce: uuid_message_id(&row.nonce)?,
+                    payload: Payload(row.payload),
+                    error: row.error,
+                },
+            ));
+        }
+        Ok(super::Completion::Pending(pending))
+    }
+
+    async fn promote(
+        &mut self,
+        conversation: ConversationId,
+        nonce: MessageId,
+        message: StoredMessage,
+    ) -> Result<(), StorageError> {
+        let (kind, server_id, channel_id) = conversation_key(conversation);
+        let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
+        let scope = &self.scope.0[..];
+        let nonce = nonce.as_bytes();
+        let exists = sqlx::query!("SELECT id FROM pending_messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND nonce=?5", scope, kind, server_id, channel_id, nonce).fetch_optional(&mut *tx).await?;
+        if exists.is_none() {
+            return Err(StorageError::Invalid(
+                "pending message missing during promotion",
+            ));
+        }
+        DbMessage::upsert_revision(
+            &mut *tx,
+            NewDbMessage {
+                scope: self.scope,
+                kind,
+                server_id,
+                channel_id,
+                message_id: MessageKey(FixedBlob(
+                    message
+                        .id
+                        .as_bytes()
+                        .try_into()
+                        .map_err(|_| StorageError::Invalid("message id"))?,
+                )),
+                sequence: message.sequence.0,
+                revision: message.revision.0,
+                tombstone: message.tombstone.0,
+                payload_version: i64::from(message.payload_version.0),
+                payload: Payload(message.payload.into()),
+            },
+        )
+        .await?;
+        sqlx::query!("DELETE FROM pending_messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND nonce=?5", scope, kind, server_id, channel_id, nonce).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn accept(
+        &mut self,
+        request: super::ServerAccept,
+    ) -> Result<super::Completion, StorageError> {
+        let (kind, server_id, channel_id) = conversation_key(request.conversation);
+        let mut tx = self.connection.begin_with("BEGIN IMMEDIATE").await?;
+        let scope = &self.scope.0[..];
+        let nonce = request.nonce.as_bytes();
+        let existing = sqlx::query!("SELECT n.request, m.message_id, m.sequence, m.revision, m.tombstone, m.payload_version, m.payload FROM message_nonces n JOIN messages m USING(scope, kind, server_id, channel_id, message_id) WHERE n.scope=?1 AND n.kind=?2 AND n.server_id=?3 AND n.channel_id=?4 AND n.nonce=?5", scope, kind, server_id, channel_id, nonce).fetch_optional(&mut *tx).await?;
+        let message = if let Some(row) = existing {
+            if row.request != request.payload.0 {
+                return Err(StorageError::Invalid(
+                    "nonce reused with conflicting payload",
+                ));
+            }
+            StoredMessage {
+                id: uuid_message_id(&row.message_id)?,
+                sequence: Sequence(row.sequence),
+                revision: Revision(row.revision),
+                tombstone: Tombstone(row.tombstone),
+                payload_version: PayloadVersion(
+                    u16::try_from(row.payload_version)
+                        .map_err(|_| StorageError::Invalid("stored version"))?,
+                ),
+                payload: row.payload.into(),
+            }
+        } else {
+            let latest = sqlx::query!("SELECT COALESCE(MAX(sequence), 1000000) AS \"latest!: i64\" FROM messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4", scope, kind, server_id, channel_id).fetch_one(&mut *tx).await?.latest.max(1_000_000);
+            let sequence = latest
+                .checked_add(1)
+                .ok_or(StorageError::Invalid("sequence exhausted"))?;
+            let id = MessageId::new_v4();
+            // Storage owns only the opaque body; the adapter reconstructs protocol metadata.
+            let body = std::str::from_utf8(&request.payload.0)
+                .map_err(|_| StorageError::Invalid("send body encoding"))?;
+            let payload = serde_json::to_vec(&(request.nonce, body))
+                .map_err(|_| StorageError::Invalid("send envelope"))?;
+            if payload.len() > MAX_PAYLOAD_BYTES {
+                return Err(StorageError::Invalid("send envelope size"));
+            }
+            let message = StoredMessage {
+                id,
+                sequence: Sequence(sequence),
+                revision: Revision(1),
+                tombstone: Tombstone(0),
+                payload_version: PayloadVersion(2),
+                payload: payload.into(),
+            };
+            DbMessage::upsert_revision(
+                &mut *tx,
+                NewDbMessage {
+                    scope: self.scope,
+                    kind,
+                    server_id,
+                    channel_id,
+                    message_id: MessageKey(FixedBlob(
+                        id.as_bytes()
+                            .try_into()
+                            .map_err(|_| StorageError::Invalid("message id"))?,
+                    )),
+                    sequence,
+                    revision: 1,
+                    tombstone: 0,
+                    payload_version: 2,
+                    payload: Payload(message.payload.to_vec()),
+                },
+            )
+            .await?;
+            let message_id = id.as_bytes();
+            sqlx::query!("INSERT INTO message_nonces(scope, kind, server_id, channel_id, nonce, message_id, request) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", scope, kind, server_id, channel_id, nonce, message_id, request.payload.0).execute(&mut *tx).await?;
+            message
+        };
+        tx.commit().await?;
+        Ok(super::Completion::Accepted {
+            nonce: request.nonce,
+            message,
+        })
+    }
+
     pub(super) async fn close(self) -> Result<(), StorageError> {
         self.connection.close().await.map_err(Into::into)
     }
@@ -366,6 +566,77 @@ mod rollback_tests {
         tenant: [1; 16],
         account: [2; 16],
     };
+
+    #[tokio::test]
+    async fn promotion_failure_rolls_back_canonical_insert_and_preserves_pending() {
+        let mut repository = Repository::open(DatabaseLocation::Memory, SCOPE)
+            .await
+            .unwrap();
+        let conversation = ConversationId::Chat(44);
+        let nonce = MessageId::new_v4();
+        repository
+            .pending_put(super::super::PendingMessage {
+                conversation,
+                nonce,
+                payload: Payload(b"request".to_vec()),
+                error: Some("offline".into()),
+            })
+            .await
+            .unwrap();
+        repository.connection.execute("CREATE TRIGGER reject_promotion BEFORE DELETE ON pending_messages BEGIN SELECT RAISE(ABORT, 'promotion failed'); END").await.unwrap();
+        let message = StoredMessage {
+            id: MessageId::new_v4(),
+            sequence: Sequence(1_000_001),
+            revision: Revision(1),
+            tombstone: Tombstone(0),
+            payload_version: PayloadVersion(1),
+            payload: b"canonical".to_vec().into(),
+        };
+        assert!(
+            repository
+                .promote(conversation, nonce, message.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            repository
+                .before(conversation, None, 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let super::super::Completion::Pending(pending) =
+            repository.pending_list(0, 1).await.unwrap()
+        else {
+            panic!("expected pending");
+        };
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1.error.as_deref(), Some("offline"));
+        repository
+            .connection
+            .execute("DROP TRIGGER reject_promotion")
+            .await
+            .unwrap();
+        repository
+            .promote(conversation, nonce, message)
+            .await
+            .unwrap();
+        assert_eq!(
+            repository
+                .before(conversation, None, 1)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let super::super::Completion::Pending(pending) =
+            repository.pending_list(0, 1).await.unwrap()
+        else {
+            panic!("expected pending");
+        };
+        assert!(pending.is_empty());
+        repository.close().await.unwrap();
+    }
 
     #[tokio::test]
     async fn corrupt_rows_and_oversized_pages_fail_explicitly() {
@@ -482,7 +753,7 @@ mod rollback_tests {
             .unwrap();
         repository
             .connection
-            .execute("UPDATE _sqlx_migrations SET version=99")
+            .execute("UPDATE _sqlx_migrations SET version=99 WHERE version=(SELECT MAX(version) FROM _sqlx_migrations)")
             .await
             .unwrap();
         repository

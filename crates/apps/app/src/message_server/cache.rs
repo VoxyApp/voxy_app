@@ -79,6 +79,82 @@ impl Cache {
         }
     }
 
+    pub async fn accept(
+        &mut self,
+        conversation: ConversationId,
+        nonce: lib_protocol::identifiers::MessageId,
+        payload: Vec<u8>,
+    ) -> Result<storage::StoredMessage, String> {
+        match self
+            .execute(Command::ServerAccept(storage::ServerAccept {
+                conversation: storage_conversation(conversation),
+                nonce,
+                payload: storage::Payload(payload),
+            }))
+            .await?
+        {
+            Completion::Accepted { message, .. } => Ok(message),
+            _ => Err("cache did not acknowledge server accept".into()),
+        }
+    }
+
+    pub async fn put_pending(&mut self, pending: &super::PendingMessage) -> Result<(), String> {
+        self.execute(Command::PendingPut(storage::PendingMessage {
+            conversation: storage_conversation(pending.request.conversation),
+            nonce: pending.request.nonce,
+            payload: storage::Payload(
+                serde_json::to_vec(&pending.request).map_err(|e| e.to_string())?,
+            ),
+            error: pending
+                .error
+                .as_ref()
+                .map(|error| error.chars().take(1024).collect()),
+        }))
+        .await?;
+        Ok(())
+    }
+
+    pub async fn pending(
+        &mut self,
+        after: i64,
+    ) -> Result<Vec<(i64, super::PendingMessage)>, String> {
+        match self
+            .execute(Command::PendingList { after, limit: 16 })
+            .await?
+        {
+            Completion::Pending(rows) => rows
+                .into_iter()
+                .map(|(id, row)| {
+                    let request: super::SendMessage =
+                        serde_json::from_slice(&row.payload.0).map_err(|e| e.to_string())?;
+                    if storage_conversation(request.conversation) != row.conversation
+                        || request.nonce != row.nonce
+                    {
+                        return Err("pending request metadata mismatch".into());
+                    }
+                    Ok((
+                        id,
+                        super::PendingMessage {
+                            request,
+                            error: row.error,
+                        },
+                    ))
+                })
+                .collect(),
+            _ => Err("cache did not return pending page".into()),
+        }
+    }
+
+    pub async fn promote(&mut self, ack: &super::SendAck) -> Result<(), String> {
+        self.execute(Command::PendingAck {
+            conversation: storage_conversation(ack.conversation),
+            nonce: ack.nonce,
+            message: encode(&ack.message)?,
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn shutdown(&mut self) -> Result<(), String> {
         self.execute(Command::Flush).await?;
         self.execute(Command::Shutdown).await?;
@@ -86,7 +162,65 @@ impl Cache {
     }
 }
 
-fn storage_conversation(id: ConversationId) -> storage::ConversationId {
+impl super::storage::MessageStorage for Cache {
+    type RecoveryCursor = i64;
+
+    async fn before(&mut self, request: super::Before) -> Result<Vec<MessageDto>, String> {
+        Cache::before(self, request.conversation, request.cursor)
+            .await?
+            .into_iter()
+            .map(decode)
+            .collect()
+    }
+
+    async fn write(
+        &mut self,
+        conversation: ConversationId,
+        messages: &[MessageDto],
+        _insert_only: bool,
+    ) -> Result<(), String> {
+        // Native L3 has an exclusive worker; generation cannot race another writer.
+        Cache::write(
+            self,
+            conversation,
+            messages.iter().map(encode).collect::<Result<Vec<_>, _>>()?,
+        )
+        .await
+    }
+
+    async fn put_pending(&mut self, pending: &super::PendingMessage) -> Result<(), String> {
+        Cache::put_pending(self, pending).await
+    }
+
+    async fn pending(&mut self, after: &i64) -> Result<(Vec<super::PendingMessage>, i64), String> {
+        let rows = Cache::pending(self, *after).await?;
+        let cursor = rows.last().map_or(*after, |(id, _)| *id);
+        Ok((
+            rows.into_iter().map(|(_, pending)| pending).collect(),
+            cursor,
+        ))
+    }
+
+    async fn promote(&mut self, ack: &super::SendAck) -> Result<(), String> {
+        Cache::promote(self, ack).await
+    }
+
+    async fn accept(&mut self, request: &super::SendMessage) -> Result<super::SendAck, String> {
+        let payload = serde_json::to_vec(&request.message).map_err(|e| e.to_string())?;
+        let message = Cache::accept(self, request.conversation, request.nonce, payload).await?;
+        Ok(super::SendAck {
+            conversation: request.conversation,
+            nonce: request.nonce,
+            message: decode(message)?,
+        })
+    }
+
+    async fn shutdown(&mut self) -> Result<(), String> {
+        Cache::shutdown(self).await
+    }
+}
+
+pub(crate) fn storage_conversation(id: ConversationId) -> storage::ConversationId {
     match id {
         ConversationId::Chat(id) => storage::ConversationId::Chat(id),
         ConversationId::Channel {
@@ -111,6 +245,20 @@ pub(crate) fn encode(dto: &MessageDto) -> Result<storage::StoredMessage, String>
 }
 
 pub(crate) fn decode(row: storage::StoredMessage) -> Result<MessageDto, String> {
+    if row.payload_version.0 == 2 && row.tombstone.0 == 0 {
+        let (nonce, body): (lib_protocol::identifiers::MessageId, String) =
+            serde_json::from_slice(&row.payload).map_err(|e| e.to_string())?;
+        let mut message: super::domain::ChatMessageItem =
+            serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        message.id = row.id;
+        return Ok(MessageDto {
+            nonce: Some(nonce),
+            version: PAYLOAD_VERSION,
+            sequence: row.sequence.0,
+            revision: row.revision.0,
+            message,
+        });
+    }
     if row.payload_version.0 != PAYLOAD_VERSION || row.tombstone.0 != 0 {
         return Err("unsupported message payload version or tombstone".into());
     }

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id FROM pending_messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND nonce=?5",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pending_messages",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0f14ccd2b2d34b18e181c7861cd5483931a4453b92ba22d044ac586201efb1cb"
+}

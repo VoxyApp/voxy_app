@@ -31,8 +31,9 @@ pub async fn connect(url: String) -> Result<(QuicClient, QuicTransport)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lib_utils::test::tokio_target_test;
 
-    #[tokio::test]
+    #[tokio_target_test]
     async fn malformed_url_returns_invalid_input_without_connecting() {
         assert!(matches!(
             connect("not a URL".into()).await,

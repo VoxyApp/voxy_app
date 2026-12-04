@@ -1,13 +1,31 @@
 //! Browser-local actor using Crossfire bounded SPSC try endpoints only.
 //! No channel waits, blocking calls, Send futures, or Tokio runtime are required.
 use crate::message_server::web::{BrowserHistory, StartupOptions};
-use crate::message_server::{Before, ConversationId, Page};
+use crate::message_server::{Before, ConversationId, Page, PendingMessage, SendAck, SendMessage};
 use crossfire::{AsyncRx, AsyncTx, TryRecvError, TrySendError, spsc};
+use lib_protocol::identifiers::MessageId;
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 const QUEUE_CAPACITY: usize = 32;
+const DELIVERY_CAPACITY: usize = 65;
+
+#[derive(Debug)]
+pub enum DeliveryEvent {
+    Restored(Vec<PendingMessage>),
+    Persisted {
+        conversation: ConversationId,
+        nonce: MessageId,
+    },
+    Failed {
+        conversation: ConversationId,
+        nonce: MessageId,
+        error: String,
+    },
+    Accepted(SendAck),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitError {
@@ -33,6 +51,11 @@ pub struct RuntimeEvent {
 #[derive(Debug)]
 struct Driver {
     history: BrowserHistory,
+    sends: AsyncRx<spsc::Array<SendMessage>>,
+    delivery: AsyncTx<spsc::Array<DeliveryEvent>>,
+    restored: VecDeque<SendMessage>,
+    restore_cursor: String,
+    restore_done: bool,
     requests: AsyncRx<spsc::Array<Before>>,
     events: AsyncTx<spsc::Array<RuntimeEvent>>,
 }
@@ -42,9 +65,12 @@ struct State {
     idle: Option<Driver>,
     closed: bool,
     failure: Option<String>,
+    reserved: usize,
 }
 
 pub struct MessageRuntime {
+    sends: AsyncTx<spsc::Array<SendMessage>>,
+    delivery: AsyncRx<spsc::Array<DeliveryEvent>>,
     requests: AsyncTx<spsc::Array<Before>>,
     events: AsyncRx<spsc::Array<RuntimeEvent>>,
     pending: HashSet<Before>,
@@ -63,22 +89,85 @@ impl MessageRuntime {
         let history = BrowserHistory::ready(&options).await?;
         let (requests, receiver) = spsc::bounded_async(QUEUE_CAPACITY);
         let (sender, events) = spsc::bounded_async(QUEUE_CAPACITY);
-        Ok(Self {
+        let (sends, send_receiver) = spsc::bounded_async(QUEUE_CAPACITY);
+        let (delivery_sender, delivery) = spsc::bounded_async(DELIVERY_CAPACITY);
+        let runtime = Self {
+            sends,
+            delivery,
             requests,
             events,
             pending: HashSet::new(),
             state: Rc::new(RefCell::new(State {
                 idle: Some(Driver {
                     history,
+                    sends: send_receiver,
+                    delivery: delivery_sender,
+                    restored: VecDeque::new(),
+                    restore_cursor: String::new(),
+                    restore_done: false,
                     requests: receiver,
                     events: sender,
                 }),
                 closed: false,
                 failure: None,
+                reserved: 0,
             })),
             wake: Rc::new(wake),
-        })
+        };
+        runtime.kick();
+        Ok(runtime)
     }
+    fn kick(&self) {
+        let driver = self.state.borrow_mut().idle.take();
+        if let Some(driver) = driver {
+            js_sys::futures::spawn_local(run(
+                driver,
+                Rc::clone(&self.state),
+                Rc::clone(&self.wake),
+            ));
+        }
+    }
+
+    pub fn send_message(&mut self, request: SendMessage) -> Result<(), String> {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.closed {
+                return Err("message runtime closed".into());
+            }
+            if state.reserved + 2 > DELIVERY_CAPACITY {
+                return Err("message delivery queue full".into());
+            }
+            self.sends
+                .try_send(request)
+                .map_err(|error| error.to_string())?;
+            state.reserved += 2;
+        }
+        self.kick();
+        Ok(())
+    }
+
+    pub fn retry_message(&mut self, request: SendMessage) -> Result<(), String> {
+        self.send_message(request)
+    }
+
+    pub fn try_recv_delivery(&mut self) -> Result<Option<DeliveryEvent>, String> {
+        match self.delivery.try_recv() {
+            Ok(event) => {
+                self.state.borrow_mut().reserved -= 1;
+                self.kick();
+                Ok(Some(event))
+            }
+            Err(TryRecvError::Empty) if !self.state.borrow().closed => Ok(None),
+            Err(_) => Err(self
+                .state
+                .borrow()
+                .failure
+                .as_deref()
+                .unwrap_or("message runtime closed")
+                .to_owned()),
+        }
+    }
+
     pub fn request_repaint(&self) {
         (self.wake)();
     }
@@ -103,16 +192,7 @@ impl MessageRuntime {
             Err(TrySendError::Full(request)) => return Err(SubmitError::Full(request)),
             Err(TrySendError::Disconnected(request)) => return Err(SubmitError::Closed(request)),
         }
-        let driver = self.state.borrow_mut().idle.take();
-        if let Some(driver) = driver {
-            // Submission is synchronous; IndexedDB work must resume on the browser
-            // event loop without blocking egui or requiring a Send executor.
-            js_sys::futures::spawn_local(run(
-                driver,
-                Rc::clone(&self.state),
-                Rc::clone(&self.wake),
-            ));
-        }
+        self.kick();
         Ok(())
     }
     pub fn try_recv(&mut self) -> Result<Option<RuntimeEvent>, String> {
@@ -143,10 +223,100 @@ impl Drop for MessageRuntime {
         // An active transaction may still commit. Its task closes handles on return.
     }
 }
+fn fail(shared: &RefCell<State>, error: String) {
+    let mut state = shared.borrow_mut();
+    state.closed = true;
+    state.failure = Some(error);
+}
+
 async fn run(mut driver: Driver, shared: Rc<RefCell<State>>, wake: Rc<dyn Fn()>) {
     loop {
         if shared.borrow().closed {
+            let _ = driver.history.shutdown().await;
             return;
+        }
+        if !driver.restore_done
+            && driver.restored.is_empty()
+            && shared.borrow().reserved + 33 <= DELIVERY_CAPACITY
+        {
+            // Reserve before yielding: UI sends can reenter while IndexedDB is pending.
+            shared.borrow_mut().reserved += 33;
+            match driver.history.pending(&driver.restore_cursor).await {
+                Ok((pending, cursor)) => {
+                    driver.restore_done = pending.len() < 16;
+                    driver.restore_cursor = cursor;
+                    // Each restored send reserves Persisted plus one terminal event.
+                    shared.borrow_mut().reserved -= 32 - pending.len() * 2;
+                    driver
+                        .restored
+                        .extend(pending.iter().map(|p| p.request.clone()));
+                    if let Err(error) = driver.delivery.try_send(DeliveryEvent::Restored(pending)) {
+                        fail(
+                            &shared,
+                            format!("delivery completion invariant failed: {error}"),
+                        );
+                        wake();
+                        return;
+                    }
+                    wake();
+                }
+                Err(error) => {
+                    fail(&shared, error);
+                    wake();
+                    return;
+                }
+            }
+        }
+        let send = driver
+            .restored
+            .pop_front()
+            .or_else(|| driver.sends.try_recv().ok());
+        if let Some(request) = send {
+            let conversation = request.conversation;
+            let nonce = request.nonce;
+            let result = match driver.history.persist(&request).await {
+                Ok(()) => {
+                    if let Err(error) = driver.delivery.try_send(DeliveryEvent::Persisted {
+                        conversation,
+                        nonce,
+                    }) {
+                        fail(
+                            &shared,
+                            format!("delivery completion invariant failed: {error}"),
+                        );
+                        wake();
+                        return;
+                    }
+                    wake();
+                    driver.history.send(request).await
+                }
+                Err(error) => {
+                    shared.borrow_mut().reserved -= 1;
+                    Err(error)
+                }
+            };
+            if shared.borrow().closed {
+                let _ = driver.history.shutdown().await;
+                return;
+            }
+            let event = match result {
+                Ok(ack) => DeliveryEvent::Accepted(ack),
+                Err(error) => DeliveryEvent::Failed {
+                    conversation,
+                    nonce,
+                    error,
+                },
+            };
+            if let Err(error) = driver.delivery.try_send(event) {
+                fail(
+                    &shared,
+                    format!("delivery completion invariant failed: {error}"),
+                );
+                wake();
+                return;
+            }
+            wake();
+            continue;
         }
         let request = match driver.requests.try_recv() {
             Ok(request) => request,
@@ -158,6 +328,7 @@ async fn run(mut driver: Driver, shared: Rc<RefCell<State>>, wake: Rc<dyn Fn()>)
         };
         let result = driver.history.before(request).await;
         if shared.borrow().closed {
+            let _ = driver.history.shutdown().await;
             return;
         }
         if let Err(error) = driver.events.try_send(RuntimeEvent { request, result }) {

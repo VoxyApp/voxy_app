@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pending_messages(scope, kind, server_id, channel_id, nonce, payload, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(scope, kind, server_id, channel_id, nonce) DO UPDATE SET error=excluded.error WHERE pending_messages.payload=excluded.payload",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "21d8622800011cf7b68d87a419ee36810b38350db65e647d98932f3bdf902aff"
+}
