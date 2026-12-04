@@ -1,0 +1,23 @@
+cargo test -p app --features alloc-profiling headless_screens_alloc_report -- --nocapture
+
+=== HEADLESS ALLOCATION REPORT (debug) ===
+логин: 75 FPS (0.1ms) | 6900/s (1749.0KB/s) | frame: 92 (23879B, peak 92)
+регистрация: 75 FPS (0.2ms) | 8700/s (2187.5KB/s) | frame: 116 (29866B, peak 116)
+тотп: 75 FPS (0.1ms) | 5775/s (1306.3KB/s) | frame: 77 (17836B, peak 77)
+главный (без чата): 75 FPS (0.4ms) | 15300/s (3371.0KB/s) | frame: 204 (46025B, peak 204)
+открытый чат: 75 FPS (7.4ms) | 167850/s (50811.3KB/s) | frame: 2238 (693743B, peak 10562)
+открыты 2 чата (split): 63 FPS (15.9ms) | 268300/s (76949.5KB/s) | frame: 4261 (1251403B, peak 13497)
+открыты 2 чата (вкладки): 60 FPS (16.6ms) | 252569/s (63333.9KB/s) | frame: 4196 (1077435B, peak 4220)
+открыты 2 чата (вертикальный split): 25 FPS (39.9ms) | 251026/s (63185.8KB/s) | frame: 10027 (2584474B, peak 10051)
+
+cargo test -p app -r --features alloc-profiling headless_screens_alloc_report -- --nocapture
+
+=== HEADLESS ALLOCATION REPORT (release) ===
+логин: 75 FPS (0.1ms) | 9450/s (2710.4KB/s) | frame: 126 (37006B, peak 135)
+регистрация: 75 FPS (0.1ms) | 11700/s (3140.8KB/s) | frame: 156 (42883B, peak 413)
+тотп: 75 FPS (0.0ms) | 7650/s (1944.1KB/s) | frame: 102 (26544B, peak 102)
+главный (без чата): 75 FPS (0.1ms) | 17175/s (4472.0KB/s) | frame: 229 (61058B, peak 229)
+открытый чат: 75 FPS (1.4ms) | 165375/s (60536.3KB/s) | frame: 2205 (826522B, peak 10260)
+открыты 2 чата (split): 75 FPS (2.5ms) | 315600/s (99415.3KB/s) | frame: 4208 (1357350B, peak 11404)
+открыты 2 чата (вкладки): 75 FPS (2.4ms) | 321450/s (90470.5KB/s) | frame: 4286 (1235224B, peak 4362)
+открыты 2 чата (вертикальный split): 75 FPS (5.6ms) | 767925/s (216608.3KB/s) | frame: 10239 (2957425B, peak 10295)

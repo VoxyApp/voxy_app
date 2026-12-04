@@ -1,10 +1,3 @@
-use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, Response,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
-};
-use voxy_dock::ComponentCx;
-
-use crate::voxy_ui::app::registry::{AppEnvState, SLOT_DOCK};
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::components::{VoxyButton, voxy_presence_avatar, voxy_status_tag};
 use crate::voxy_ui::theme::Palette;
@@ -12,53 +5,23 @@ use crate::voxy_ui::{
     ChatPreview, ChatTab, ChatsScreenState, ConvKey, DataManager, MessageAttachment, MessageView,
     PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind, VoxyTheme,
 };
-
-#[inline]
-fn chats_slot_height(cx: &ComponentCx<'_, '_, AppEnvState<'_>>) -> f32 {
-    let has_embedded = cx
-        .env
-        .world
-        .embed_space(cx.host.id, SLOT_DOCK)
-        .and_then(|sp| cx.env.world.tree(sp))
-        .is_some_and(|t| !t.is_empty());
-
-    if has_embedded {
-        172.0
-    } else if cx.env.world.is_dragging() {
-        68.0
-    } else {
-        0.0
-    }
-}
-
-fn render_chats_embed_slot(
-    ui: &mut Ui,
-    cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
-    slot_rect: Rect,
-) {
-    if !slot_rect.is_positive() {
-        return;
-    }
-    let mut slot_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(("chats_slot_box", cx.host.id))
-            .max_rect(slot_rect)
-            .layout(Layout::top_down(Align::LEFT)),
-    );
-    slot_ui.set_clip_rect(slot_rect);
-    cx.embed(&mut slot_ui, SLOT_DOCK);
-}
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 
 pub fn show_chat_list_column(
     ui: &mut Ui,
-    cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    host_id: u32,
+    slot_height: f32,
     theme: &VoxyTheme,
     is_narrow: bool,
-) {
+) -> (Rect, Rect, Rect) {
     voxy_common::alloc_scope!("chat::list_col");
     {
-        let app = &mut cx.env.state.app;
-        super::popups::show_active_call_top_pill(ui, &mut app.chats, &mut app.data, theme);
+        super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
         ui.horizontal(|ui| {
             ui.label(
@@ -80,22 +43,21 @@ pub fn show_chat_list_column(
                     theme.text_primary,
                 );
                 if s_resp.clicked() {
-                    app.chats.requested_search_context = Some(SearchContext::ChatList);
+                    state.requested_search_context = Some(SearchContext::ChatList);
                     let cr = ui.clip_rect();
-                    app.data.ui().popup_context_rect =
-                        Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                    dm.ui().popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
                 }
             });
         });
 
         ui.add_space(8.0);
-        super::list_items::show_filter_tabs(ui, &mut app.chats, theme);
+        super::list_items::show_filter_tabs(ui, state, theme);
         ui.add_space(8.0);
     }
 
     let col_rect = ui.available_rect_before_wrap();
     let nav_h = 64.0;
-    let slot_h = chats_slot_height(cx).min((col_rect.height() - nav_h - 90.0).max(0.0));
+    let slot_h = slot_height.min((col_rect.height() - nav_h - 90.0).max(0.0));
 
     let nav_y = (col_rect.max.y - nav_h).max(col_rect.min.y);
     let slot_top_y = (nav_y - slot_h).max(col_rect.min.y);
@@ -110,35 +72,34 @@ pub fn show_chat_list_column(
     if list_rect.is_positive() {
         let mut list_ui = ui.new_child(
             egui::UiBuilder::new()
-                .id_salt(("chats_list_region", cx.host.id))
+                .id_salt(("chats_list_region", host_id))
                 .max_rect(list_rect)
                 .layout(Layout::top_down(Align::Min)),
         );
         list_ui.set_clip_rect(list_rect);
 
-        let app = &mut cx.env.state.app;
-        let state = &mut app.chats;
-        let dm = &mut app.data;
         ScrollArea::vertical()
             .id_salt(("chats_sidebar_scroll", list_ui.id()))
             .auto_shrink([false, false])
             .show(&mut list_ui, |ui| {
                 let mut clicked_id = None;
 
-                let filtered: Vec<&ChatPreview> = dm
-                    .chats()
-                    .chats
+                let active_filter = state.active_filter;
+                let chats = &dm.chats().chats;
+                let matches_filter = |c: &&ChatPreview| match active_filter {
+                    ChatTab::All => true,
+                    other => c.category == other,
+                };
+                let pinned = chats.iter().filter(matches_filter).filter(|c| c.pinned);
+                let mut regular = chats
                     .iter()
-                    .filter(|c| match state.active_filter {
-                        ChatTab::All => true,
-                        other => c.category == other,
-                    })
-                    .collect();
+                    .filter(matches_filter)
+                    .filter(|c| !c.pinned)
+                    .peekable();
+                let mut had_pinned = false;
 
-                let pinned: Vec<&&ChatPreview> = filtered.iter().filter(|c| c.pinned).collect();
-                let regular: Vec<&&ChatPreview> = filtered.iter().filter(|c| !c.pinned).collect();
-
-                for chat in &pinned {
+                for chat in pinned {
+                    had_pinned = true;
                     if super::list_items::show_chat_row(
                         ui,
                         chat,
@@ -151,7 +112,7 @@ pub fn show_chat_list_column(
                     }
                 }
 
-                if !pinned.is_empty() && !regular.is_empty() {
+                if had_pinned && regular.peek().is_some() {
                     ui.add_space(6.0);
                     let (sep_rect, _) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
@@ -187,39 +148,21 @@ pub fn show_chat_list_column(
             });
     }
 
-    if slot_h > 0.0 {
-        render_chats_embed_slot(ui, cx, slot_rect);
-    }
-
-    if nav_rect.is_positive() {
-        let mut nav_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("chats_nav_region", cx.host.id))
-                .max_rect(nav_rect)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        nav_ui.set_clip_rect(nav_rect);
-        super::list_items::show_floating_bottom_nav(
-            &mut nav_ui,
-            &mut cx.env.state.app.chats,
-            theme,
-        );
-    }
-
-    // Занимаем всю высоту колонки, чтобы родительский layout знал конечный размер
-    let _ = ui.allocate_rect(col_rect, Sense::hover());
+    (slot_rect, nav_rect, col_rect)
 }
 
 pub fn show_servers_list_column(
     ui: &mut Ui,
-    cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    _host_id: u32,
+    slot_height: f32,
     theme: &VoxyTheme,
     is_narrow: bool,
-) {
+) -> (Rect, Rect, Rect) {
     voxy_common::alloc_scope!("chat::servers_col");
     {
-        let app = &mut cx.env.state.app;
-        super::popups::show_active_call_top_pill(ui, &mut app.chats, &mut app.data, theme);
+        super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
         ui.horizontal(|ui| {
             ui.label(
@@ -229,9 +172,9 @@ pub fn show_servers_list_column(
                     .color(theme.text_highlight),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if app.data.server().server_list_collapsed {
+                if dm.server().server_list_collapsed {
                     if ui.add(VoxyButton::new("Список").ghost().small()).clicked() {
-                        app.data.server().server_list_collapsed = false;
+                        dm.server().server_list_collapsed = false;
                     }
                 }
                 let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
@@ -246,10 +189,9 @@ pub fn show_servers_list_column(
                     theme.text_primary,
                 );
                 if s_resp.clicked() {
-                    app.chats.requested_search_context = Some(SearchContext::Servers);
+                    state.requested_search_context = Some(SearchContext::Servers);
                     let cr = ui.clip_rect();
-                    app.data.ui().popup_context_rect =
-                        Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
+                    dm.ui().popup_context_rect = Some([cr.min.x, cr.min.y, cr.max.x, cr.max.y]);
                 }
             });
         });
@@ -259,7 +201,7 @@ pub fn show_servers_list_column(
 
     // Фиксируем геометрию колонки ДО body, пока курсор в начале
     let col_rect = ui.available_rect_before_wrap();
-    let slot_h = chats_slot_height(cx);
+    let slot_h = slot_height;
     let nav_bar_height = 66.0;
 
     let nav_y = (col_rect.max.y - nav_bar_height).max(col_rect.min.y);
@@ -276,9 +218,6 @@ pub fn show_servers_list_column(
         Vec2::new(ui.available_width(), body_h),
         Layout::top_down(Align::Min),
         |ui| {
-            let app = &mut cx.env.state.app;
-            let state = &mut app.chats;
-            let dm = &mut app.data;
             if !dm.server().server_list_collapsed {
                 ScrollArea::vertical()
                     .id_salt(("servers_full_list_scroll", ui.id()))
@@ -639,25 +578,7 @@ pub fn show_servers_list_column(
         },
     );
 
-    render_chats_embed_slot(ui, cx, slot_rect);
-
-    if nav_rect.is_positive() {
-        let mut nav_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("servers_nav_region", cx.host.id))
-                .max_rect(nav_rect)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        nav_ui.set_clip_rect(nav_rect);
-        super::list_items::show_floating_bottom_nav(
-            &mut nav_ui,
-            &mut cx.env.state.app.chats,
-            theme,
-        );
-    }
-
-    // Занимаем всю высоту колонки, чтобы родительский layout знал конечный размер
-    let _ = ui.allocate_rect(col_rect, Sense::hover());
+    (slot_rect, nav_rect, col_rect)
 }
 
 pub fn show_server_channel_dialog_column(

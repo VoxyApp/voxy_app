@@ -1,4 +1,4 @@
-use crate::voxy_ui::app::bench::{BenchReport, scenario};
+use crate::voxy_ui::app::bench::{scenario, BenchReport};
 
 pub struct BenchAllocState {
     pub idx: usize,

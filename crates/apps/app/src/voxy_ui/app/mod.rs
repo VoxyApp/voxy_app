@@ -169,6 +169,8 @@ pub struct VoxyApp {
     pub(crate) registry: ComponentRegistry<registry::AppEnvState<'static>>,
     pub(crate) pending_dock_events: Vec<DockEvent>,
     pub(crate) media: MediaController,
+    #[cfg(not(target_arch = "wasm32"))]
+    message_shutdown: Option<crossfire::oneshot::TxOneshot<Result<(), String>>>,
 
     #[cfg(feature = "alloc-profiling")]
     pub(crate) alloc_hud: voxy_common::components::hud::AllocHudState,
@@ -191,6 +193,24 @@ fn remove_all_voice_tabs(dock: &mut DockWorld) {
 }
 
 impl VoxyApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn attach_message_runtime(
+        &mut self,
+        runtime: crate::message_runtime::MessageRuntime,
+        shutdown: crossfire::oneshot::TxOneshot<Result<(), String>>,
+    ) {
+        self.state.data.attach_message_runtime(runtime);
+        self.message_shutdown = Some(shutdown);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn attach_browser_message_runtime(
+        &mut self,
+        runtime: crate::message_runtime::MessageRuntime,
+    ) {
+        self.state.data.attach_message_runtime(runtime);
+    }
+
     pub fn new(cc: &eframe::CreationContext, address: String) -> Self {
         Self::new_with_ctx(&cc.egui_ctx, address)
     }
@@ -217,6 +237,8 @@ impl VoxyApp {
             registry,
             pending_dock_events: Vec::new(),
             media: MediaController::spawn(address),
+            #[cfg(not(target_arch = "wasm32"))]
+            message_shutdown: None,
 
             #[cfg(feature = "alloc-profiling")]
             alloc_hud: voxy_common::components::hud::AllocHudState::default(),
@@ -239,7 +261,32 @@ impl VoxyApp {
         app
     }
 
+    fn disconnect_media(&mut self) {
+        self.media.disconnect_audio();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.media.disconnect_camera();
+            self.state.camera.detach();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.media.disconnect_screen();
+            // Drop attached screen views and any in-progress picker together.
+            self.state.screen = ScreenUiState::new();
+        }
+    }
+
+    fn logout(&mut self) {
+        self.disconnect_media();
+        self.state.pending_nav = None;
+        self.state.data.logout();
+        self.state.auth_screen = AppScreen::Login;
+    }
+
     pub fn tick_logic(&mut self, ctx: &egui::Context) {
+        self.state
+            .data
+            .tick_message_runtime(ctx.cumulative_frame_nr());
         #[cfg(feature = "alloc-profiling")]
         self.alloc_hud.begin_frame(ctx.input(|i| i.time));
 
@@ -380,14 +427,7 @@ impl VoxyApp {
         if self.state.data.close_voice_tab_requested() {
             self.state.data.set_close_voice_tab_requested(false);
             self.state.data.end_call();
-            self.media.disconnect_audio();
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.media.disconnect_camera();
-                self.state.camera.detach();
-            }
-            #[cfg(target_os = "linux")]
-            self.media.disconnect_screen();
+            self.disconnect_media();
             remove_all_voice_tabs(&mut self.dock);
         }
 
@@ -411,8 +451,7 @@ impl VoxyApp {
                                 .add(VoxyButton::new("Выйти из аккаунта").danger())
                                 .clicked()
                             {
-                                self.state.data.logout();
-                                self.state.auth_screen = AppScreen::Login;
+                                self.logout();
                                 ui.close_kind(egui::UiKind::Menu);
                             }
                         });
@@ -550,21 +589,17 @@ impl VoxyApp {
                                         }
                                     }
                                 }
-                                CallBannerAction::Disconnect => {
-                                    self.media.disconnect_audio();
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    {
-                                        self.media.disconnect_camera();
-                                        self.state.camera.detach();
-                                    }
-                                    #[cfg(target_os = "linux")]
-                                    self.media.disconnect_screen();
-                                }
+                                CallBannerAction::Disconnect => self.disconnect_media(),
                             }
                         }
                     }
                 });
             });
+        }
+
+        if !self.state.data.is_logged_in() {
+            ctx.request_repaint();
+            return;
         }
 
         let bg_col = crate::voxy_ui::theme::VoxyTheme::current(ui).bg_canvas;
@@ -872,12 +907,7 @@ impl VoxyApp {
             ScreenNavAction::CloseScreen(screen) => {
                 if screen == AppScreen::Voice {
                     self.state.data.end_call();
-                    self.media.disconnect_audio();
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        self.media.disconnect_camera();
-                        self.state.camera.detach();
-                    }
+                    self.disconnect_media();
                     remove_all_voice_tabs(&mut self.dock);
                 } else {
                     let target = registry::ref_from_screen(&screen);
@@ -891,6 +921,13 @@ impl VoxyApp {
 }
 
 impl eframe::App for VoxyApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(sender) = self.message_shutdown.take() {
+            self.state.data.shutdown_message_runtime(sender);
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.tick_logic(ctx);
     }

@@ -234,6 +234,43 @@ async fn invalid_batch_is_atomic_and_oversize_retains_ownership() {
 }
 
 #[tokio::test]
+async fn invalid_tombstones_return_the_owned_batch_without_writing() {
+    let mut cache = start(DatabaseLocation::Memory, SCOPE).await;
+    for tombstone in [-1, 2, i64::MIN, i64::MAX] {
+        let mut invalid = message(2, 2, 1, false, b"invalid");
+        invalid.tombstone = Tombstone(tombstone);
+        let messages = vec![message(1, 1, 1, false, b"valid"), invalid];
+        let expected = messages.clone();
+        match cache.try_submit(Request {
+            id: 8,
+            command: Command::Write {
+                conversation: CHAT,
+                messages,
+            },
+        }) {
+            Err(SubmitError::Invalid {
+                request:
+                    Request {
+                        id: 8,
+                        command:
+                            Command::Write {
+                                conversation,
+                                messages,
+                            },
+                    },
+                error: StorageError::Invalid(_),
+            }) => {
+                assert_eq!(conversation, CHAT);
+                assert_eq!(messages, expected);
+            }
+            other => panic!("unexpected submission result: {other:?}"),
+        }
+        assert!(page(&mut cache, CHAT, None, 2).await.is_empty());
+    }
+    execute(&mut cache, 3, Command::Shutdown).await.unwrap();
+}
+
+#[tokio::test]
 async fn queue_full_and_closed_return_requests() {
     // Current-thread runtime cannot start the worker until this task yields.
     let mut cache = MessageCache::start(DatabaseLocation::Memory, SCOPE, 42, 1).unwrap();

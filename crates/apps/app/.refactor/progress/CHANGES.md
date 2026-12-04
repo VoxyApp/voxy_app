@@ -1,85 +1,37 @@
-# Изменения implementation-среза
+# Consolidated implementation history
 
-Дата: 2026-12-04.
+Date: 2026-12-04. This is the single resume history, replacing duplicate step notes and obsolete patch scripts. Current requirements are in [../current](../current/README.md); current results are in [VALIDATION](VALIDATION.md).
 
-## Реализовано
+| Stage                       | Meaningful change / supersession                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Initial safety              | Media command/results moved to bounded Crossfire with Full/Closed retry, stop-before-start, generation/stale result guards, worker abort and typed URL errors. Ten-view shared-record/height invalidation and immutable old-snapshot regressions added. Existing lib_bus gained explicit Block/DropNewest/Disconnect policy, preserving default Block; storage is not claimed to use bus fanout.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| L1 ownership                | MessageViewStore became the private owner of masters/views/history; chat/server stores stopped competing for payloads. Behavioral DataManager API and borrowed reads retained. Ten chat/channel panes, collision isolation and shared records tested.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| SQLx foundation             | Existing lib_sqlx gained backend-aware Executor methods and scoped repository capabilities. Trusted scope construction is a capability boundary, not authorization/RLS. Raw library APIs remain for compatibility and must not be handed to UI. SQLite fixtures cover isolation and transaction reborrow.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Native L2                   | Separate scoped worker with bounded queues, ready/error, revision/tombstone guards, keyset paging, transactions, flush/shutdown and strict corrupt/oversize validation. Temporary runtime message SQL was replaced with checked generated revision operations; a later commit removed app-specific revision logic from the generic macro, leaving specialized app queries temporarily runtime again.                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Checked SQL correction      | Actual app upsert/page now use query!/query_as!, strict fixed-width decode and pre-submit tombstone 0/1 validation; exact offline metadata regenerated from disposable migrations DB. The final implementation does not restore a generic app-specific revisioned macro. Consuming payload conversion is not universally zero-copy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Startup                     | StartupConfig recovery/reset-client/reset-server/data-dir policy and fixed-file preflight added, then wired by parent before DB open. Separate client.sqlite/server.sqlite; combined reset is non-atomic and requires no concurrent DB user. Browser query namespace/reset policy later added.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Native vertical slice       | Separate message_server domain/DTO/generator/cache boundary and persistent fake L3; 60-message windows, 75 ms delay, generate only missing rows, commit before response. Runtime checks client coverage, falls back to server, caches before publication, deduplicates accepted cursors and applies at most four completions per frame. Attached store disables local history generation.                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Runtime follow-up           | Shutdown is store-owned with acknowledgement; production runtime extraction removed. Common L1 supports native/browser, tick uses cumulative frame identity, completion wakes replace busy pending repaint, and exhausted apply budget reschedules. Default/headless constructor retains legacy demo mock.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Browser                     | Separate persistent IndexedDB client/server, real transaction completion acknowledgements, row/page/scope validation, reset/recovery/errors, local futures and bounded Crossfire endpoints. Browser trait uses local execution rather than unsafe Send; no AudioWorklet DB. Startup is wired to WebRunner; direct Promise extern APIs return/await `js_sys::Promise`; no direct wasm-bindgen-futures dependency or manual JsFuture wrapper. Full WASM check/build, Trunk packaging and actual Chrome smoke pass.                                                                                                                                                                                                                                                                                                        |
+| UI/media                    | Registry owns dock geometry/embed callback; screen columns use borrowed state, and pinned/regular lists use two passes instead of temporary Vecs. Logout/leave share disconnect; SFU session closes after all rigs and pending commands disappear. Blocked serial startup can still delay stop; no gateway implemented.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Startup test promotion      | Root progress follow-up merged here: src/config.rs registers src/config_tests.rs. The real app suite now contains eight native startup tests, replacing the seven-test isolated progress harness. --demo-screens is accepted only with alloc-profiling; UI still reads the option itself. No additional CLI/help behavior or reset policy was introduced.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Final validation follow-up  | Native build/check/all-targets PASS; app tests 86 PASS after Crossfire startup; service_framework tests 63 PASS with `lib_transport/rustls_ring,lib_transport/quic`; full WASM Cargo check/build PASS; Trunk packaging PASS; native SQLite integrity + WM_CLOSE exit 0 PASS; actual Chrome WebRunner smoke PASS with crossOriginIsolated, canvas, two IndexedDB databases and no startup errors. Native app deslop is 0. WASM app deslop has one measured shallow-components target, but no comparable WASM baseline exists, so it is not called a new violation. Strict app clippy still fails on unrelated dependencies. SharedStr RemoteHistory errors and borrowed static logging are recorded as implementation facts, not performance measurements. Parent is repeating final checks after the last await change. |
+| Documentation consolidation | User explicitly authorized replacing frozen analysis. Requirements/limitations from newer plans, old supplemental requirements, approvals, session result and root startup follow-up merged into current/ and this progress tree. Original performance/structural and selected successful/failing command evidence preserved in evidence/. Stale generated analysis, superseded step instructions/log duplicates and one-shot source-patching scripts removed.                                                                                                                                                                                                                                                                                                                                                          |
 
-### 1. Media lifecycle safety
+## Startup tests preserved in source
 
-Files:
+`src/config_tests.rs` remains registered by `src/config.rs`; neither is edited here. Coverage includes default recovery byte/sidecar preservation, client reset preserving server bytes, server reset removing both sets in either flag order, repeated reset, unrelated/nested file preservation, directory creation, invalid arguments, non-regular-entry preflight and typed I/O errors. Feature/no-feature --demo-screens behavior is in the actual app tests. The standalone `.refactor/progress/startup_tests.rs` and harness were obsolete copies and were removed, not the live source tests.
 
-- `src/media/controller.rs`
-- `src/media/connection.rs`
-- `Cargo.toml` / `Cargo.lock`
+## Final runtime boundaries
 
-Согласно [MESSAGE_STORAGE_PLAN.md:125–160](../this/MESSAGE_STORAGE_PLAN.md#L125) и media lifecycle section [REFACTOR_PLAN.md:35–38](../this/REFACTOR_PLAN.md#L35):
+Small native/web helpers in `src/startup` keep main minimal. Workspace channel/oneshot uses migrated to Crossfire, including service_framework; Tower `ServiceExt::oneshot` is not a channel and remains unchanged. `RemoteHistory` errors share `SharedStr` payloads for fanout; static logging remains borrowed without allocation. No direct `wasm-bindgen-futures` dependency or manual `JsFuture` wrapper remains; extern functions return `Result<js_sys::Promise, JsValue>` and await the returned Promise directly.
 
-- tokio mpsc controller queues заменены на bounded crossfire async queues;
-- full queue сохраняет pending disable/enable и retry выполняется из `poll()`;
-- stop сохраняется перед следующим start при полном command queue;
-- generation tokens не позволяют поздним Ready/Failed resurrect старый pipeline;
-- stop очищает pending video streams;
-- closed command/update channels переводят requests/status в безопасное состояние;
-- controller drop aborts worker;
-- malformed media URL возвращает `Error::Io(InvalidInput)`, production `unwrap()` убран;
-- добавлены device-free lifecycle tests.
+## Historical evidence retained
 
-Ограничение: abort не прерывает произвольный синхронный blocking call внутри уже выполняемого worker до возврата управления runtime; это отдельно отмечено в agent validation.
+- [Original performance report](evidence/performance-before-opt.txt) and [early allocation test log](evidence/early-app-alloc-tests.txt): distinct workloads, neither is a measured before/after speedup.
+- [Bus tests](evidence/early-bus-tests.txt): initial four-policy regressions.
+- [SQLx preparation](evidence/sqlx-slice-prepare.log), [storage tests](evidence/sqlx-slice-storage-tests.log), [clippy blocker](evidence/sqlx-slice-clippy.log): intermediate app SQL correction, not final 86-test/full-clippy proof.
+- Initial and re-audit structural baselines are indexed in [VALIDATION](VALIDATION.md).
+- [smoke-followup.txt](evidence/smoke-followup.txt) preserves native SQLite integrity/graceful exit and actual packaged Chrome startup evidence.
 
-### 2. Message view correctness for shared records and ten panes
-
-Files:
-
-- `src/voxy_ui/messages.rs`
-- `src/voxy_ui/data_manager/store/message_view.rs`
-- `src/voxy_ui/data_manager/tests.rs`
-
-Согласно [MESSAGE_STORAGE_PLAN.md:5–51](../this/MESSAGE_STORAGE_PLAN.md#L5) и [MESSAGE_STORAGE_PLAN.md:238–252](../this/MESSAGE_STORAGE_PLAN.md#L238):
-
-- `HeightCache::invalidate(id)` удаляет только устаревшее измерение и корректирует sum;
-- message update инвалидирует высоту во всех view той же conversation перед обновлением window;
-- тестирует 10 views одной conversation;
-- тестирует shared `Arc` record identity и независимый window state;
-- тестирует immutable old snapshot после edit;
-- тестирует, что все 10 views получают новую message revision и повторное измерение.
-
-Это не реализует ещё L1/L2/L3 manager: текущий DataManager и `Master` пока остаются рабочим owner до отдельной migration boundary.
-
-### 3. Existing one-to-many bus overflow policy
-
-Files:
-
-- `crates/libs/lib_bus/src/kind.rs`
-- `crates/libs/lib_bus/src/lib.rs`
-- `crates/libs/lib_bus/src/publisher.rs`
-
-Согласно пользовательскому требованию переиспользовать bus и [MESSAGE_STORAGE_PLAN.md:125–160](../this/MESSAGE_STORAGE_PLAN.md#L125):
-
-- добавлен `OverflowPolicy::{Block, DropNewest, Disconnect}`;
-- default `Block` сохраняет прежнюю lossless/backpressure semantics;
-- `DropNewest` не удаляет subscriber и сохраняет buffered event;
-- `Disconnect` удаляет lagging subscriber при Full;
-- closed receiver автоматически удаляется из publisher;
-- publisher продолжает работать для остальных subscribers;
-- payload в тестах использует `Arc`, проверяя shared ownership без deep clone;
-- добавлены 4 unit tests.
-
-Пока message storage не подключён к этой шине. Это намеренно: сначала зафиксирована политика, затем отдельным шагом будет adapter `MessageStore` → publisher, чтобы не смешивать bus API migration и L2/L3 persistence.
-
-## Не реализовано в этом срезе
-
-- L1 `MessageStore` как отдельный production owner;
-- L2 SQLite adapter из `three_layer`;
-- L3 QUIC history stream;
-- request dedup/cursors/revisions для storage;
-- 10-pane UI migration (тесты готовят контракт, но текущий UI ещё использует существующий DataManager);
-- durable outbox;
-- устранение `app ↔ screens` module cycle;
-- secondary UI allocations/search/geometry optimizations;
-- CRDT/OT и collaboration activities.
-
-Причина: это существенные изменения ownership/protocol и требуют отдельных contract tests до миграции. Источник порядка: [MESSAGE_STORAGE_PLAN.md:197–215](../this/MESSAGE_STORAGE_PLAN.md#L197).
-
-## Инструментальные скрипты журнала
-
-`extend_bus.py` и `test_bus.py` — одноразовые scripts, которыми применялся patch/tests для `lib_bus`. Они сохранены в progress как traceability artifacts; production code находится только в перечисленных Rust/Cargo files.
+No source/Cargo changes, deletions, allowlist growth, branch or commit were made by this documentation follow-up. Parent is repeating checks/smoke after the final direct-await change. No commit was created and parent will not commit without explicit authorization.

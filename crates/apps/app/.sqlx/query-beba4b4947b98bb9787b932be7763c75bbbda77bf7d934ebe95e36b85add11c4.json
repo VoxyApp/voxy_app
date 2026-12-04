@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO messages (scope, kind, server_id, channel_id, message_id, sequence, revision, tombstone, payload_version, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(scope, kind, server_id, channel_id, message_id) DO UPDATE SET sequence=excluded.sequence, revision=excluded.revision, tombstone=excluded.tombstone, payload_version=excluded.payload_version, payload=excluded.payload WHERE (messages.tombstone = 0 OR excluded.tombstone = 1) AND (excluded.revision > messages.revision OR (excluded.revision = messages.revision AND (excluded.tombstone, excluded.payload_version, excluded.payload, excluded.sequence) > (messages.tombstone, messages.payload_version, messages.payload, messages.sequence)))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "beba4b4947b98bb9787b932be7763c75bbbda77bf7d934ebe95e36b85add11c4"
+}

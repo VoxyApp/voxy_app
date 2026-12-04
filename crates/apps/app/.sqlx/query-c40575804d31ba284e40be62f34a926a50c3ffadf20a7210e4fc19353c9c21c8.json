@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "WITH page AS MATERIALIZED (SELECT * FROM \"messages\" WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND (?5 IS NULL OR (sequence, message_id) < (?5, ?6)) ORDER BY sequence DESC, message_id DESC LIMIT ?7) SELECT message_id AS \"message_id!\", sequence AS \"sequence!\", revision AS \"revision!\", tombstone AS \"tombstone!\", payload_version AS \"payload_version!\", length(payload) AS \"payload_bytes!: i64\", typeof(payload) AS \"payload_type!: String\", CASE WHEN length(payload) <= ?8 AND (SELECT total(length(payload)) FROM page) <= ?9 THEN payload ELSE X'' END AS \"payload!: Vec<u8>\" FROM page ORDER BY sequence DESC, message_id DESC",
+  "query": "WITH page AS MATERIALIZED (SELECT * FROM messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND (?5 IS NULL OR (sequence, message_id) < (?5, ?6)) ORDER BY sequence DESC, message_id DESC LIMIT ?7) SELECT message_id AS \"message_id!: _\", sequence AS \"sequence!\", revision AS \"revision!\", tombstone AS \"tombstone!\", payload_version AS \"payload_version!\", length(payload) AS \"payload_bytes!: i64\", typeof(payload) AS \"payload_type!: String\", CASE WHEN length(payload) <= ?8 AND (SELECT total(length(payload)) FROM page) <= ?9 THEN payload ELSE X'' END AS \"payload!: Vec<u8>\" FROM page ORDER BY sequence DESC, message_id DESC",
   "describe": {
     "columns": [
       {
-        "name": "message_id!",
+        "name": "message_id!: _",
         "ordinal": 0,
         "type_info": "Blob",
         "origin": {
@@ -91,5 +91,5 @@
       true
     ]
   },
-  "hash": "2bc424ffcaeb15d5ed3748277152157f05b2be2194fd36c24ac589375a2cc54f"
+  "hash": "c40575804d31ba284e40be62f34a926a50c3ffadf20a7210e4fc19353c9c21c8"
 }

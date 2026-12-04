@@ -1,4 +1,4 @@
-﻿// region:    --- Modules
+// region:    --- Modules
 
 // -- Modules
 
@@ -15,7 +15,13 @@ pub(crate) mod media;
 pub mod voxy_ui;
 
 // -- Flatten
-pub use config::service_config;
+pub use config::{StartupConfig, StartupError, StartupMode, StartupPaths, service_config};
+#[cfg(not(target_arch = "wasm32"))]
+pub mod message_runtime;
+#[cfg(target_arch = "wasm32")]
+#[path = "message_runtime/web.rs"]
+pub mod message_runtime;
+pub mod message_server;
 pub use error::{Error, Result};
 
 // -- Global allocator for allocation tracking (active in debug builds and when alloc-profiling feature is enabled)

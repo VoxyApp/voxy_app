@@ -1,55 +1,55 @@
-# Validation — критический implementation-срез
+# Validation and evidence index
 
-Дата: 2026-12-04. Read-only source docs `.refactor/this` не изменялись. Allowlist не менялся. Commits/branches не создавались.
+Updated 2026-12-04 with parent-reported completed checks and recorded smoke evidence. This documentation pass did not rerun Cargo or smoke. Full native and WASM checks/builds now pass; the earlier 120-second WASM timeout is superseded, not a current blocker. Parent is repeating final checks/smoke after the last direct-Promise-await change; that repeat is not claimed complete here. Strict app clippy remains red, so full green Definition of Done is not claimed.
 
-## Результаты
+## Latest reported application results
 
-| Команда | Результат |
-|---|---|
-| `cargo test -p lib_bus --offline --lib` | PASS: 4 tests |
-| `cargo test -p lib_bus --offline` | PASS: 4 unit tests, 0 doc tests; `bus-tests.txt` |
-| `cargo test -p app --offline --lib` | PASS: 50 tests; `app-tests.txt` |
-| `cargo test -p app --offline --features alloc-profiling --lib` | PASS: 51 tests, включая headless allocation report; `app-alloc-tests.txt` |
-| `cargo clippy -p app --offline --all-targets -- -D warnings` | FAIL на existing `lib_sqlx_core::as_db(self)` wrong_self_convention; `clippy-app.txt` |
-| `cargo clippy -p lib_bus --offline --all-targets -- -D warnings` | FAIL на той же dependency diagnostic |
-| `cargo clippy -p lib_bus --offline --all-targets --no-deps -- -D warnings` | FAIL на существующих `_ = response_tx.send(...)` в coordinator.rs:344,386, let_unit_value; `clippy-bus.txt` |
-| `deslop-please app --allow .deslop-please.allow --lang rust --json` | Один existing app/screens cycle; `deslop-app.json` |
-| `deslop-please lib_bus --allow .deslop-please.allow --lang rust --json` | wide-directory crates/libs (17 directories), вне patch; baseline command/publisher cycle подавлен frozen allowlist |
-| `deslop-please --lang rust --json` | Выполнен, workspace debt остаётся; `deslop-workspace.json` |
-| `git diff --check` | PASS, только warnings LF/CRLF, без whitespace errors |
-| `git diff --name-only -- crates/apps/app/.refactor/this` | Пусто: исходные документы не изменены |
+| Check                                                                       | Result and scope                                                                                                                                                                                                                      |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native app Cargo build and check, including all-targets                     | PASS. Native all-targets does not mean every platform target.                                                                                                                                                                         |
+| App tests after Crossfire startup integration                               | **86 PASS**.                                                                                                                                                                                                                          |
+| service_framework tests with `lib_transport/rustls_ring,lib_transport/quic` | **63 PASS**.                                                                                                                                                                                                                          |
+| Full app `wasm32-unknown-unknown` Cargo check                               | **PASS**, superseding the earlier dependency-build timeout.                                                                                                                                                                           |
+| Full app `wasm32-unknown-unknown` Cargo build                               | **PASS**. Not merely an isolated harness check.                                                                                                                                                                                       |
+| Trunk packaging                                                             | **PASS**: `trunk build --locked --skip-version-check --dist target/smoke/web-dist`. The offline attempt lacked the cached wasm-bindgen tool; the subsequent download-enabled retry succeeded.                                         |
+| Native application smoke                                                    | **PASS**: actual current root-target executable launched, both SQLite databases created/migrated and `PRAGMA integrity_check` returned `ok`; native renderer/window initialized, WM_CLOSE produced exit **0**, no forced termination. |
+| Actual Chrome application smoke                                             | **PASS**: packaged WebRunner app, `crossOriginIsolated=true`, nonzero `764 x 485` canvas, both client/server IndexedDB databases, empty startup error, no captured uncaught errors/unhandled rejections.                              |
+| Native app deslop with unchanged allowlist                                  | **0 diagnostics**. Not a workspace-wide green claim.                                                                                                                                                                                  |
+| WASM app deslop                                                             | **1 measured shallow-components target**. Comparable before-WASM-cfg baseline is unknown; do **not** label this a new violation without a cfg-matched baseline comparison.                                                            |
+| Strict app clippy (`-D warnings`)                                           | **FAIL**, existing unrelated dependency diagnostics; not suppressed, repaired, or claimed green. Prior blockers include vibraudio-core, lib_thread, vibravidio-thread and lib_sqlx_macro.                                             |
 
-## Новые regression contracts
+Native launch/DB/shutdown and Trunk/Chrome details are preserved in [smoke-followup.txt](evidence/smoke-followup.txt). Parent-reported build/test counts above are not fabricated raw logs. The recorded smoke predates the final await-change rerun currently being coordinated by parent; append its outcome after completion rather than assuming success.
 
-Bus:
+## Runtime implementation associated with these results
 
-- default policy сохраняет blocking semantics;
-- disconnect переполненного subscriber не мешает fast subscriber;
-- shared payload identity сохраняется;
-- DropNewest сохраняет buffered event и subscription;
-- dropped receiver удаляется без остановки publisher.
+- Tiny native/web platform startup helpers live in `src/startup`; `main` delegates startup rather than containing both flows.
+- WASM Promise APIs are direct extern functions returning `Result<js_sys::Promise, JsValue>`; callers await the returned Promise directly. No direct `wasm-bindgen-futures` dependency and no manual `JsFuture` wrapper.
+- Workspace channel/oneshot uses are migrated to Crossfire, including service_framework. Tower `ServiceExt::oneshot` is a service combinator, **not a channel**, and remains unchanged.
+- `RemoteHistory` errors use `SharedStr` for shared fanout. Static log messages stay borrowed without allocation. No measured performance improvement follows merely from these implementation facts.
 
-Messages:
+## Supporting earlier tests
 
-- invalidation одного height не удаляет другие measurements;
-- 10 views разделяют Arc payload, но не scroll/window state;
-- message edit invalidates cached heights для всех десяти views;
-- старый frame snapshot остаётся immutable.
+Real Edge IndexedDB tests passed query, commit, rollback, persistence/reopen, resets, scope, concurrent insertion stability, page/byte limits and corrupt oversized reads. Node query tests passed; IndexedDB under Node explicitly skipped. Earlier isolated WASM harness check/strict clippy passed, but full app results above now provide stronger compilation evidence.
 
-Media:
+Startup tests remain registered in `src/config.rs` and preserved in `src/config_tests.rs`. Earlier app-suite runs passed eight tests with and without `alloc-profiling`, covering recovery/reset and feature-gated `--demo-screens`. The promoted app tests, not the removed standalone harness, are the primary startup evidence. Targeted rustfmt/diff checks passed in the implementation session.
 
-- Full queue retries enable/disable;
-- Stop→Start не теряет disable перед новой generation;
-- поздние Ready/Failed не resurrect stopped pipeline;
-- closed channels сбрасывают state;
-- stop clears pending camera stream;
-- controller drop cancels blocked async worker;
-- invalid URL returns error before connecting.
+## Retained original evidence
 
-## Ограничения
+All paths below are in this single progress tree:
 
-- Linux-only screen test присутствует под cfg, но на Windows не запускался.
-- Реальные devices/QUIC и WASM compile checks не выполнялись.
-- Feature test подтверждает выполнение allocation-report сценария, но новый release before/after speedup не измерялся; ускорение в процентах не заявляется.
-- Шина готова к explicit overflow policy, но message-storage adapter ещё не реализован.
-- Полная Definition of Done пока НЕ достигнута: clippy и deslop workspace остаются красными по указанным причинам. Нельзя считать весь архитектурный план выполненным.
+- [smoke-followup.txt](evidence/smoke-followup.txt): completed native launch/integrity/WM_CLOSE and Trunk/actual Chrome startup evidence. Environmental GPU messages and favicon 404 did not prevent successful startup. This is not exhaustive paging/device/error-path coverage.
+- [performance-before-opt.txt](evidence/performance-before-opt.txt): unchanged original user-provided performance report, not a new after-refactor benchmark.
+- [deslop-initial-workspace.txt](evidence/deslop-initial-workspace.txt), [deslop-initial-app.json](evidence/deslop-initial-app.json): original structural baseline; historical app cycle count 1.
+- [deslop-reaudit-workspace.txt](evidence/deslop-reaudit-workspace.txt), [deslop-reaudit-app.json](evidence/deslop-reaudit-app.json): pre-implementation re-audit; 31 workspace diagnostics, historical app cycle count 1. Raw PowerShell encoding/glyph damage remains; use JSON for exact historical app keys. These are not a matched WASM baseline.
+- [early-app-alloc-tests.txt](evidence/early-app-alloc-tests.txt), [early-bus-tests.txt](evidence/early-bus-tests.txt): earlier allocation-report and bus-policy regressions, not current full-run or speedup proof.
+- [sqlx-slice-prepare.log](evidence/sqlx-slice-prepare.log), [sqlx-slice-storage-tests.log](evidence/sqlx-slice-storage-tests.log), [sqlx-slice-clippy.log](evidence/sqlx-slice-clippy.log): intermediate SQL correction evidence, predating final runtime integration.
+
+## Remaining limits and validation discipline
+
+Parent will record the post-final-await repeat separately. Startup smoke is now verified, but comprehensive UI paging/reload/reset/errors, device/Linux behavior, account/revision merge and crash-kill recovery are not inferred from it. Reset remains non-atomic and uncoordinated across other processes/tabs. Send/edit/reactions remain L1-only, not durable mutations/outbox. No matched before/after performance improvement is claimed.
+
+Keep one canonical progress tree and the frozen allowlist unchanged. No source/Cargo changes, deletes, or commit were made in this documentation update. A suggestion to maybe commit is not explicit authorization; parent will not commit without an explicit request.
+
+## Final follow-up verification
+
+After direct Promise awaiting and SharedStr error fanout: app tests 86 PASS; full WASM target check PASS; native app deslop count=0. Final Trunk packaging and Chrome readiness PASS; see evidence/smoke-followup.txt for bundle hash and exact scope. No commit created. Strict clippy and target-specific structural caveats above remain.

@@ -95,24 +95,7 @@ pub enum ReadReceipt {
 // Reactions / search / preview
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ReactionKind {
-    Like,
-    Heart,
-    Fire,
-    Laugh,
-    Rocket,
-}
-
-impl ReactionKind {
-    pub const ALL: [ReactionKind; 5] = [
-        ReactionKind::Like,
-        ReactionKind::Heart,
-        ReactionKind::Fire,
-        ReactionKind::Laugh,
-        ReactionKind::Rocket,
-    ];
-}
+pub use crate::message_server::domain::{ChatMessageItem, MessageAttachment, ReactionKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SearchContext {
@@ -267,18 +250,6 @@ pub struct InspectedUserPopup {
 // Message / chat types
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
-pub enum MessageAttachment {
-    VoiceNote {
-        duration_secs: u32,
-        samples: Vec<f32>,
-    },
-    File {
-        name: String,
-        size_label: String,
-    },
-}
-
 /// Беседа с лентой сообщений.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ConvKey {
@@ -290,18 +261,6 @@ pub enum ConvKey {
 pub type ViewKey = (ConvKey, u64);
 
 pub use message_view::{MessageMaster, MessageView, ViewFrame, ViewReport};
-
-/// Id следующего сообщения. Мок: последний id + 1. В реальном приложении id приходит с сервера.
-#[derive(Clone, Debug)]
-pub struct ChatMessageItem {
-    pub id: MessageId,
-    pub author: String,
-    pub is_own: bool,
-    pub text: String,
-    pub timestamp: String,
-    pub attachment: Option<MessageAttachment>,
-    pub reactions: Vec<(ReactionKind, u32, bool)>,
-}
 
 #[derive(Clone, Debug)]
 pub struct GroupMember {

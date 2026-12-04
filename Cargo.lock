@@ -349,6 +349,7 @@ dependencies = [
  "egui",
  "grapple_utils",
  "indexmap 2.14.2",
+ "js-sys",
  "lib_crypto",
  "lib_media",
  "lib_protocol",
@@ -369,6 +370,7 @@ dependencies = [
  "virtualcam",
  "voxy_common",
  "voxy_dock",
+ "wasm-bindgen",
  "web-sys",
 ]
 

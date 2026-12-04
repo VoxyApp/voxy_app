@@ -23,9 +23,19 @@ pub fn draw_message_feed(
 ) {
     voxy_common::alloc_scope!("feed::draw");
     let key: ViewKey = (conv, ctx_num_id);
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = ui.ctx().cumulative_frame_nr();
     let now = ui.input(|i| i.time);
     let mut frame = dm.begin_message_view(key, pass, now, ui.available_width());
+    let mut retry = false;
+    if let Some(error) = dm.message_runtime_error(conv) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(error).color(theme.text_muted));
+            retry = ui.button("Повторить загрузку").clicked();
+        });
+    }
+    if retry {
+        dm.retry_message_history(conv);
+    }
     measure::measure_unseen_messages(ui, state, dm, theme, key, &mut frame);
 
     let mut area = ScrollArea::vertical()
@@ -55,7 +65,12 @@ pub fn draw_message_feed(
         if frame.is_empty {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Нет сообщений в этом чате.").color(theme.text_muted));
+                let text = if frame.loading_older {
+                    "Загрузка истории…"
+                } else {
+                    "Нет сообщений в этом чате."
+                };
+                ui.label(RichText::new(text).color(theme.text_muted));
             });
         }
         for msg in frame.messages() {

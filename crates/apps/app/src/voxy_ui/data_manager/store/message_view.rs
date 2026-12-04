@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
+use voxy_common::str::shared::SharedStr;
 
 use lib_protocol::identifiers::MessageId;
 
@@ -22,9 +23,174 @@ pub struct MessageViewStore {
     masters: FxHashMap<ConvKey, MessageMaster>,
     message_views: FxHashMap<ViewKey, MessageView>,
     history: FxHashMap<ConvKey, MockHistory>,
+    runtime: Option<crate::message_runtime::MessageRuntime>,
+    remote: FxHashMap<ConvKey, RemoteHistory>,
+    runtime_frame: Option<u64>,
+}
+
+#[derive(Debug)]
+struct RemoteHistory {
+    identity: crate::message_server::ConversationId,
+    cursor: Option<crate::message_server::Cursor>,
+    started: bool,
+    has_older: bool,
+    error: Option<SharedStr>,
 }
 
 impl MessageViewStore {
+    /// Replace the in-memory demo source. Call before opening message panes.
+    pub fn attach_runtime(
+        &mut self,
+        runtime: crate::message_runtime::MessageRuntime,
+        conversations: impl IntoIterator<Item = (ConvKey, crate::message_server::ConversationId)>,
+    ) {
+        self.clear_views();
+        self.masters.clear();
+        self.history.clear();
+        self.remote = conversations
+            .into_iter()
+            .map(|(key, identity)| {
+                (
+                    key,
+                    RemoteHistory {
+                        identity,
+                        cursor: None,
+                        started: false,
+                        has_older: true,
+                        error: None,
+                    },
+                )
+            })
+            .collect();
+        self.runtime = Some(runtime);
+        self.runtime_frame = None;
+    }
+
+    /// Keep runtime ownership and acknowledged closure inside the store.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shutdown_runtime(&mut self, sender: crossfire::oneshot::TxOneshot<Result<(), String>>) {
+        let Some(runtime) = self.runtime.take() else {
+            sender.send(Ok(()));
+            return;
+        };
+        tokio::spawn(async move {
+            let result = runtime.shutdown().await;
+            sender.send(result);
+        });
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn take_runtime(&mut self) -> Option<crate::message_runtime::MessageRuntime> {
+        self.runtime.take()
+    }
+
+    pub fn register_remote(
+        &mut self,
+        conv: ConvKey,
+        identity: crate::message_server::ConversationId,
+    ) {
+        if self.runtime.is_some() {
+            self.remote.entry(conv).or_insert(RemoteHistory {
+                identity,
+                cursor: None,
+                started: false,
+                has_older: true,
+                error: None,
+            });
+        }
+    }
+
+    /// Drain at most four pages once per frame. Background completion requests repaint.
+    pub fn tick_runtime(&mut self, frame: u64) {
+        if self.runtime_frame == Some(frame) {
+            return;
+        }
+        self.runtime_frame = Some(frame);
+        let mut drained = 0;
+        for _ in 0..4 {
+            let event = match self.runtime.as_mut().map(|r| r.try_recv()) {
+                Some(Ok(Some(event))) => event,
+                Some(Err(error)) => {
+                    let error = SharedStr::from(error);
+                    for state in self.remote.values_mut() {
+                        state.error = Some(error.clone());
+                    }
+                    break;
+                }
+                _ => break,
+            };
+            drained += 1;
+            let Some((&conv, state)) = self
+                .remote
+                .iter_mut()
+                .find(|(_, state)| state.identity == event.request.conversation)
+            else {
+                continue;
+            };
+            match event.result {
+                Err(error) => state.error = Some(error.into()),
+                Ok(page) => {
+                    state.started = true;
+                    state.has_older = page.has_older;
+                    state.error = None;
+                    if let Some(first) = page.messages.first() {
+                        state.cursor = Some(crate::message_server::Cursor {
+                            sequence: first.sequence,
+                            id: first.message.id,
+                        });
+                    }
+                    let master = self.masters.entry(conv).or_default();
+                    let mut merged =
+                        MessageMaster::with_capacity(page.messages.len() + master.len());
+                    for dto in page.messages {
+                        merged.insert(dto.message.id, Arc::new(dto.message));
+                    }
+                    merged.extend(master.drain(..));
+                    *master = merged;
+                    for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+                        view.view.invalidate();
+                    }
+                }
+            }
+        }
+        // Producer completion wakes handle latency. Only a saturated drain budget
+        // needs another frame: previously coalesced wakes may cover more pages.
+        if drained == 4
+            && let Some(runtime) = &self.runtime
+        {
+            runtime.request_repaint();
+        }
+    }
+
+    pub fn runtime_error(&self, conv: ConvKey) -> Option<&str> {
+        self.remote
+            .get(&conv)
+            .and_then(|state| state.error.as_deref())
+    }
+
+    pub fn retry_history(&mut self, conv: ConvKey) {
+        if let Some(state) = self.remote.get_mut(&conv) {
+            state.error = None;
+        }
+        self.request_remote(conv);
+    }
+
+    fn request_remote(&mut self, conv: ConvKey) {
+        let (Some(runtime), Some(state)) = (self.runtime.as_mut(), self.remote.get_mut(&conv))
+        else {
+            return;
+        };
+        if !state.has_older || state.error.is_some() {
+            return;
+        }
+        if let Err(error) = runtime.request(crate::message_server::Before {
+            conversation: state.identity,
+            cursor: state.cursor,
+        }) {
+            state.error = Some(error.into());
+        }
+    }
+
     pub fn with_mock_history(history: FxHashMap<ConvKey, MockHistory>) -> Self {
         Self {
             history,
@@ -51,6 +217,11 @@ impl MessageViewStore {
             return;
         };
         let mut master = MessageMaster::default();
+        let initial = if self.runtime.is_some() {
+            None
+        } else {
+            initial
+        };
         if let Some(message) = initial {
             master.insert(message.id, Arc::new(message));
             if let Some(history) = self.history.get_mut(&conv) {
@@ -74,6 +245,12 @@ impl MessageViewStore {
     ) -> ViewFrame {
         voxy_common::alloc_scope!("dm::begin_view");
         let conv = key.0;
+        {
+            self.tick_runtime(frame);
+            if self.runtime.is_some() && self.remote.get(&conv).is_some_and(|s| !s.started) {
+                self.request_remote(conv);
+            }
+        }
         self.poll_history(now);
         self.prune_message_views(frame);
         self.seed_mock_history(conv);
@@ -82,6 +259,12 @@ impl MessageViewStore {
             .history
             .get(&conv)
             .is_some_and(|h| h.ready_at.is_some());
+        let loading_older = loading_older
+            || self.remote.get(&conv).is_some_and(|state| {
+                self.runtime
+                    .as_ref()
+                    .is_some_and(|r| r.is_pending(state.identity))
+            });
         let empty = MessageMaster::default();
         let master = self.masters.get(&conv).unwrap_or(&empty);
         let len = master.len();
@@ -278,10 +461,16 @@ impl MessageViewStore {
     }
 
     pub fn has_older_messages(&self, conv: ConvKey) -> bool {
+        if self.runtime.is_some() {
+            return self.remote.get(&conv).is_some_and(|s| s.has_older);
+        }
         self.history.get(&conv).is_some_and(|h| h.remaining > 0)
     }
 
     pub fn history_pending(&self) -> bool {
+        if let Some(runtime) = &self.runtime {
+            return self.remote.values().any(|s| runtime.is_pending(s.identity));
+        }
         self.history.values().any(|h| h.ready_at.is_some())
     }
 
@@ -291,6 +480,10 @@ impl MessageViewStore {
     }
 
     fn request_older(&mut self, conv: ConvKey, now: f64) {
+        if self.runtime.is_some() {
+            self.request_remote(conv);
+            return;
+        }
         if let Some(h) = self.history.get_mut(&conv)
             && h.seeded
             && h.remaining > 0

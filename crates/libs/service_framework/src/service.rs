@@ -354,7 +354,7 @@ impl<S: ServiceRole, L: OrchestratorLogic<S>> Handler for Service<S, L> {
                     conn_tx,
                     control_stream_id,
                 );
-                let _ = resp.send(Ok(RegisterOutcome { resumed }));
+                resp.send(Ok(RegisterOutcome { resumed }));
                 Ok(false)
             }
             OrchestratorCommand::PeerConnected { conn, auth, addr } => {
@@ -694,7 +694,7 @@ mod tests {
         let state_handle = StateHandle::new(base_state());
         let (_writer, reader) = state_handle.split();
 
-        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        let (resp_tx, resp_rx) = crossfire::oneshot::oneshot();
         service
             .handle(OrchestratorCommand::Register {
                 conn_id: cid,
@@ -725,7 +725,7 @@ mod tests {
         let state_handle = StateHandle::new(base_state());
         let (_writer, reader) = state_handle.split();
 
-        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        let (resp_tx, resp_rx) = crossfire::oneshot::oneshot();
         service
             .handle(OrchestratorCommand::Register {
                 conn_id: cid,
@@ -755,7 +755,7 @@ mod tests {
             let (conn_tx, _conn_rx) = conn_channel::<S>();
             let state_handle = StateHandle::new(base_state());
             let (_writer, reader) = state_handle.split();
-            let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+            let (resp_tx, resp_rx) = crossfire::oneshot::oneshot();
             service
                 .handle(OrchestratorCommand::Register {
                     conn_id: cid,
@@ -803,7 +803,7 @@ mod tests {
         let (conn_tx, _conn_rx) = conn_channel::<S>();
         let state_handle = StateHandle::new(base_state());
         let (_writer, reader) = state_handle.split();
-        let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+        let (resp_tx, resp_rx) = crossfire::oneshot::oneshot();
         service
             .handle(OrchestratorCommand::Register {
                 conn_id: cid,

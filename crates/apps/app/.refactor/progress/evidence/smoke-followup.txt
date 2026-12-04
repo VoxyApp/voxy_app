@@ -1,0 +1,74 @@
+# Smoke follow-up evidence
+
+Date: 2026-12-04
+
+## Native desktop startup
+
+Command target: `target/debug/app.exe` (current root target; timestamp checked before run)
+
+The executable was launched with a unique isolated `--data-dir` under
+`crates/apps/app/target/smoke/native-current-61c7462d4af442968a49a104f6de6a14`.
+After 10 seconds it had:
+
+- Created and migrated `client.sqlite` and `server.sqlite` (24,576 bytes each).
+- Created the native `Voxy Dock Demo` window and initialized the WGL/Glow renderer.
+- Produced no stderr output.
+- Passed `PRAGMA integrity_check` for both databases (`ok`).
+- Received Win32 `WM_CLOSE` through `EnumWindows` using the child PID.
+- Exited with code `0`; no process termination was needed.
+- Logged SQLite WAL checkpoints during shutdown and `eframe window closed`.
+
+A prior `crates/apps/app/target/debug/app.exe` artifact was also tested, but it
+was stale relative to the current root artifact and did not reach database
+creation; it is not considered evidence for the current build.
+
+## FINAL Promise-awaiting snapshot: WASM packaging and browser startup
+
+Revalidated on 2026-12-04 after the final web change to await returned
+`js_sys::Promise` values directly, without a `JsFuture` wrapper or a direct
+`wasm-bindgen-futures` dependency. Direct `.await` call sites were inspected
+in `src/message_server/web.rs`.
+
+`trunk build --locked --skip-version-check --dist target/smoke/web-dist` passed
+for this final snapshot at 10:21:16 UTC. No native Cargo build was run during
+this follow-up. The native evidence above is from the earlier startup run,
+not a revalidation of the parent's later SharedStr cache changes.
+The generated bundle was served from a temporary localhost server with the
+required COOP/COEP headers and loaded in an isolated headless Chrome profile.
+
+Browser readiness report:
+
+- Final readiness assertion: `FINAL_PROMISE_SMOKE_PASS True`.
+- Six real-time readiness reports; browser remained alive through the check.
+- Browser was deliberately terminated by the harness after readiness;
+  cleanup exit status was `1`, not an application startup crash.
+- `crossOriginIsolated`: `true`.
+- Canvas size: `764 x 485` (nonzero WebRunner canvas).
+- `startup-error`: empty.
+- IndexedDB databases:
+  - `voxy.messages.v1:default:client`, version `1`
+  - `voxy.messages.v1:default:server`, version `1`
+- Captured application log: `startup/web.rs:12 SFU on address: https://127.0.0.1:54321`.
+- No uncaught-error, unhandled-rejection, or console-error entries were captured
+  across the six final-snapshot readiness reports.
+- Final reports and browser logs:
+  `crates/apps/app/target/smoke/browser-final-promise-ac3d84a1cc56462f9bcf9913467c539b/`.
+- Packaged `app_bg.wasm` SHA-256:
+  `16a542e44c1926cf663b145ff0cfb81cbe18525b8a496bb59458e60af3162407`.
+
+Chrome emitted environment-only GPU messages (`No available adapters`,
+WebGL `GPU stall due to ReadPixels`) while the application still initialized
+the canvas and databases successfully. A favicon 404 was also observed and is
+unrelated to application startup.
+
+The browser and server processes were bounded and their temporary harness was
+removed. The per-run smoke artifacts remain under
+`crates/apps/app/target/smoke/` for inspection.
+
+## Limitation
+
+The final offline Trunk attempt compiled the updated app but could not find
+`wasm-bindgen 0.2.130` in its offline tool lookup. The subsequent standard
+Trunk invocation passed using the available tool. The earlier smoke session
+had downloaded that version. No production source files were changed by these
+checks, and no commits were created.

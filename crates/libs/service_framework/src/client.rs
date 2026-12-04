@@ -1,11 +1,11 @@
 use std::net::SocketAddr;
 
+use crossfire::oneshot::oneshot;
 use lib_protocol::PermMask;
 use lib_protocol::ResumeHash;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
 use lib_protocol::state::StateReader;
 use lib_transport::stream::Kind;
-use tokio::sync::oneshot;
 
 use crate::channel::{ConnCmdTx, OrchCmdTx};
 use crate::command::{DisconnectReason, OrchestratorCommand, RegisterOutcome};
@@ -43,7 +43,7 @@ impl<S: ServiceRole> OrchestratorClient<S> {
         conn_tx: ConnCmdTx<S>,
         control_stream_id: StreamId,
     ) -> Result<RegisterOutcome> {
-        let (resp_tx, resp_rx) = oneshot::channel();
+        let (resp_tx, resp_rx) = oneshot();
         self.tx
             .send(OrchestratorCommand::Register {
                 conn_id,
@@ -94,5 +94,61 @@ impl<S: ServiceRole> OrchestratorClient<S> {
             .send(OrchestratorCommand::Inbound { conn, msg })
             .await
             .map_err(|_| Error::ChannelClosed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::{conn_channel, orchestrator_channel};
+    use crate::testing::{MockRole, base_state, conn_id};
+    use lib_protocol::state::StateHandle;
+
+    async fn register(client: &OrchestratorClient<MockRole>) -> Result<RegisterOutcome> {
+        let (_writer, reader) = StateHandle::new(base_state()).split();
+        let (conn_tx, _conn_rx) = conn_channel::<MockRole>();
+        client
+            .register(
+                conn_id(),
+                reader,
+                StreamBudget::new(),
+                None,
+                conn_tx,
+                StreamId::new(0),
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn dropped_registration_response_maps_to_register_timeout() {
+        let (tx, mut rx) = orchestrator_channel::<MockRole>(1);
+        let client = OrchestratorClient::new(tx);
+        let responder = async {
+            let OrchestratorCommand::Register { resp, .. } = rx.recv().await.unwrap() else {
+                panic!("expected registration");
+            };
+            drop(resp);
+        };
+        let (result, ()) = tokio::join!(register(&client), responder);
+        assert!(matches!(result, Err(Error::RegisterTimeout)));
+    }
+
+    #[tokio::test]
+    async fn registration_timeout_allows_late_response_from_spawned_task() {
+        let (tx, mut rx) = orchestrator_channel::<MockRole>(1);
+        let client = OrchestratorClient::new(tx);
+        let request = tokio::spawn(async move { register(&client).await });
+        let OrchestratorCommand::Register { resp, .. } = rx.recv().await.unwrap() else {
+            panic!("expected registration");
+        };
+        assert!(matches!(
+            request.await.unwrap(),
+            Err(Error::RegisterTimeout)
+        ));
+        tokio::spawn(async move {
+            resp.send(Ok(RegisterOutcome { resumed: false }));
+        })
+        .await
+        .unwrap();
     }
 }

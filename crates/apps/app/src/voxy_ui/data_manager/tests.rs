@@ -1,5 +1,117 @@
 //! Message-view tests extracted from `data_manager.rs` to keep that file under 2000 lines.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native_runtime_tests {
+    use super::super::*;
+    use crate::message_runtime::MessageRuntime;
+    use crate::message_server::{self, Before, MessageDto, MessageServer, Page};
+    use crate::storage::{CacheScope, DatabaseLocation, MessageCache};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingServer(Arc<Mutex<Vec<Before>>>);
+    impl MessageServer for RecordingServer {
+        async fn before(&mut self, request: Before) -> Result<Page, String> {
+            self.0.lock().map_err(|e| e.to_string())?.push(request);
+            tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+            let message = mock_message(&mut SimpleRng::new(), MessageId::new_v4(), false);
+            Ok(Page {
+                messages: vec![MessageDto {
+                    version: message_server::PAYLOAD_VERSION,
+                    sequence: message_server::LATEST_SEQUENCE,
+                    revision: 1,
+                    message,
+                }],
+                has_older: false,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_without_runtime_acknowledges_success() {
+        let mut dm = DataManager::default();
+        let (sender, receiver) = crossfire::oneshot::oneshot();
+        dm.shutdown_message_runtime(sender);
+        assert_eq!(receiver.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn attached_runtime_does_not_seed_and_ten_panes_share_one_fetch() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let cache = MessageCache::start(
+            DatabaseLocation::Memory,
+            CacheScope {
+                tenant: [1; 16],
+                account: [2; 16],
+            },
+            1,
+            2,
+        )
+        .unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let completion_wakes = Arc::clone(&wakes);
+        let runtime = MessageRuntime::start(cache, RecordingServer(Arc::clone(&seen)), move || {
+            completion_wakes.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        let mut dm = DataManager::default();
+        let conv = ConvKey::Channel {
+            server_idx: 0,
+            channel_id: 101,
+        };
+        let stable_server = dm.servers_ref()[0].id;
+        dm.attach_message_runtime(runtime);
+        for pane in 0..10 {
+            assert!(dm.begin_message_view((conv, pane), 1, 0.0, 400.0).is_empty);
+        }
+        assert_eq!(dm.message_count(conv), 0);
+        // No await: the producer has not run. Merely pending work must not repaint.
+        for frame in 2..12 {
+            dm.tick_message_runtime(frame);
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut frame = 12;
+            while dm.message_count(conv) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                dm.tick_message_runtime(frame);
+                frame += 1;
+            }
+        })
+        .await
+        .unwrap();
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].conversation,
+            message_server::ConversationId::Channel {
+                server_id: stable_server,
+                channel_id: 101,
+            }
+        );
+        drop(requests);
+        assert_eq!(dm.message_count(conv), 1);
+        assert!(!dm.has_older_messages(conv));
+        let first = dm.begin_message_view((conv, 0), 100, 1.0, 400.0);
+        let second = dm.begin_message_view((conv, 1), 100, 1.0, 400.0);
+        assert!(Arc::ptr_eq(
+            first.messages().next().unwrap(),
+            second.messages().next().unwrap()
+        ));
+        let (sender, receiver) = crossfire::oneshot::oneshot();
+        dm.shutdown_message_runtime(sender);
+        tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        // A second close has no owned runtime and must still acknowledge.
+        let (sender, receiver) = crossfire::oneshot::oneshot();
+        dm.shutdown_message_runtime(sender);
+        assert_eq!(receiver.await.unwrap(), Ok(()));
+    }
+}
+
 #[cfg(test)]
 mod message_view_tests {
 

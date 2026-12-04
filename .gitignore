@@ -28,6 +28,9 @@ rustc-ice-*
 dist/
 out/
 
+# Local application state (cargo run from the workspace root)
+/runtime/
+
 # Data Files
 *.db3
 *.parquet

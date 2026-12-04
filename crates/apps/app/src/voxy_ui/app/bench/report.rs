@@ -1,6 +1,6 @@
 use voxy_dock::{ComponentRef, Layout};
 
-use crate::voxy_ui::{AppScreen, VoxyApp, app::registry};
+use crate::voxy_ui::{app::registry, AppScreen, VoxyApp};
 
 pub struct BenchReport {
     pub label: &'static str,

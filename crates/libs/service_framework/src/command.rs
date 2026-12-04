@@ -1,11 +1,11 @@
 use std::net::SocketAddr;
 
-use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::StateReader;
+use crossfire::oneshot::TxOneshot;
 use lib_protocol::PermMask;
 use lib_protocol::ResumeHash;
+use lib_protocol::identifiers::{ConnectionId, StreamId};
+use lib_protocol::state::StateReader;
 use lib_transport::stream::Kind;
-use tokio::sync::oneshot;
 
 use crate::channel::ConnCmdTx;
 use crate::error::Error;
@@ -31,7 +31,7 @@ pub enum OrchestratorCommand<S: ServiceRole> {
         resume_hash: Option<ResumeHash>,
         conn_tx: ConnCmdTx<S>,
         control_stream_id: StreamId,
-        resp: oneshot::Sender<Result<RegisterOutcome, Error>>,
+        resp: TxOneshot<Result<RegisterOutcome, Error>>,
     },
     PeerConnected {
         conn: ConnectionId,

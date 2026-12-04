@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
-use voxy_common::str::{SharedStr, shared};
+use voxy_common::str::{shared, SharedStr};
 use voxy_dock::{
     AcceptRule, Caps, Component, ComponentBehavior, ComponentCx, ComponentRef, ComponentRegistry,
     ComponentType, DockEvent, DragPayload, DropPolicy, Embeddable, EmptyBehavior, Hint, OnReject,
@@ -10,12 +10,15 @@ use voxy_dock::{
 };
 
 use crate::media::MediaController;
-use crate::voxy_ui::AppScreen;
 use crate::voxy_ui::app::{AppState, DockRenderer};
-use crate::voxy_ui::screens::chat_screen::{show_chats_screen, show_single_chat_thread_screen};
+use crate::voxy_ui::screens::chat_screen::{
+    show_chats_screen, show_single_chat_thread_screen, ChatDockAdapter, ChatsScreenState,
+};
 use crate::voxy_ui::screens::{
     show_group_profile_screen, show_notifications_screen, show_profile_screen,
 };
+use crate::voxy_ui::AppScreen;
+use crate::voxy_ui::DataManager;
 
 pub const COMP_CHATS: ComponentType = ComponentType("chats");
 pub const COMP_THREAD: ComponentType = ComponentType("chat_thread");
@@ -97,7 +100,44 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
         c: &mut Component,
         cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     ) {
-        show_chats_screen(ui, cx);
+        let host_id = cx.host.id;
+        let has_embedded = cx
+            .env
+            .world
+            .embed_space(host_id, SLOT_DOCK)
+            .and_then(|space| cx.env.world.tree(space))
+            .is_some_and(|tree| !tree.is_empty());
+        let slot_height = if has_embedded {
+            172.0
+        } else if cx.env.world.is_dragging() {
+            68.0
+        } else {
+            0.0
+        };
+        let mut render = |ui: &mut egui::Ui,
+                          slot: Option<egui::Rect>,
+                          region: &mut dyn FnMut(
+            &mut egui::Ui,
+            &mut ChatsScreenState,
+            &mut DataManager,
+        )| {
+            if let Some(rect) = slot.filter(|rect| rect.is_positive()) {
+                let mut slot_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("chats_slot_box", host_id))
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                );
+                slot_ui.set_clip_rect(rect);
+                cx.embed(&mut slot_ui, SLOT_DOCK);
+            }
+            let app = &mut cx.env.state.app;
+            region(ui, &mut app.chats, &mut app.data);
+        };
+        show_chats_screen(
+            ui,
+            &mut ChatDockAdapter::new(host_id.as_u32(), slot_height, &mut render),
+        );
         DockRenderer::collect_chat_events(cx.state().app);
     }
 }

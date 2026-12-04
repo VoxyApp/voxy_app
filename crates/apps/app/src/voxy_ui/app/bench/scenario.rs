@@ -1,6 +1,6 @@
 pub const BENCH_SCENARIO_COUNT: usize = 8;
 
-use crate::voxy_ui::{AppScreen, VoxyApp, app::registry};
+use crate::voxy_ui::{app::registry, AppScreen, VoxyApp};
 use voxy_dock::{ComponentRef, Layout};
 
 pub fn label(idx: usize) -> &'static str {

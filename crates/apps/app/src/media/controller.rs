@@ -1,12 +1,13 @@
 //! Единый контроллер: одна QUIC-сессия, три независимых pipeline'а
 //! (audio, camera, screen). Сессия создаётся при первом `Enable*`
-//! и переиспользуется остальными.
+//! и переиспользуется остальными, пока есть активные или ожидающие pipeline'ы.
 
 use crossfire::{TryRecvError, TrySendError, mpsc};
 #[cfg(not(target_arch = "wasm32"))]
 use lib_media::video::kind::VideoStream;
 use lib_transport::quic::QuicClient;
 use lib_transport::quic::transport::QuicTransport;
+use lib_transport::StreamTransport;
 use lib_utils::runtime::tokio;
 use std::sync::Arc;
 
@@ -402,30 +403,46 @@ impl Drop for MediaController {
     }
 }
 
+fn take_idle_session<T>(
+    session: &mut Option<T>,
+    has_tracks: bool,
+    has_pending_command: bool,
+) -> Option<T> {
+    if has_tracks || has_pending_command {
+        None
+    } else {
+        session.take()
+    }
+}
+
 async fn worker(mut cmd_rx: CommandRx, update_tx: UpdateTx, address: String) {
-    let mut _client: Option<QuicClient> = None;
-    let mut transport: Option<QuicTransport> = None;
+    let mut session: Option<(QuicClient, QuicTransport)> = None;
+    let mut pending_command = None;
     let mut audio: Option<AudioRig> = None;
     #[cfg(not(target_arch = "wasm32"))]
     let mut camera: Option<CameraRig> = None;
     #[cfg(target_os = "linux")]
     let mut screen: Option<ScreenRig> = None;
 
-    while let Ok(cmd) = cmd_rx.recv().await {
+    loop {
+        let cmd = if let Some(cmd) = pending_command.take() {
+            cmd
+        } else if let Ok(cmd) = cmd_rx.recv().await {
+            cmd
+        } else {
+            break;
+        };
         match cmd {
             Cmd::EnableAudio(generation) => {
                 // Always release the old rig before starting a new generation.
                 audio.take();
-                if transport.is_none() {
+                if session.is_none() {
                     let conn: core::result::Result<(QuicClient, QuicTransport), String> =
                         connect(address.clone())
                             .await
                             .map_err(|e| format!("connect: {e}"));
                     match conn {
-                        Ok((c, s)) => {
-                            _client = Some(c);
-                            transport = Some(s);
-                        }
+                        Ok(connection) => session = Some(connection),
                         Err(msg) => {
                             if update_tx
                                 .send(WorkerUpdate::new(&generation, Update::AudioFailed(msg)))
@@ -439,7 +456,7 @@ async fn worker(mut cmd_rx: CommandRx, update_tx: UpdateTx, address: String) {
                     }
                 }
                 info!("audio: starting pipeline");
-                let Some(session) = transport.as_ref() else {
+                let Some((_, session)) = session.as_ref() else {
                     continue;
                 };
                 // Pipeline tasks need an owned handle to the shared QUIC transport.
@@ -476,16 +493,13 @@ async fn worker(mut cmd_rx: CommandRx, update_tx: UpdateTx, address: String) {
             #[cfg(not(target_arch = "wasm32"))]
             Cmd::EnableCamera(generation) => {
                 camera.take();
-                if transport.is_none() {
+                if session.is_none() {
                     let conn: core::result::Result<(QuicClient, QuicTransport), String> =
                         connect(address.clone())
                             .await
                             .map_err(|e| format!("connect: {e}"));
                     match conn {
-                        Ok((c, s)) => {
-                            _client = Some(c);
-                            transport = Some(s);
-                        }
+                        Ok(connection) => session = Some(connection),
                         Err(msg) => {
                             if update_tx
                                 .send(WorkerUpdate::new(&generation, Update::CameraFailed(msg)))
@@ -499,7 +513,7 @@ async fn worker(mut cmd_rx: CommandRx, update_tx: UpdateTx, address: String) {
                     }
                 }
                 info!("camera: starting pipeline");
-                let Some(session) = transport.as_ref() else {
+                let Some((_, session)) = session.as_ref() else {
                     continue;
                 };
                 // Pipeline tasks need an owned handle to the shared QUIC transport.
@@ -539,16 +553,13 @@ async fn worker(mut cmd_rx: CommandRx, update_tx: UpdateTx, address: String) {
             #[cfg(target_os = "linux")]
             Cmd::EnableScreen(generation) => {
                 screen.take();
-                if transport.is_none() {
+                if session.is_none() {
                     let conn: core::result::Result<(QuicClient, QuicTransport), String> =
                         connect(address.clone())
                             .await
                             .map_err(|e| format!("connect: {e}"));
                     match conn {
-                        Ok((c, s)) => {
-                            _client = Some(c);
-                            transport = Some(s);
-                        }
+                        Ok(connection) => session = Some(connection),
                         Err(msg) => {
                             if update_tx
                                 .send(WorkerUpdate::new(&generation, Update::ScreenFailed(msg)))
@@ -562,7 +573,7 @@ async fn worker(mut cmd_rx: CommandRx, update_tx: UpdateTx, address: String) {
                     }
                 }
                 info!("screen: starting pipeline");
-                let Some(session) = transport.as_ref() else {
+                let Some((_, session)) = session.as_ref() else {
                     continue;
                 };
                 // Pipeline tasks need an owned handle to the shared QUIC transport.
@@ -598,6 +609,24 @@ async fn worker(mut cmd_rx: CommandRx, update_tx: UpdateTx, address: String) {
                 screen.take();
                 info!("screen: stopped");
             }
+        }
+
+        // Startup is serial: a stale successful rig stays owned until its queued
+        // disable runs. Never close underneath another rig or a queued startup.
+        pending_command = cmd_rx.try_recv().ok();
+        let has_tracks = audio.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        let has_tracks = has_tracks || camera.is_some();
+        #[cfg(target_os = "linux")]
+        let has_tracks = has_tracks || screen.is_some();
+        if let Some((_client, transport)) =
+            take_idle_session(&mut session, has_tracks, pending_command.is_some())
+        {
+            if let Err(reason) = transport.close(0, "last media track stopped").await {
+                error!("media session close failed: {reason}");
+            }
+            // Keep the client alive until the transport has been closed.
+            info!("media: idle SFU session closed");
         }
     }
 }
@@ -636,6 +665,60 @@ mod tests {
             Ok(Cmd::EnableAudio(generation)) => generation,
             _ => panic!("expected audio enable"),
         }
+    }
+
+    #[test]
+    fn idle_session_releases_both_handles_only_after_last_track() {
+        let client = Arc::new(());
+        let transport = Arc::new(());
+        let client_weak = Arc::downgrade(&client);
+        let transport_weak = Arc::downgrade(&transport);
+        let mut session = Some((client, transport));
+        let mut tracks = [Some(()), Some(()), Some(())];
+
+        for index in 0..tracks.len() {
+            assert!(
+                take_idle_session(&mut session, tracks.iter().any(Option::is_some), false)
+                    .is_none()
+            );
+            tracks[index] = None;
+            assert!(client_weak.upgrade().is_some());
+            assert!(transport_weak.upgrade().is_some());
+        }
+        drop(take_idle_session(&mut session, false, false));
+        assert!(session.is_none());
+        assert!(client_weak.upgrade().is_none());
+        assert!(transport_weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn pending_start_retains_session_and_failed_last_start_releases_it() {
+        let resource = Arc::new(());
+        let weak = Arc::downgrade(&resource);
+        let mut session = Some(resource);
+        assert!(take_idle_session(&mut session, false, true).is_none());
+        assert!(weak.upgrade().is_some());
+        // A failed serial startup leaves no rig and no further command.
+        drop(take_idle_session(&mut session, false, false));
+        assert!(weak.upgrade().is_none());
+        assert!(take_idle_session(&mut session, false, false).is_none());
+    }
+
+    #[test]
+    fn stale_startup_rig_is_owned_until_disable_before_session_release() {
+        let resource = Arc::new(());
+        let weak = Arc::downgrade(&resource);
+        let mut session = Some(resource);
+        let rig_resource = Arc::new(());
+        let rig_weak = Arc::downgrade(&rig_resource);
+        let mut rig = Some(rig_resource);
+        // A late ready update may be rejected by the controller, but the worker
+        // must still own its rig while the disable command is waiting.
+        assert!(take_idle_session(&mut session, rig.is_some(), true).is_none());
+        drop(rig.take());
+        assert!(rig_weak.upgrade().is_none());
+        drop(take_idle_session(&mut session, rig.is_some(), false));
+        assert!(weak.upgrade().is_none());
     }
 
     #[tokio::test]
@@ -834,10 +917,10 @@ mod tests {
         controller.worker_handle.abort();
         let resource = Arc::new(());
         let weak = Arc::downgrade(&resource);
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (started_tx, started_rx) = crossfire::oneshot::oneshot();
         controller.worker_handle = tokio::spawn(async move {
             let _resource = resource;
-            let _ = started_tx.send(());
+            started_tx.send(());
             std::future::pending::<()>().await;
         });
         assert!(started_rx.await.is_ok());

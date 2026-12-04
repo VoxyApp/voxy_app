@@ -51,8 +51,8 @@ pub fn target_test(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```ignore
 /// #[tokio_target_test]
 /// async fn channel_roundtrip() {
-///     let (tx, rx) = tokio::sync::oneshot::channel();
-///     tx.send(42).unwrap();
+///     let (tx, rx) = crossfire::oneshot::oneshot();
+///     tx.send(42);
 ///     assert_eq!(rx.await.unwrap(), 42);
 /// }
 /// ```

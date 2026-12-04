@@ -70,20 +70,19 @@ impl DbMessage {
         pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
         item: NewDbMessage,
     ) -> sqlx::Result<()> {
-        // todo! replace to sqlx::query!
-        let _ = sqlx::query(
+        let _ = sqlx::query!(
             "INSERT INTO messages (scope, kind, server_id, channel_id, message_id, sequence, revision, tombstone, payload_version, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(scope, kind, server_id, channel_id, message_id) DO UPDATE SET sequence=excluded.sequence, revision=excluded.revision, tombstone=excluded.tombstone, payload_version=excluded.payload_version, payload=excluded.payload WHERE (messages.tombstone = 0 OR excluded.tombstone = 1) AND (excluded.revision > messages.revision OR (excluded.revision = messages.revision AND (excluded.tombstone, excluded.payload_version, excluded.payload, excluded.sequence) > (messages.tombstone, messages.payload_version, messages.payload, messages.sequence)))",
+            &item.scope.0.0[..],
+            item.kind,
+            item.server_id,
+            item.channel_id,
+            &item.message_id.0.0[..],
+            item.sequence,
+            item.revision,
+            item.tombstone,
+            item.payload_version,
+            &item.payload.0,
         )
-        .bind(&item.scope.0.0[..])
-        .bind(item.kind)
-        .bind(item.server_id)
-        .bind(item.channel_id)
-        .bind(&item.message_id.0.0[..])
-        .bind(item.sequence)
-        .bind(item.revision)
-        .bind(item.tombstone)
-        .bind(item.payload_version)
-        .bind(&item.payload.0)
         .execute(pool)
         .await?;
         Ok(())
@@ -112,19 +111,19 @@ impl DbMessage {
                 "invalid revisioned page bounds".into(),
             ));
         }
-        // todo! replace to sqlx::query_as!
-        sqlx::query_as::<_, DbMessagePageRow>(
-            "WITH page AS MATERIALIZED (SELECT * FROM messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND (?5 IS NULL OR (sequence, message_id) < (?5, ?6)) ORDER BY sequence DESC, message_id DESC LIMIT ?7) SELECT message_id, sequence, revision, tombstone, payload_version, length(payload) AS payload_bytes, typeof(payload) AS payload_type, CASE WHEN length(payload) <= ?8 AND (SELECT total(length(payload)) FROM page) <= ?9 THEN payload ELSE X'' END AS payload FROM page ORDER BY sequence DESC, message_id DESC",
+        sqlx::query_as!(
+            DbMessagePageRow,
+            r#"WITH page AS MATERIALIZED (SELECT * FROM messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND (?5 IS NULL OR (sequence, message_id) < (?5, ?6)) ORDER BY sequence DESC, message_id DESC LIMIT ?7) SELECT message_id AS "message_id!: _", sequence AS "sequence!", revision AS "revision!", tombstone AS "tombstone!", payload_version AS "payload_version!", length(payload) AS "payload_bytes!: i64", typeof(payload) AS "payload_type!: String", CASE WHEN length(payload) <= ?8 AND (SELECT total(length(payload)) FROM page) <= ?9 THEN payload ELSE X'' END AS "payload!: Vec<u8>" FROM page ORDER BY sequence DESC, message_id DESC"#,
+            scope,
+            kind,
+            server_id,
+            channel_id,
+            cursor_sequence,
+            cursor_id,
+            limit,
+            max_payload_bytes,
+            max_page_bytes,
         )
-        .bind(scope)
-        .bind(kind)
-        .bind(server_id)
-        .bind(channel_id)
-        .bind(cursor_sequence)
-        .bind(cursor_id)
-        .bind(limit)
-        .bind(max_payload_bytes)
-        .bind(max_page_bytes)
         .fetch_all(pool)
         .await
     }
@@ -156,6 +155,8 @@ pub(super) fn validate(command: &Command) -> Result<(), StorageError> {
             if messages.iter().any(|message| {
                 message.payload.len() > MAX_PAYLOAD_BYTES
                     || message.payload_version.0 == 0
+                    || message.tombstone.0 < 0
+                    || message.tombstone.0 > 1
                     || message.sequence.0 < 0
                     || message.revision.0 < 0
             }) {
@@ -256,7 +257,7 @@ impl Repository {
                     revision: message.revision.0,
                     tombstone: message.tombstone.0,
                     payload_version: message.payload_version.0 as i64,
-                    payload: Payload(message.payload.as_ref().to_vec()),
+                    payload: Payload(message.payload.into()),
                 },
             )
             .await?;

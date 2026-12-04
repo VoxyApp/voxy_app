@@ -46,6 +46,62 @@ pub struct DataManager {
 // --- accessor methods -------------------------------------------------------
 
 impl DataManager {
+    /// Attach L2/L3 with persistent server IDs, never positional indices.
+    pub fn attach_message_runtime(&mut self, runtime: crate::message_runtime::MessageRuntime) {
+        let chats = self.chat_store.chats.iter().map(|chat| {
+            (
+                ConvKey::Chat(chat.id),
+                crate::message_server::ConversationId::Chat(chat.id),
+            )
+        });
+        let channels =
+            self.server_store
+                .servers
+                .iter()
+                .enumerate()
+                .flat_map(|(server_idx, server)| {
+                    server.channels.iter().map(move |channel| {
+                        (
+                            ConvKey::Channel {
+                                server_idx,
+                                channel_id: channel.id,
+                            },
+                            crate::message_server::ConversationId::Channel {
+                                server_id: server.id,
+                                channel_id: channel.id,
+                            },
+                        )
+                    })
+                });
+        self.message_view_store
+            .attach_runtime(runtime, chats.chain(channels));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shutdown_message_runtime(
+        &mut self,
+        sender: crossfire::oneshot::TxOneshot<Result<(), String>>,
+    ) {
+        self.message_view_store.shutdown_runtime(sender);
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn take_message_runtime(&mut self) -> Option<crate::message_runtime::MessageRuntime> {
+        self.message_view_store.take_runtime()
+    }
+
+    pub fn tick_message_runtime(&mut self, frame: u64) {
+        self.message_view_store.tick_runtime(frame);
+    }
+
+    pub fn message_runtime_error(&self, conv: ConvKey) -> Option<&str> {
+        self.message_view_store.runtime_error(conv)
+    }
+
+    pub fn retry_message_history(&mut self, conv: ConvKey) {
+        self.message_view_store.retry_history(conv);
+    }
+
     // --- facade methods (replace &mut getter access) --------------------------
 
     pub fn is_logged_in(&self) -> bool {
@@ -940,6 +996,25 @@ impl DataManager {
         now: f64,
         width: f32,
     ) -> ViewFrame {
+        match key.0 {
+            ConvKey::Chat(id) => self
+                .message_view_store
+                .register_remote(key.0, crate::message_server::ConversationId::Chat(id)),
+            ConvKey::Channel {
+                server_idx,
+                channel_id,
+            } => {
+                if let Some(server) = self.server_store.servers.get(server_idx) {
+                    self.message_view_store.register_remote(
+                        key.0,
+                        crate::message_server::ConversationId::Channel {
+                            server_id: server.id,
+                            channel_id,
+                        },
+                    );
+                }
+            }
+        }
         self.message_view_store
             .begin_message_view(key, frame, now, width)
     }
