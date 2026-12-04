@@ -6,6 +6,135 @@ use lib_protocol::identifiers::{IdUuid, MessageId};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+fn observer_identity(n: u32) -> lib_protocol::Identity {
+    lib_protocol::Identity(lib_protocol::Ssrc(n), lib_protocol::Slot(0))
+}
+
+async fn observed_runtime() -> MessageRuntime {
+    let client = MessageCache::start(DatabaseLocation::Memory, scope(), 1, 2).unwrap();
+    let server = FakeMessageServer::ready(
+        MessageCache::start(DatabaseLocation::Memory, scope(), 2, 2).unwrap(),
+    )
+    .await
+    .unwrap();
+    MessageRuntime::start(client, server, || {}).unwrap()
+}
+
+#[tokio::test]
+async fn observers_share_references_for_delivery_and_history_only_after_ui_drain() {
+    let mut runtime = observed_runtime().await;
+    let first = runtime.subscribe(observer_identity(1));
+    let second = runtime.subscribe(observer_identity(2));
+    let request = send_request();
+    runtime.send_message(request.clone()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(first.try_recv().unwrap_err(), TryRecvError::Empty);
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    let a = first.try_recv().unwrap();
+    let b = second.try_recv().unwrap();
+    assert!(Arc::ptr_eq(&a.0, &b.0));
+    assert!(matches!(&*a.0, Notification::Persisted { nonce, .. } if *nonce == request.nonce));
+    let DeliveryEvent::Accepted(ack) = delivery_event(&mut runtime).await else {
+        panic!("expected ACK")
+    };
+    let a = first.try_recv().unwrap();
+    let b = second.try_recv().unwrap();
+    assert!(Arc::ptr_eq(&a.0, &b.0));
+    assert!(matches!(&*a.0, Notification::Accepted { message, .. }
+        if message.id == ack.message.message.id && message.revision == ack.message.revision));
+
+    let history = Before {
+        conversation: request.conversation,
+        cursor: None,
+    };
+    runtime.request(history).unwrap();
+    let page = event(&mut runtime).await.result.unwrap();
+    let a = first.try_recv().unwrap();
+    let b = second.try_recv().unwrap();
+    assert!(Arc::ptr_eq(&a.0, &b.0));
+    assert!(
+        matches!(&*a.0, Notification::History { request, result: Ok(window) }
+        if *request == history && window.count == page.messages.len())
+    );
+
+    let mut conflict = request;
+    conflict.message.text.push('!');
+    runtime.send_message(conflict).unwrap();
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    first.try_recv().unwrap();
+    second.try_recv().unwrap();
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Failed { .. }
+    ));
+    let a = first.try_recv().unwrap();
+    let b = second.try_recv().unwrap();
+    assert!(Arc::ptr_eq(&a.0, &b.0));
+    assert!(matches!(&*a.0, Notification::Failed { .. }));
+    assert!(runtime.unsubscribe(observer_identity(1)));
+    assert_eq!(first.try_recv().unwrap_err(), TryRecvError::Disconnected);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn slow_observer_disconnects_without_blocking_history_or_delivery_ack() {
+    use lib_bus::BusKind;
+    let mut runtime = observed_runtime().await;
+    let slow = runtime.subscribe(observer_identity(1));
+    let fast = runtime.subscribe(observer_identity(2));
+    let request = Before {
+        conversation: ConversationId::Chat(88),
+        cursor: None,
+    };
+    for _ in 0..=RuntimeNotification::CHANNEL_CAPACITY {
+        runtime.request(request).unwrap();
+        assert!(event(&mut runtime).await.result.is_ok());
+        assert!(matches!(
+            &*fast.try_recv().unwrap().0,
+            Notification::History { .. }
+        ));
+    }
+    for _ in 0..RuntimeNotification::CHANNEL_CAPACITY {
+        slow.try_recv().unwrap();
+    }
+    assert_eq!(slow.try_recv().unwrap_err(), TryRecvError::Disconnected);
+    runtime.send_message(send_request()).unwrap();
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Persisted { .. }
+    ));
+    assert!(matches!(
+        &*fast.try_recv().unwrap().0,
+        Notification::Persisted { .. }
+    ));
+    assert!(matches!(
+        delivery_event(&mut runtime).await,
+        DeliveryEvent::Accepted(_)
+    ));
+    assert!(matches!(
+        &*fast.try_recv().unwrap().0,
+        Notification::Accepted { .. }
+    ));
+    // Explicit recovery: reload authoritative history before creating a fresh subscription.
+    runtime.request(request).unwrap();
+    assert!(event(&mut runtime).await.result.is_ok());
+    fast.try_recv().unwrap();
+    let recovered = runtime.subscribe(observer_identity(1));
+    assert_eq!(recovered.try_recv().unwrap_err(), TryRecvError::Empty);
+    assert!(runtime.unsubscribe(observer_identity(1)));
+    assert_eq!(
+        recovered.try_recv().unwrap_err(),
+        TryRecvError::Disconnected
+    );
+    runtime.shutdown().await.unwrap();
+}
+
 fn scope() -> CacheScope {
     CacheScope {
         tenant: [5; 16],
@@ -468,6 +597,7 @@ fn queue_runtime() -> MessageRuntime {
     let (sends, _) = spsc::bounded_async(1);
     let (_, delivery) = spsc::bounded_async(1);
     MessageRuntime {
+        observers: LocalBus::new().unwrap(),
         sends: Some(sends),
         delivery,
         requests: Some(requests),

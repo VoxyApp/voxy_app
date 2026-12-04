@@ -22,7 +22,11 @@ workspace = true
 [dependencies]
 lib_thread = { workspace = true }
 lib_utils = { workspace = true }
-lib_protocol = { workspace = true, features = ["identifiers", "types", "handler"]}
+lib_protocol = { workspace = true, features = [
+    "identifiers",
+    "types",
+    "handler",
+] }
 
 
 # -- Tracing
@@ -36,7 +40,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 tracing-subscriber = { workspace = true }
-criterion    = { workspace = true }
+criterion = { workspace = true }
 hdrhistogram = "7"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -44,3 +48,4 @@ tokio = { workspace = true, features = ["sync"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 tokio_with_wasm = { workspace = true, features = ["sync"] }
+wasm-bindgen-test = { workspace = true }

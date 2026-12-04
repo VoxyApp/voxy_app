@@ -350,6 +350,7 @@ dependencies = [
  "grapple_utils",
  "indexmap 2.14.2",
  "js-sys",
+ "lib_bus",
  "lib_crypto",
  "lib_media",
  "lib_protocol",
@@ -3968,6 +3969,7 @@ dependencies = [
  "tokio_with_wasm",
  "tracing",
  "tracing-subscriber",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

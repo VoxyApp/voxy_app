@@ -8,9 +8,16 @@ use crate::message_server::{
 };
 use crate::storage::MessageCache;
 use crossfire::{AsyncRx, AsyncTx, TryRecvError, TrySendError, spsc};
+use lib_bus::{BusReceiverAsync, LocalBus};
+use lib_protocol::Identity;
 use lib_protocol::identifiers::IdUuid;
 use std::collections::HashSet;
 use std::sync::Arc;
+
+mod events;
+pub use events::{
+    DeliveryEvent, HistoryWindow, MessageReference, Notification, RuntimeEvent, RuntimeNotification,
+};
 
 const QUEUE_CAPACITY: usize = 32;
 const SERVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -34,28 +41,8 @@ impl std::fmt::Display for SubmitError {
 impl std::error::Error for SubmitError {}
 
 #[derive(Debug)]
-pub struct RuntimeEvent {
-    pub request: Before,
-    pub result: Result<Page, String>,
-}
-
-#[derive(Debug)]
-pub enum DeliveryEvent {
-    Restored(Vec<PendingMessage>),
-    Persisted {
-        conversation: ConversationId,
-        nonce: lib_protocol::identifiers::MessageId,
-    },
-    Failed {
-        conversation: ConversationId,
-        nonce: lib_protocol::identifiers::MessageId,
-        error: String,
-    },
-    Accepted(SendAck),
-}
-
-#[derive(Debug)]
 pub struct MessageRuntime {
+    observers: LocalBus<RuntimeNotification>,
     sends: Option<AsyncTx<spsc::Array<SendMessage>>>,
     delivery: AsyncRx<spsc::Array<DeliveryEvent>>,
     requests: Option<AsyncTx<spsc::Array<Before>>>,
@@ -75,6 +62,18 @@ impl std::fmt::Debug for Wake {
 }
 
 impl MessageRuntime {
+    /// Register one independent consumer, not one subscription per pane.
+    /// A disconnected receiver MUST discard its stale view, reload authoritative
+    /// history/pending state, and resubscribe. Queued events may precede the gap.
+    /// Reusing an identity replaces its subscription; no events are replayed.
+    pub fn subscribe(&mut self, identity: Identity) -> BusReceiverAsync<RuntimeNotification> {
+        self.observers.subscribe(identity)
+    }
+
+    pub fn unsubscribe(&mut self, identity: Identity) -> bool {
+        self.observers.unsubscribe(identity)
+    }
+
     pub fn request_repaint(&self) {
         (self.wake.0)();
     }
@@ -104,6 +103,7 @@ impl MessageRuntime {
             Arc::clone(&wake.0),
         ));
         Ok(Self {
+            observers: LocalBus::new().map_err(|error| error.to_string())?,
             sends: Some(sends),
             delivery,
             requests: Some(requests),
@@ -128,7 +128,10 @@ impl MessageRuntime {
 
     pub fn try_recv_delivery(&mut self) -> Result<Option<DeliveryEvent>, String> {
         match self.delivery.try_recv() {
-            Ok(event) => Ok(Some(event)),
+            Ok(event) => {
+                self.observers.publish(RuntimeNotification::from(&event));
+                Ok(Some(event))
+            }
             Err(TryRecvError::Empty) => Ok(None),
             Err(TryRecvError::Disconnected) => Err("message delivery runtime closed".into()),
         }
@@ -159,6 +162,7 @@ impl MessageRuntime {
         match self.events.try_recv() {
             Ok(event) => {
                 self.pending.remove(&event.request);
+                self.observers.publish(RuntimeNotification::from(&event));
                 Ok(Some(event))
             }
             Err(TryRecvError::Empty) => Ok(None),

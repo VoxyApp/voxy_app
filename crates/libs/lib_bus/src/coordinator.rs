@@ -29,6 +29,25 @@ impl<K: BusKind> BusSender<K> {
         self.clone()
     }
 
+    /// Enqueue a coordinator command without waiting; the error retains the command.
+    pub fn try_send_control(
+        &self,
+        command: BusCommand<K>,
+    ) -> std::result::Result<(), crossfire::TrySendError<BusCommand<K>>> {
+        self.command_tx.try_send(command)
+    }
+
+    pub fn try_shutdown(&self) -> std::result::Result<(), crossfire::TrySendError<BusCommand<K>>> {
+        self.try_send_control(BusCommand::Shutdown)
+    }
+
+    pub fn try_remove_publisher(
+        &self,
+        identity: Identity,
+    ) -> std::result::Result<(), crossfire::TrySendError<BusCommand<K>>> {
+        self.try_send_control(BusCommand::RemovePublisher { identity })
+    }
+
     pub fn shutdown(self) {
         trace!("sender sent Shutdown command");
         if self.command_tx.send(BusCommand::Shutdown).is_err() {
@@ -60,7 +79,16 @@ impl<K: BusKind> BusSender<K> {
     }
 
     pub async fn add_publisher_async(&self, identity: Identity) -> Result<PublisherSender<K>> {
-        let rx = self.add_publisher_inner(identity)?;
+        let (tx, rx) = crossfire::oneshot::oneshot();
+        self.command_tx
+            .clone()
+            .into_async()
+            .send(BusCommand::AddPublisher {
+                identity,
+                response_tx: tx,
+            })
+            .await
+            .map_err(|_| Error::ChannelClosed)?;
 
         match rx.recv_async().await {
             Ok(result) => {
@@ -167,7 +195,17 @@ impl<K: BusKind> BusSender<K> {
         pub_identity: Identity,
         sub_identity: Identity,
     ) -> Result<BusReceiver<K>> {
-        let rx = self.add_subscriber_inner(pub_identity, sub_identity)?;
+        let (tx, rx) = crossfire::oneshot::oneshot();
+        self.command_tx
+            .clone()
+            .into_async()
+            .send(BusCommand::AddSubscriber {
+                pub_identity,
+                sub_identity,
+                response_tx: tx,
+            })
+            .await
+            .map_err(|_| Error::ChannelClosed)?;
 
         match rx.recv_async().await {
             Ok(result) => {
@@ -187,6 +225,17 @@ impl<K: BusKind> BusSender<K> {
                 Err(Error::ChannelClosed)
             }
         }
+    }
+
+    pub fn try_remove_subscriber(
+        &self,
+        pub_identity: Identity,
+        sub_identity: Identity,
+    ) -> std::result::Result<(), crossfire::TrySendError<BusCommand<K>>> {
+        self.try_send_control(BusCommand::RemoveSubscriber {
+            pub_identity,
+            sub_identity,
+        })
     }
 
     pub fn remove_subscriber(&self, pub_identity: Identity, sub_identity: Identity) -> Result<()> {
@@ -341,7 +390,7 @@ impl<K: BusKind> HandlerSync for Bus<K> {
             } => {
                 if self.publishers.contains_key(&identity) {
                     warn!(identity = ?identity, "publisher already exists");
-                    _ = response_tx.send(Err(Error::PublisherAlreadyExists { identity }));
+                    response_tx.send(Err(Error::PublisherAlreadyExists { identity }));
                     return Ok(false);
                 }
 
@@ -383,7 +432,7 @@ impl<K: BusKind> HandlerSync for Bus<K> {
                         sub_identity = ?sub_identity,
                         "AddSubscriber: publisher not found",
                     );
-                    _ = response_tx.send(Err(Error::PublisherNotFound {
+                    response_tx.send(Err(Error::PublisherNotFound {
                         identity: pub_identity,
                     }));
                 }
@@ -419,5 +468,73 @@ impl<K: BusKind> HandlerSync for Bus<K> {
             Ok(msg) => Ok(Some(msg)),
             Err(_) => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lib_protocol::{Slot, Ssrc};
+    use lib_utils::test::target_test;
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    #[derive(Clone)]
+    struct Event;
+    impl BusKind for Event {
+        const CHANNEL_CAPACITY: usize = 1;
+        const COMMAND_CAPACITY: usize = 1;
+        const THREAD_PRIORITY: Priority = Priority::Highest;
+        type InnerCommand = ();
+    }
+
+    #[target_test]
+    fn async_registration_yields_on_full_ingress_and_resumes() {
+        let (command_tx, command_rx) = crossfire::mpsc::bounded_blocking(1);
+        let sender = BusSender::<Event> { command_tx };
+        assert!(sender.try_shutdown().is_ok());
+        let identity = Identity(Ssrc(1), Slot(0));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut publisher = pin!(sender.add_publisher_async(identity));
+        assert!(publisher.as_mut().poll(&mut cx).is_pending());
+        assert!(
+            matches!(sender.try_remove_publisher(identity), Err(crossfire::TrySendError::Full(BusCommand::RemovePublisher { identity: id })) if id == identity)
+        );
+        assert!(matches!(command_rx.try_recv(), Ok(BusCommand::Shutdown)));
+        assert!(publisher.as_mut().poll(&mut cx).is_pending());
+        match command_rx.try_recv() {
+            Ok(BusCommand::AddPublisher { response_tx, .. }) => {
+                response_tx.send(Err(Error::PublisherAlreadyExists { identity }))
+            }
+            _ => panic!("expected AddPublisher"),
+        }
+        assert!(matches!(
+            publisher.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Error::PublisherAlreadyExists { .. }))
+        ));
+
+        assert!(sender.try_shutdown().is_ok());
+        let mut subscriber = pin!(sender.add_subscriber_async(identity, identity));
+        assert!(subscriber.as_mut().poll(&mut cx).is_pending());
+        assert!(matches!(command_rx.try_recv(), Ok(BusCommand::Shutdown)));
+        assert!(subscriber.as_mut().poll(&mut cx).is_pending());
+        match command_rx.try_recv() {
+            Ok(BusCommand::AddSubscriber { response_tx, .. }) => {
+                response_tx.send(Err(Error::PublisherNotFound { identity }))
+            }
+            _ => panic!("expected AddSubscriber"),
+        }
+        assert!(matches!(
+            subscriber.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Error::PublisherNotFound { .. }))
+        ));
+        drop(command_rx);
+        assert!(matches!(
+            sender.try_shutdown(),
+            Err(crossfire::TrySendError::Disconnected(BusCommand::Shutdown))
+        ));
     }
 }

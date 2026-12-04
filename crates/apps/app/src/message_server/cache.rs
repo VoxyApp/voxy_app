@@ -1,6 +1,7 @@
 //! Serial request driver: one outstanding request prevents bounded-queue loss.
 use crate::message_server::{ConversationId, Cursor, MessageDto, PAYLOAD_VERSION};
 use crate::storage::{self, Command, Completion, Event, MessageCache, Request, SubmitError};
+use lib_protocol::codec;
 
 #[derive(Debug)]
 pub(crate) struct Cache {
@@ -102,9 +103,7 @@ impl Cache {
         self.execute(Command::PendingPut(storage::PendingMessage {
             conversation: storage_conversation(pending.request.conversation),
             nonce: pending.request.nonce,
-            payload: storage::Payload(
-                serde_json::to_vec(&pending.request).map_err(|e| e.to_string())?,
-            ),
+            payload: storage::Payload(codec::encode(&pending.request).map_err(|e| e.to_string())?),
             error: pending
                 .error
                 .as_ref()
@@ -126,7 +125,7 @@ impl Cache {
                 .into_iter()
                 .map(|(id, row)| {
                     let request: super::SendMessage =
-                        serde_json::from_slice(&row.payload.0).map_err(|e| e.to_string())?;
+                        codec::decode(&row.payload.0).map_err(|e| e.to_string())?;
                     if storage_conversation(request.conversation) != row.conversation
                         || request.nonce != row.nonce
                     {
@@ -206,7 +205,7 @@ impl super::storage::MessageStorage for Cache {
     }
 
     async fn accept(&mut self, request: &super::SendMessage) -> Result<super::SendAck, String> {
-        let payload = serde_json::to_vec(&request.message).map_err(|e| e.to_string())?;
+        let payload = codec::encode(&request.message).map_err(|e| e.to_string())?;
         let message = Cache::accept(self, request.conversation, request.nonce, payload).await?;
         Ok(super::SendAck {
             conversation: request.conversation,
@@ -240,16 +239,18 @@ pub(crate) fn encode(dto: &MessageDto) -> Result<storage::StoredMessage, String>
         revision: storage::Revision(dto.revision),
         tombstone: storage::Tombstone(0),
         payload_version: storage::PayloadVersion(PAYLOAD_VERSION),
-        payload: serde_json::to_vec(dto).map_err(|e| e.to_string())?.into(),
+        payload: codec::to_bytes(dto).map_err(|e| e.to_string())?,
     })
 }
 
 pub(crate) fn decode(row: storage::StoredMessage) -> Result<MessageDto, String> {
     if row.payload_version.0 == 2 && row.tombstone.0 == 0 {
-        let (nonce, body): (lib_protocol::identifiers::MessageId, String) =
-            serde_json::from_slice(&row.payload).map_err(|e| e.to_string())?;
+        let (nonce, body): (
+            lib_protocol::identifiers::MessageId,
+            lib_protocol::bytes::Bytes,
+        ) = codec::decode(&row.payload).map_err(|e| e.to_string())?;
         let mut message: super::domain::ChatMessageItem =
-            serde_json::from_str(&body).map_err(|e| e.to_string())?;
+            codec::decode(&body).map_err(|e| e.to_string())?;
         message.id = row.id;
         return Ok(MessageDto {
             nonce: Some(nonce),
@@ -262,8 +263,7 @@ pub(crate) fn decode(row: storage::StoredMessage) -> Result<MessageDto, String> 
     if row.payload_version.0 != PAYLOAD_VERSION || row.tombstone.0 != 0 {
         return Err("unsupported message payload version or tombstone".into());
     }
-    let dto: MessageDto =
-        serde_json::from_slice(row.payload.as_ref()).map_err(|e| e.to_string())?;
+    let dto: MessageDto = codec::decode(row.payload.as_ref()).map_err(|e| e.to_string())?;
     if dto.version != PAYLOAD_VERSION
         || dto.sequence != row.sequence.0
         || dto.revision != row.revision.0

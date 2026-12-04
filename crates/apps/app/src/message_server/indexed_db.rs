@@ -1,8 +1,11 @@
-//! IndexedDB v2 mechanics. Payloads stay opaque strings; only safe integer metadata
-//! passes through JSON/JS numbers. All chained requests are queued in IDB callbacks.
+//! IndexedDB v3 mechanics. MessagePack payloads use structured-cloned binary fields.
+//! Only safe integer metadata crosses JS numbers; requests stay in IDB callbacks.
 use super::{MAX_PAGE_BYTES, MAX_PAYLOAD_BYTES, Row};
-use js_sys::{Array, JSON, Promise};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use js_sys::{Array, ArrayBuffer, Object, Promise, Reflect, Uint8Array};
+use lib_protocol::{
+    codec,
+    identifiers::{IdUuid, MessageId},
+};
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
@@ -18,17 +21,89 @@ const MAX_SAFE: i64 = 9_007_199_254_740_991;
 fn err(e: JsValue) -> String {
     super::js_error(e)
 }
-fn encode<T: Serialize>(v: &T) -> Result<JsValue, String> {
-    JSON::parse(&serde_json::to_string(v).map_err(|e| e.to_string())?).map_err(err)
+fn field(value: &JsValue, name: &str) -> Result<JsValue, String> {
+    Reflect::get(value, &JsValue::from_str(name)).map_err(err)
 }
-fn decode<T: DeserializeOwned>(v: &JsValue) -> Result<T, String> {
-    let text = JSON::stringify(v)
-        .map_err(err)?
+fn text(value: &JsValue, name: &str) -> Result<String, String> {
+    field(value, name)?
         .as_string()
-        .ok_or("invalid IndexedDB record")?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+        .ok_or_else(|| format!("invalid IndexedDB {name}"))
 }
-fn bounded(payload: &str) -> Result<(), String> {
+fn integer(value: &JsValue, name: &str) -> Result<i64, String> {
+    let n = field(value, name)?
+        .as_f64()
+        .ok_or_else(|| format!("invalid IndexedDB {name}"))?;
+    if !n.is_finite() || n.fract() != 0.0 || n.abs() > MAX_SAFE as f64 {
+        return Err(format!("invalid IndexedDB {name}"));
+    }
+    Ok(n as i64)
+}
+fn binary(value: &JsValue, name: &str) -> Result<Vec<u8>, String> {
+    let value = field(value, name)?;
+    let bytes = if let Some(array) = value.dyn_ref::<Uint8Array>() {
+        array.clone()
+    } else if let Some(buffer) = value.dyn_ref::<ArrayBuffer>() {
+        Uint8Array::new(buffer)
+    } else {
+        return Err(format!("IndexedDB {name} must be binary; reset required"));
+    };
+    if bytes.length() as usize > MAX_PAYLOAD_BYTES {
+        return Err("IndexedDB payload exceeds byte limit".into());
+    }
+    Ok(bytes.to_vec())
+}
+fn record(fields: &[(&str, JsValue)]) -> Result<JsValue, String> {
+    let object = Object::new();
+    for (name, value) in fields {
+        if !Reflect::set(&object, &JsValue::from_str(name), value).map_err(err)? {
+            return Err(format!("cannot set IndexedDB {name}"));
+        }
+    }
+    Ok(object.into())
+}
+fn key(parts: &[JsValue]) -> JsValue {
+    parts.iter().collect::<Array>().into()
+}
+fn message_key(scope: &str, sequence: i64) -> JsValue {
+    key(&[scope.into(), JsValue::from_f64(sequence as f64)])
+}
+fn nonce_key(scope: &str, nonce: &str) -> JsValue {
+    key(&[scope.into(), nonce.into()])
+}
+fn pending_key(account: &str, scope: &str, nonce: &str) -> JsValue {
+    key(&[account.into(), scope.into(), nonce.into()])
+}
+trait Record: Sized {
+    fn to_js(&self) -> Result<JsValue, String>;
+    fn from_js(value: &JsValue) -> Result<Self, String>;
+}
+fn encode<T: Record>(value: &T) -> Result<JsValue, String> {
+    value.to_js()
+}
+fn decode<T: Record>(value: &JsValue) -> Result<T, String> {
+    T::from_js(value)
+}
+// RecoveryCursor stays String at the API boundary, but carries hex MessagePack, not JSON.
+fn encode_cursor(value: &(&String, &String, &String)) -> Result<String, String> {
+    use std::fmt::Write;
+    let bytes = codec::encode(value).map_err(|e| e.to_string())?;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(&mut text, "{byte:02x}").map_err(|e| e.to_string())?;
+    }
+    Ok(text)
+}
+fn decode_cursor(text: &str) -> Result<(String, String, String), String> {
+    if text.len() > 16384 || !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return Err("invalid pending cursor".into());
+    }
+    let bytes = (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|_| "invalid pending cursor"))
+        .collect::<Result<Vec<_>, _>>()?;
+    codec::decode(&bytes).map_err(|e| e.to_string())
+}
+fn bounded(payload: &[u8]) -> Result<(), String> {
     if payload.len() > MAX_PAYLOAD_BYTES {
         return Err("IndexedDB payload exceeds byte limit".into());
     }
@@ -45,26 +120,111 @@ fn validate(row: &Row) -> Result<(), String> {
     }
     Ok(())
 }
-#[derive(Serialize, Deserialize)]
 struct StoredRow {
     scope: String,
-    #[serde(flatten)]
     row: Row,
 }
-#[derive(Serialize, Deserialize)]
 pub(super) struct PendingRow {
     pub account: String,
     pub scope: String,
     pub nonce: String,
-    pub payload: String,
+    pub payload: Vec<u8>,
     pub error: Option<String>,
 }
-#[derive(Serialize, Deserialize)]
 struct NonceRow {
     scope: String,
     nonce: String,
-    body: String,
-    payload: String,
+    body: Vec<u8>,
+    payload: Vec<u8>,
+}
+impl Record for StoredRow {
+    fn to_js(&self) -> Result<JsValue, String> {
+        record(&[
+            ("scope", self.scope.as_str().into()),
+            ("sequence", JsValue::from_f64(self.row.sequence as f64)),
+            ("id", Uint8Array::from(self.row.id.as_bytes()).into()),
+            ("revision", JsValue::from_f64(self.row.revision as f64)),
+            ("version", self.row.version.into()),
+            ("tombstone", self.row.tombstone.into()),
+            (
+                "payload",
+                Uint8Array::from(self.row.payload.as_slice()).into(),
+            ),
+        ])
+    }
+    fn from_js(v: &JsValue) -> Result<Self, String> {
+        let id = binary(v, "id")?
+            .try_into()
+            .map_err(|_| "invalid IndexedDB id")?;
+        Ok(Self {
+            scope: text(v, "scope")?,
+            row: Row {
+                sequence: integer(v, "sequence")?,
+                id: MessageId::from_bytes(id),
+                revision: integer(v, "revision")?,
+                version: integer(v, "version")?
+                    .try_into()
+                    .map_err(|_| "invalid IndexedDB version")?,
+                tombstone: integer(v, "tombstone")?
+                    .try_into()
+                    .map_err(|_| "invalid IndexedDB tombstone")?,
+                payload: binary(v, "payload")?,
+            },
+        })
+    }
+}
+impl Record for PendingRow {
+    fn to_js(&self) -> Result<JsValue, String> {
+        record(&[
+            ("account", self.account.as_str().into()),
+            ("scope", self.scope.as_str().into()),
+            ("nonce", self.nonce.as_str().into()),
+            ("payload", Uint8Array::from(self.payload.as_slice()).into()),
+            (
+                "error",
+                self.error
+                    .as_deref()
+                    .map_or(JsValue::NULL, JsValue::from_str),
+            ),
+        ])
+    }
+    fn from_js(v: &JsValue) -> Result<Self, String> {
+        let error = field(v, "error")?;
+        let error = if error.is_null() {
+            None
+        } else {
+            let error = error.as_string().ok_or("invalid pending error")?;
+            if error.encode_utf16().count() > 1024 {
+                return Err("pending error exceeds limit".into());
+            }
+            Some(error)
+        };
+        Ok(Self {
+            account: text(v, "account")?,
+            scope: text(v, "scope")?,
+            nonce: text(v, "nonce")?,
+            payload: binary(v, "payload")?,
+            error,
+        })
+    }
+}
+impl Record for NonceRow {
+    fn to_js(&self) -> Result<JsValue, String> {
+        record(&[
+            ("scope", self.scope.as_str().into()),
+            ("nonce", self.nonce.as_str().into()),
+            ("body", Uint8Array::from(self.body.as_slice()).into()),
+            ("payload", Uint8Array::from(self.payload.as_slice()).into()),
+        ])
+    }
+    fn from_js(v: &JsValue) -> Result<Self, String> {
+        Ok(Self {
+            scope: text(v, "scope")?,
+            nonce: text(v, "nonce")?,
+            body: binary(v, "body")?,
+            payload: binary(v, "payload")?,
+        })
+    }
 }
 
 // Own every event handler until commit/abort (or cancellation). In particular,
@@ -217,8 +377,8 @@ fn on_success<T: 'static>(
 }
 fn key_range(scope: &str, start: i64, end: i64, upper_open: bool) -> Result<IdbKeyRange, String> {
     IdbKeyRange::bound_with_lower_open_and_upper_open(
-        &encode(&(scope, start))?,
-        &encode(&(scope, end))?,
+        &message_key(scope, start),
+        &message_key(scope, end),
         false,
         upper_open,
     )
@@ -352,6 +512,12 @@ async fn open_request(request: web_sys::IdbOpenDbRequest, name: &str) -> Result<
             }
             let result = (|| -> Result<(), String> {
                 let db: IdbDatabase = req.result().map_err(err)?.dyn_into().map_err(err)?;
+                if db.object_store_names().length() != 0 {
+                    return Err(
+                        "IndexedDB schema changed; reset required (reset-client/reset-server)"
+                            .into(),
+                    );
+                }
                 for (name, keys) in [
                     ("messages", &["scope", "sequence"][..]),
                     ("pending_messages", &["account", "scope", "nonce"][..]),
@@ -409,7 +575,7 @@ impl Database {
         if reset {
             open_request(factory.delete_database(name).map_err(err)?, name).await?;
         }
-        let db: IdbDatabase = open_request(factory.open_with_u32(name, 2).map_err(err)?, name)
+        let db: IdbDatabase = open_request(factory.open_with_u32(name, 3).map_err(err)?, name)
             .await?
             .dyn_into()
             .map_err(err)?;
@@ -482,7 +648,7 @@ impl Database {
         let tx = Transaction::new(&self.db, &["messages"], true, ())?;
         let store = tx.store("messages")?;
         for row in rows {
-            let key = encode(&(scope, row.sequence))?;
+            let key = message_key(scope, row.sequence);
             let value = encode(&StoredRow {
                 scope: scope.to_owned(),
                 row,
@@ -507,7 +673,7 @@ impl Database {
         let tx = Transaction::new(&self.db, &["pending_messages"], true, ())?;
         let store = tx.store("pending_messages")?;
         let request = store
-            .get(&encode(&(&row.account, &row.scope, &row.nonce))?)
+            .get(&pending_key(&row.account, &row.scope, &row.nonce))
             .map_err(err)?;
         tx.on(request, move |v, _| {
             if !v.is_undefined() {
@@ -527,14 +693,13 @@ impl Database {
         after: &str,
     ) -> Result<(Vec<PendingRow>, String), String> {
         let lower = if after.is_empty() {
-            encode(&[account])?
+            key(&[account.into()])
         } else {
-            let key: (String, String, String) =
-                serde_json::from_str(after).map_err(|e| e.to_string())?;
+            let key: (String, String, String) = decode_cursor(after)?;
             if key.0 != account {
                 return Err("pending cursor account mismatch".into());
             }
-            encode(&key)?
+            pending_key(&key.0, &key.1, &key.2)
         };
         let upper = Array::new();
         upper.push(&JsValue::from_str(account));
@@ -559,9 +724,8 @@ impl Database {
                 if row.account != account {
                     return Err("pending account mismatch".into());
                 }
-                let key: (String, String, String) = decode(&c.key().map_err(err)?)?;
                 let (rows, after) = result;
-                *after = serde_json::to_string(&key).map_err(|e| e.to_string())?;
+                *after = encode_cursor(&(&row.account, &row.scope, &row.nonce))?;
                 rows.push(row);
                 if rows.len() < 16 {
                     c.continue_().map_err(err)?;
@@ -575,20 +739,20 @@ impl Database {
         &self,
         scope: &str,
         nonce: &str,
-        body: String,
+        body: Vec<u8>,
         canonical: super::super::domain::ChatMessageItem,
-    ) -> Result<String, String> {
+    ) -> Result<Vec<u8>, String> {
         bounded(&body)?;
-        bounded(&serde_json::to_string(&canonical).map_err(|e| e.to_string())?)?;
+        bounded(&codec::encode(&canonical).map_err(|e| e.to_string())?)?;
         let tx = Transaction::new(
             &self.db,
             &["messages", "message_nonces"],
             true,
-            String::new(),
+            Vec::<u8>::new(),
         )?;
         let messages = tx.store("messages")?;
         let nonces = tx.store("message_nonces")?;
-        let lookup = nonces.get(&encode(&(scope, nonce))?).map_err(err)?;
+        let lookup = nonces.get(&nonce_key(scope, nonce)).map_err(err)?;
         let scope = scope.to_owned();
         let nonce = nonce.to_owned();
         tx.chain(lookup, move |v, result| {
@@ -620,8 +784,7 @@ impl Database {
                         1_000_000
                     };
                     let sequence = latest + 1;
-                    let nonce_id = serde_json::from_value(serde_json::Value::String(nonce.clone()))
-                        .map_err(|e| e.to_string())?;
+                    let nonce_id = nonce.parse::<MessageId>().map_err(|e| e.to_string())?;
                     let dto = super::super::MessageDto {
                         nonce: Some(nonce_id),
                         version: 1,
@@ -629,7 +792,7 @@ impl Database {
                         revision: 1,
                         message: canonical.clone(),
                     };
-                    let payload = serde_json::to_string(&dto).map_err(|e| e.to_string())?;
+                    let payload = codec::encode(&dto).map_err(|e| e.to_string())?;
                     let row = Row {
                         sequence,
                         id: dto.message.id,
@@ -676,7 +839,7 @@ impl Database {
             })?)
             .map_err(err)?;
         tx.store("pending_messages")?
-            .delete(&encode(&(account, scope, nonce))?)
+            .delete(&pending_key(account, scope, nonce))
             .map_err(err)?;
         tx.finish().await
     }

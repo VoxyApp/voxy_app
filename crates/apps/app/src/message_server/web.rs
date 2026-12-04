@@ -5,8 +5,11 @@ use super::{
     Before, ConversationId, Cursor, LATEST_SEQUENCE, MessageDto, PAGE_SIZE, PAYLOAD_VERSION, Page,
     PendingMessage, SendAck, SendMessage,
 };
-use lib_protocol::identifiers::{IdUuid, MessageId};
-use serde::{Deserialize, Serialize};
+use lib_protocol::{
+    codec,
+    identifiers::{IdUuid, MessageId},
+};
+use serde::Deserialize;
 
 #[path = "indexed_db.rs"]
 mod indexed_db;
@@ -37,14 +40,13 @@ impl StartupOptions {
 #[derive(Debug)]
 struct Database(indexed_db::Database);
 
-#[derive(Serialize, Deserialize)]
 struct Row {
     sequence: i64,
     id: MessageId,
     revision: i64,
     version: u16,
     tombstone: u8,
-    payload: String,
+    payload: Vec<u8>,
 }
 
 impl Database {
@@ -52,6 +54,7 @@ impl Database {
         if namespace.is_empty() || namespace.len() > 1024 {
             return Err("invalid IndexedDB namespace".into());
         }
+        // Keep the identity so schema v3 rejects old databases instead of silently bypassing them.
         let name = format!("voxy.messages.v1:{namespace}:{role}");
         indexed_db::Database::open(&name, reset).await.map(Self)
     }
@@ -89,7 +92,7 @@ impl Database {
             if row.payload.len() > MAX_PAYLOAD_BYTES || bytes > MAX_PAGE_BYTES {
                 return Err("IndexedDB payload/page exceeds byte limit".into());
             }
-            let dto: MessageDto = serde_json::from_str(&row.payload).map_err(|e| e.to_string())?;
+            let dto: MessageDto = codec::decode(&row.payload).map_err(|e| e.to_string())?;
             if dto.sequence != row.sequence
                 || dto.version != PAYLOAD_VERSION
                 || dto.revision < 1
@@ -123,7 +126,7 @@ impl Database {
         let rows = messages
             .iter()
             .map(|message| {
-                let payload = serde_json::to_string(message).map_err(|e| e.to_string())?;
+                let payload = codec::encode(message).map_err(|e| e.to_string())?;
                 bytes += payload.len();
                 if payload.len() > MAX_PAYLOAD_BYTES
                     || bytes > MAX_PAGE_BYTES
@@ -156,7 +159,7 @@ impl Database {
         request: &SendMessage,
         error: Option<String>,
     ) -> Result<(), String> {
-        let payload = serde_json::to_string(request).map_err(|e| e.to_string())?;
+        let payload = codec::encode(request).map_err(|e| e.to_string())?;
         let error = error.map(|text| {
             let utf16: Vec<u16> = text.encode_utf16().take(1024).collect();
             String::from_utf16_lossy(&utf16)
@@ -181,7 +184,7 @@ impl Database {
             revision: row.revision,
             version: row.version,
             tombstone: 0,
-            payload: serde_json::to_string(row).map_err(|e| e.to_string())?,
+            payload: codec::encode(row).map_err(|e| e.to_string())?,
         };
         self.0
             .promote(
@@ -200,7 +203,7 @@ impl Database {
             .into_iter()
             .map(|row| {
                 let request: SendMessage =
-                    serde_json::from_str(&row.payload).map_err(|e| e.to_string())?;
+                    codec::decode(&row.payload).map_err(|e| e.to_string())?;
                 if row.scope != scope(request.conversation)
                     || row.nonce != request.nonce.to_string()
                 {
@@ -219,7 +222,7 @@ impl Database {
         // Keep the original body for nonce conflict detection; canonical ID differs.
         let mut canonical = request.message.clone();
         canonical.id = MessageId::new_v4();
-        let body = serde_json::to_string(&request.message).map_err(|e| e.to_string())?;
+        let body = codec::encode(&request.message).map_err(|e| e.to_string())?;
         let payload = self
             .0
             .send(
@@ -229,7 +232,7 @@ impl Database {
                 canonical,
             )
             .await?;
-        let message: MessageDto = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+        let message: MessageDto = codec::decode(&payload).map_err(|e| e.to_string())?;
         Ok(SendAck {
             conversation: request.conversation,
             nonce: request.nonce,

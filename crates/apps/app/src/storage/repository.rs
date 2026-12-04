@@ -208,8 +208,24 @@ impl Repository {
         // SQLx's direct connection entry avoids the Acquire higher-ranked lifetime
         // limitation when initialization runs inside a spawned Send future.
         let mut initialization = connection.begin_with("BEGIN IMMEDIATE").await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *initialization)
+            .await?;
+        let has_messages: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='messages'",
+        )
+        .fetch_one(&mut *initialization)
+        .await?;
+        if has_messages != 0 && version != 3 {
+            return Err(StorageError::Invalid(
+                "message storage schema changed; reset required",
+            ));
+        }
         MIGRATOR
             .run_direct(None, &mut *initialization, false)
+            .await?;
+        sqlx::query("PRAGMA user_version=3")
+            .execute(&mut *initialization)
             .await?;
         initialization.commit().await?;
         let mut identity = [0; 32];
@@ -467,9 +483,8 @@ impl Repository {
                 .ok_or(StorageError::Invalid("sequence exhausted"))?;
             let id = MessageId::new_v4();
             // Storage owns only the opaque body; the adapter reconstructs protocol metadata.
-            let body = std::str::from_utf8(&request.payload.0)
-                .map_err(|_| StorageError::Invalid("send body encoding"))?;
-            let payload = serde_json::to_vec(&(request.nonce, body))
+            let body = lib_protocol::bytes::Bytes::from(request.payload.0);
+            let payload = lib_protocol::codec::to_bytes(&(request.nonce, &body))
                 .map_err(|_| StorageError::Invalid("send envelope"))?;
             if payload.len() > MAX_PAYLOAD_BYTES {
                 return Err(StorageError::Invalid("send envelope size"));
@@ -503,7 +518,7 @@ impl Repository {
             )
             .await?;
             let message_id = id.as_bytes();
-            sqlx::query!("INSERT INTO message_nonces(scope, kind, server_id, channel_id, nonce, message_id, request) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", scope, kind, server_id, channel_id, nonce, message_id, request.payload.0).execute(&mut *tx).await?;
+            sqlx::query!("INSERT INTO message_nonces(scope, kind, server_id, channel_id, nonce, message_id, request) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", scope, kind, server_id, channel_id, nonce, message_id, body.as_ref()).execute(&mut *tx).await?;
             message
         };
         tx.commit().await?;
@@ -743,6 +758,79 @@ mod rollback_tests {
             Err(StorageError::Invalid("page bytes"))
         ));
         repository.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn binary_server_envelope_roundtrips_and_deduplicates() {
+        let mut repository = Repository::open(DatabaseLocation::Memory, SCOPE)
+            .await
+            .unwrap();
+        let nonce = MessageId::new_v4();
+        let body = vec![0, 255, 128, 0xc1];
+        let request = || super::super::ServerAccept {
+            conversation: ConversationId::Chat(1),
+            nonce,
+            payload: Payload(body.clone()),
+        };
+        let super::super::Completion::Accepted { message, .. } =
+            repository.accept(request()).await.unwrap()
+        else {
+            panic!("expected accepted message");
+        };
+        let (stored_nonce, stored_body): (MessageId, lib_protocol::bytes::Bytes) =
+            lib_protocol::codec::decode(&message.payload).unwrap();
+        assert_eq!(stored_nonce, nonce);
+        assert_eq!(stored_body.as_ref(), body);
+        let super::super::Completion::Accepted { message: retry, .. } =
+            repository.accept(request()).await.unwrap()
+        else {
+            panic!("expected deduplicated message");
+        };
+        assert_eq!(message.id, retry.id);
+        assert_eq!(message.payload, retry.payload);
+        let mut conflict = request();
+        conflict.payload.0[0] = 1;
+        assert!(repository.accept(conflict).await.is_err());
+        assert_eq!(
+            repository
+                .before(ConversationId::Chat(1), None, 128)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn old_payload_schema_requires_reset_without_changing_marker() {
+        let path =
+            std::env::temp_dir().join(format!("voxy-old-schema-{}.sqlite", MessageId::new_v4()));
+        let mut repository = Repository::open(DatabaseLocation::File(path.to_owned()), SCOPE)
+            .await
+            .unwrap();
+        repository
+            .connection
+            .execute("PRAGMA user_version=0")
+            .await
+            .unwrap();
+        repository.close().await.unwrap();
+        assert!(matches!(
+            Repository::open(DatabaseLocation::File(path.to_owned()), SCOPE).await,
+            Err(StorageError::Invalid(
+                "message storage schema changed; reset required"
+            ))
+        ));
+        let mut connection =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+                .await
+                .unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, 0);
+        connection.close().await.unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

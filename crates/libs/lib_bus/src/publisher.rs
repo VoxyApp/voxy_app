@@ -26,6 +26,31 @@ pub struct PublisherSender<K: BusKind> {
 }
 
 impl<K: BusKind> PublisherSender<K> {
+    /// Convert both existing queues to Crossfire's async senders without replacing them.
+    pub fn into_async(self) -> PublisherSenderAsync<K> {
+        PublisherSenderAsync {
+            data_tx: self.data_tx.into_async(),
+            command_tx: self.command_tx.into_async(),
+        }
+    }
+
+    /// Never wait for capacity; the error retains the original event.
+    pub fn try_publish(&self, data: K) -> std::result::Result<(), crossfire::TrySendError<K>> {
+        self.data_tx
+            .try_send(PublisherCommand::Data(data))
+            .map_err(data_error)
+    }
+
+    /// Never wait for command capacity; the error retains the original command.
+    pub fn try_send_command(
+        &self,
+        cmd: K::InnerCommand,
+    ) -> std::result::Result<(), crossfire::TrySendError<K::InnerCommand>> {
+        self.command_tx
+            .try_send(PublisherCommand::Control(ControlCommand::Custom(cmd)))
+            .map_err(command_error)
+    }
+
     /// Опубликовать данные всем подписчикам.
     pub fn publish(
         &self,
@@ -44,6 +69,93 @@ impl<K: BusKind> PublisherSender<K> {
         self.command_tx
             .send(PublisherCommand::Control(ControlCommand::Custom(cmd)))
     }
+}
+
+/// Async ingress to the same weighted queues as [`PublisherSender`].
+/// Conversion preserves queued events and does not spawn a forwarding task.
+pub struct PublisherSenderAsync<K: BusKind> {
+    data_tx: crossfire::AsyncTx<Mux<crossfire::spsc::Array<PublisherCommand<K>>>>,
+    command_tx: crossfire::AsyncTx<Mux<crossfire::spsc::Array<PublisherCommand<K>>>>,
+}
+
+impl<K: BusKind> PublisherSenderAsync<K> {
+    pub async fn publish(&self, data: K) -> std::result::Result<(), crossfire::SendError<K>>
+    where
+        K: Unpin,
+        K::InnerCommand: Unpin,
+    {
+        self.data_tx
+            .send(PublisherCommand::Data(data))
+            .await
+            .map_err(|e| crossfire::SendError(take_data(e.0)))
+    }
+
+    pub async fn send_command(
+        &self,
+        cmd: K::InnerCommand,
+    ) -> std::result::Result<(), crossfire::SendError<K::InnerCommand>>
+    where
+        K: Unpin,
+        K::InnerCommand: Unpin,
+    {
+        self.command_tx
+            .send(PublisherCommand::Control(ControlCommand::Custom(cmd)))
+            .await
+            .map_err(|e| crossfire::SendError(take_command(e.0)))
+    }
+
+    pub fn try_publish(&self, data: K) -> std::result::Result<(), crossfire::TrySendError<K>> {
+        self.data_tx
+            .try_send(PublisherCommand::Data(data))
+            .map_err(data_error)
+    }
+
+    pub fn try_send_command(
+        &self,
+        cmd: K::InnerCommand,
+    ) -> std::result::Result<(), crossfire::TrySendError<K::InnerCommand>> {
+        self.command_tx
+            .try_send(PublisherCommand::Control(ControlCommand::Custom(cmd)))
+            .map_err(command_error)
+    }
+}
+
+fn take_data<K: BusKind>(command: PublisherCommand<K>) -> K {
+    match command {
+        PublisherCommand::Data(data) => data,
+        _ => unreachable!("data ingress only sends data"),
+    }
+}
+
+fn take_command<K: BusKind>(command: PublisherCommand<K>) -> K::InnerCommand {
+    match command {
+        PublisherCommand::Control(ControlCommand::Custom(cmd)) => cmd,
+        _ => unreachable!("custom command ingress only sends custom commands"),
+    }
+}
+
+fn map_try_error<T, U>(
+    error: crossfire::TrySendError<T>,
+    map: impl FnOnce(T) -> U,
+) -> crossfire::TrySendError<U> {
+    match error {
+        crossfire::TrySendError::Full(value) => crossfire::TrySendError::Full(map(value)),
+        crossfire::TrySendError::Disconnected(value) => {
+            crossfire::TrySendError::Disconnected(map(value))
+        }
+    }
+}
+
+fn data_error<K: BusKind>(
+    error: crossfire::TrySendError<PublisherCommand<K>>,
+) -> crossfire::TrySendError<K> {
+    map_try_error(error, take_data)
+}
+
+fn command_error<K: BusKind>(
+    error: crossfire::TrySendError<PublisherCommand<K>>,
+) -> crossfire::TrySendError<K::InnerCommand> {
+    map_try_error(error, take_command)
 }
 
 /// Внутренний хэндл микрошины. Используется координатором.
@@ -257,12 +369,14 @@ impl<K: BusKind> HandlerSync for Publisher<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::convert::Infallible;
-    use std::sync::Arc;
     use lib_protocol::{Slot, Ssrc};
     use lib_thread::Priority;
+    use std::convert::Infallible;
+    use std::sync::Arc;
 
-    #[derive(Clone)]
+    use lib_utils::test::{target_test, tokio_target_test};
+
+    #[derive(Clone, Debug)]
     struct Event<const POLICY: u8>(Arc<String>);
 
     impl<const POLICY: u8> BusKind for Event<POLICY> {
@@ -277,8 +391,73 @@ mod tests {
         type InnerCommand = Infallible;
     }
 
+    #[tokio_target_test]
+    async fn sender_conversion_preserves_queue_and_owned_errors() {
+        let mut mux = Multiplex::new();
+        let data_tx = mux.bounded_tx_with_weight(1, 1);
+        let command_tx = mux.bounded_tx_with_weight(1, 256);
+        let sender = PublisherSender::<Event<2>> {
+            data_tx,
+            command_tx,
+        };
+        let first = Arc::new("first".to_owned());
+        let second = Arc::new("second".to_owned());
+        assert!(sender.try_publish(Event(Arc::clone(&first))).is_ok());
+        match sender.try_publish(Event(Arc::clone(&second))) {
+            Err(crossfire::TrySendError::Full(event)) => assert!(Arc::ptr_eq(&event.0, &second)),
+            _ => panic!("expected owned Full"),
+        }
+        let sender = sender.into_async();
+        assert!(
+            matches!(mux.try_recv(), Ok(PublisherCommand::Data(event)) if Arc::ptr_eq(&event.0, &first))
+        );
+        sender.publish(Event(Arc::clone(&second))).await.unwrap();
+        assert!(
+            matches!(mux.try_recv(), Ok(PublisherCommand::Data(event)) if Arc::ptr_eq(&event.0, &second))
+        );
+        drop(mux);
+        match sender.try_publish(Event(Arc::clone(&first))) {
+            Err(crossfire::TrySendError::Disconnected(event)) => {
+                assert!(Arc::ptr_eq(&event.0, &first))
+            }
+            _ => panic!("expected owned Disconnected"),
+        }
+    }
+
+    #[target_test]
+    fn commands_return_owned_full_and_disconnected() {
+        #[derive(Clone)]
+        struct Kind;
+        impl BusKind for Kind {
+            const CHANNEL_CAPACITY: usize = 1;
+            const COMMAND_CAPACITY: usize = 1;
+            const THREAD_PRIORITY: Priority = Priority::Highest;
+            type InnerCommand = String;
+        }
+        let mut mux = Multiplex::new();
+        let sender = PublisherSender::<Kind> {
+            data_tx: mux.bounded_tx_with_weight(1, 1),
+            command_tx: mux.bounded_tx_with_weight(1, 256),
+        };
+        assert!(sender.try_send_command("first".into()).is_ok());
+        assert!(
+            matches!(sender.try_send_command("full".into()), Err(crossfire::TrySendError::Full(cmd)) if cmd == "full")
+        );
+        let sender = sender.into_async();
+        assert!(
+            matches!(sender.try_send_command("async full".into()), Err(crossfire::TrySendError::Full(cmd)) if cmd == "async full")
+        );
+        drop(mux);
+        assert!(
+            matches!(sender.try_send_command("closed".into()), Err(crossfire::TrySendError::Disconnected(cmd)) if cmd == "closed")
+        );
+    }
+
     fn publisher<const P: u8>() -> Publisher<Event<P>> {
-        Publisher { mux: Multiplex::new(), subscribers: HashMap::new() }
+        Publisher {
+            mux: Multiplex::new(),
+            subscribers: HashMap::new(),
+        }
     }
 
     fn subscribe<const P: u8>(p: &mut Publisher<Event<P>>, n: u32) -> BusReceiver<Event<P>> {
@@ -287,50 +466,66 @@ mod tests {
         rx
     }
 
-    #[test]
+    #[target_test]
     fn disconnect_isolates_a_slow_subscriber_and_preserves_shared_payload() {
         let mut p = publisher::<2>();
         let slow = subscribe(&mut p, 1);
         let fast = subscribe(&mut p, 2);
         let payload = Arc::new(String::from("shared payload"));
-        p.handle(PublisherCommand::Data(Event(Arc::clone(&payload)))).unwrap();
+        p.handle(PublisherCommand::Data(Event(Arc::clone(&payload))))
+            .unwrap();
         assert!(Arc::ptr_eq(&fast.try_recv().unwrap().0, &payload));
-        p.handle(PublisherCommand::Data(Event(Arc::clone(&payload)))).unwrap();
+        p.handle(PublisherCommand::Data(Event(Arc::clone(&payload))))
+            .unwrap();
         assert_eq!(p.subscribers.len(), 1);
         assert!(Arc::ptr_eq(&fast.try_recv().unwrap().0, &payload));
         assert!(slow.try_recv().is_ok());
-        assert!(matches!(slow.try_recv(), Err(crossfire::TryRecvError::Disconnected)));
+        assert!(matches!(
+            slow.try_recv(),
+            Err(crossfire::TryRecvError::Disconnected)
+        ));
     }
 
-    #[test]
+    #[target_test]
     fn drop_newest_keeps_the_subscription_and_buffered_event() {
         let mut p = publisher::<1>();
         let rx = subscribe(&mut p, 1);
-        p.handle(PublisherCommand::Data(Event(Arc::new("first".into())))).unwrap();
-        p.handle(PublisherCommand::Data(Event(Arc::new("second".into())))).unwrap();
+        p.handle(PublisherCommand::Data(Event(Arc::new("first".into()))))
+            .unwrap();
+        p.handle(PublisherCommand::Data(Event(Arc::new("second".into()))))
+            .unwrap();
         assert_eq!(p.subscribers.len(), 1);
         assert_eq!(rx.try_recv().unwrap().0.as_str(), "first");
-        p.handle(PublisherCommand::Data(Event(Arc::new("third".into())))).unwrap();
+        p.handle(PublisherCommand::Data(Event(Arc::new("third".into()))))
+            .unwrap();
         assert_eq!(rx.try_recv().unwrap().0.as_str(), "third");
     }
 
-    #[test]
+    #[target_test]
     fn dropped_receiver_is_removed_without_stopping_the_publisher() {
         let mut p = publisher::<2>();
         drop(subscribe(&mut p, 1));
-        assert!(!p.handle(PublisherCommand::Data(Event(Arc::new("event".into())))).unwrap());
+        assert!(
+            !p.handle(PublisherCommand::Data(Event(Arc::new("event".into()))))
+                .unwrap()
+        );
         assert!(p.subscribers.is_empty());
     }
 
-    #[test]
+    #[target_test]
     fn default_policy_preserves_existing_blocking_semantics() {
-        assert_eq!(<Event<0> as BusKind>::OVERFLOW_POLICY, OverflowPolicy::Block);
+        assert_eq!(
+            <Event<0> as BusKind>::OVERFLOW_POLICY,
+            OverflowPolicy::Block
+        );
         let mut p = publisher::<0>();
         let rx = subscribe(&mut p, 1);
-        p.handle(PublisherCommand::Data(Event(Arc::new("event".into())))).unwrap();
+        p.handle(PublisherCommand::Data(Event(Arc::new("event".into()))))
+            .unwrap();
         assert_eq!(rx.try_recv().unwrap().0.as_str(), "event");
         drop(rx);
-        p.handle(PublisherCommand::Data(Event(Arc::new("closed".into())))).unwrap();
+        p.handle(PublisherCommand::Data(Event(Arc::new("closed".into()))))
+            .unwrap();
         assert!(p.subscribers.is_empty());
     }
 }

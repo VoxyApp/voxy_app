@@ -2,6 +2,28 @@
 
 Updated 2026-12-04. Canonical requirements: [current snapshot](../current/README.md), [storage contract](../current/MESSAGE_STORAGE_PLAN.md), [ordered work](../current/REFACTOR_PLAN.md).
 
+## Approved binary and bus direction — 2026-12-04
+
+User permits breaking development schemas: no JSON legacy compatibility required.
+
+1. Replace message/pending/fingerprint JSON with lib_protocol MessagePack codec. SQLite BLOB and IndexedDB Uint8Array hold binary payloads; IndexedDB metadata uses typed Rust conversions, not JSON parse/stringify. Old development stores require explicit reset.
+2. Reuse shared server/client models in lib_models; keep presentation-only state out of wire models. Introduce validated immutable Bytes-backed UTF-8 ownership before unchecked string access; no public unchecked Bytes variant. Avoid assuming ordinary serde Bytes decoding preserves receive-buffer ownership.
+3. Extend existing lib_bus rather than build an app bus: owned try_publish failures, Crossfire into_async conversion, genuinely async coordinator ingress. Preserve sync audio API and overflow policies.
+4. Use lib_bus for independent fanout observers after durable state transitions. Keep DB commands/completions point-to-point; ten panes read one L1, not ten subscriptions. Browser-local dispatch must not spawn blocking threads. Slow observers disconnect and resync rather than silently lose durable intent.
+5. Validate native/WASM, real browser storage, queue Full/Closed, shared payload identity and slow subscribers. Record existing structural/clippy debt without allowlist growth. No throughput claims without measurement.
+
+Implemented in the current uncommitted follow-up:
+
+- MessagePack binary payload persistence in native SQLite and browser IndexedDB v3; deterministic binary nonce fingerprints; no JSON storage bridge. Old development stores are rejected until explicit reset.
+- `lib_bus` gained owned nonblocking publish/control APIs, Crossfire async sender conversion, async coordinator ingress, and `LocalBus` for thread-free native/WASM fanout with DropNewest/Disconnect policies.
+- App runtime exposes shared observer notifications through `LocalBus`; reliable completion/delivery queues remain point-to-point. Notifications are emitted when the UI drains a completion, and share `Arc` metadata without copying message bodies.
+- Native app tests: 102 passed; lib_bus tests: 10 passed; WASM app check passed. Browser binary storage tests: 8 passed in actual headless Chrome according to the run evidence.
+- Deslop still reports the pre-existing app 3 diagnostics and lib_bus command/publisher cycle plus wide-directory baseline. No allowlist changes.
+
+Still pending before calling the binary protocol refactor complete: move client/server message wire models into `lib_models`, remove app-only `ChatMessageItem` from the wire boundary, design a validated Bytes-backed UTF-8 text type, and connect QUIC `Envelope<Bytes>` ingress directly to the shared model/storage path. No commit for this follow-up yet.
+
+Before: native/browser JSON storage + parallel event queues. After: binary storage behind MessageStorage, shared message policies, existing lib_bus notification fanout with platform execution isolated. Not merely renaming/moving functions, not replacing all command queues with broadcasts.
+
 ## Rust storage backend integration — 2026-12-04
 
 - User approved vibraudio-style common API with platform backends. Shared MessageStorage contract and send/ack/cache/history policies now live in message_server/storage.rs; native Cache and browser Database implement it. Execution drivers remain platform-specific.

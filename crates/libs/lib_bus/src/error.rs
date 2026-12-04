@@ -6,6 +6,8 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("thread-free fanout requires DropNewest or Disconnect overflow policy")]
+    LocalBlockingPolicy,
     #[error("channel closed")]
     ChannelClosed,
 

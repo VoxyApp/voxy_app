@@ -1,9 +1,16 @@
 //! Browser-local actor using Crossfire bounded SPSC try endpoints only.
 //! No channel waits, blocking calls, Send futures, or Tokio runtime are required.
 use crate::message_server::web::{BrowserHistory, StartupOptions};
-use crate::message_server::{Before, ConversationId, Page, PendingMessage, SendAck, SendMessage};
+use crate::message_server::{Before, ConversationId, SendMessage};
+use lib_bus::{BusReceiverAsync, LocalBus};
+use lib_protocol::Identity;
+
+mod events;
 use crossfire::{AsyncRx, AsyncTx, TryRecvError, TrySendError, spsc};
-use lib_protocol::identifiers::MessageId;
+pub use events::{
+    DeliveryEvent, HistoryWindow, MessageReference, Notification, RuntimeEvent, RuntimeNotification,
+};
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::collections::VecDeque;
@@ -11,21 +18,6 @@ use std::rc::Rc;
 
 const QUEUE_CAPACITY: usize = 32;
 const DELIVERY_CAPACITY: usize = 65;
-
-#[derive(Debug)]
-pub enum DeliveryEvent {
-    Restored(Vec<PendingMessage>),
-    Persisted {
-        conversation: ConversationId,
-        nonce: MessageId,
-    },
-    Failed {
-        conversation: ConversationId,
-        nonce: MessageId,
-        error: String,
-    },
-    Accepted(SendAck),
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitError {
@@ -41,12 +33,6 @@ impl std::fmt::Display for SubmitError {
     }
 }
 impl std::error::Error for SubmitError {}
-
-#[derive(Debug)]
-pub struct RuntimeEvent {
-    pub request: Before,
-    pub result: Result<Page, String>,
-}
 
 #[derive(Debug)]
 struct Driver {
@@ -69,6 +55,7 @@ struct State {
 }
 
 pub struct MessageRuntime {
+    observers: LocalBus<RuntimeNotification>,
     sends: AsyncTx<spsc::Array<SendMessage>>,
     delivery: AsyncRx<spsc::Array<DeliveryEvent>>,
     requests: AsyncTx<spsc::Array<Before>>,
@@ -85,6 +72,18 @@ impl std::fmt::Debug for MessageRuntime {
     }
 }
 impl MessageRuntime {
+    /// Register an independent consumer, not a pane. On disconnection the consumer
+    /// MUST discard stale state, reload authoritative history/pending state, and
+    /// resubscribe. Queued notifications may precede the gap; there is no replay.
+    /// Reusing an identity replaces its subscription.
+    pub fn subscribe(&mut self, identity: Identity) -> BusReceiverAsync<RuntimeNotification> {
+        self.observers.subscribe(identity)
+    }
+
+    pub fn unsubscribe(&mut self, identity: Identity) -> bool {
+        self.observers.unsubscribe(identity)
+    }
+
     pub async fn start(options: StartupOptions, wake: impl Fn() + 'static) -> Result<Self, String> {
         let history = BrowserHistory::ready(&options).await?;
         let (requests, receiver) = spsc::bounded_async(QUEUE_CAPACITY);
@@ -92,6 +91,7 @@ impl MessageRuntime {
         let (sends, send_receiver) = spsc::bounded_async(QUEUE_CAPACITY);
         let (delivery_sender, delivery) = spsc::bounded_async(DELIVERY_CAPACITY);
         let runtime = Self {
+            observers: LocalBus::new().map_err(|error| error.to_string())?,
             sends,
             delivery,
             requests,
@@ -154,6 +154,7 @@ impl MessageRuntime {
         match self.delivery.try_recv() {
             Ok(event) => {
                 self.state.borrow_mut().reserved -= 1;
+                self.observers.publish(RuntimeNotification::from(&event));
                 self.kick();
                 Ok(Some(event))
             }
@@ -199,6 +200,7 @@ impl MessageRuntime {
         match self.events.try_recv() {
             Ok(event) => {
                 self.pending.remove(&event.request);
+                self.observers.publish(RuntimeNotification::from(&event));
                 Ok(Some(event))
             }
             Err(TryRecvError::Empty) if !self.state.borrow().closed => Ok(None),

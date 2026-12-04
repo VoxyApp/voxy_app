@@ -1,7 +1,7 @@
 //! Real-browser tests of the Rust backend, not the legacy JavaScript implementation.
 use super::super::super::{Before, ConversationId, Cursor, MessageDto, domain::ChatMessageItem};
 use super::*;
-use lib_protocol::identifiers::MessageId;
+use lib_protocol::{codec, identifiers::MessageId};
 use lib_utils::test::tokio_target_test;
 use std::{future::Future, pin::pin, task::Poll};
 
@@ -16,6 +16,16 @@ export async function seedV1(name, value) {
     r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error);
   });
   try { await rawPut(db, 'messages', value); } finally { db.close(); }
+}
+export function rawGet(db, store, key) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const request = tx.objectStore(store).get(key);
+    let value;
+    request.onsuccess = () => { value = request.result; };
+    tx.oncomplete = () => resolve(value);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 export function rawPut(db, store, value) {
   return new Promise((resolve, reject) => {
@@ -46,6 +56,8 @@ export function deleteFixture(name) {
 extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(catch, js_name = seedV1)]
     async fn seed_v1(name: &str, value: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen::prelude::wasm_bindgen(catch, js_name = rawGet)]
+    async fn raw_get(db: &IdbDatabase, store: &str, key: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen::prelude::wasm_bindgen(catch, js_name = rawPut)]
     async fn raw_put(db: &IdbDatabase, store: &str, value: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen::prelude::wasm_bindgen(js_name = abortNextMessagePut)]
@@ -57,7 +69,7 @@ extern "C" {
 const SCOPE: &str = "chat:18446744073709551615";
 const NONCE: &str = "00000000-0000-4000-8000-000000000001";
 fn id() -> MessageId {
-    serde_json::from_value(serde_json::Value::String(NONCE.into())).unwrap()
+    NONCE.parse().unwrap()
 }
 fn name(label: &str) -> String {
     format!(
@@ -66,22 +78,22 @@ fn name(label: &str) -> String {
         js_sys::Math::random()
     )
 }
-fn row(sequence: i64, payload: &str) -> Row {
+fn row(sequence: i64, payload: impl AsRef<[u8]>) -> Row {
     Row {
         sequence,
         id: id(),
         revision: 1,
         version: 1,
         tombstone: 0,
-        payload: payload.into(),
+        payload: payload.as_ref().to_vec(),
     }
 }
-fn pending(account: &str, scope: &str, nonce: &str, payload: &str) -> PendingRow {
+fn pending(account: &str, scope: &str, nonce: &str, payload: impl AsRef<[u8]>) -> PendingRow {
     PendingRow {
         account: account.into(),
         scope: scope.into(),
         nonce: nonce.into(),
-        payload: payload.into(),
+        payload: payload.as_ref().to_vec(),
         error: None,
     }
 }
@@ -125,47 +137,66 @@ async fn together<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
 }
 
 #[tokio_target_test]
-async fn v1_upgrade_preserves_history_and_adds_v2_stores() {
+async fn old_schema_requires_reset_and_binary_history_survives_reopen() {
     let name = name("migration");
     seed_v1(
         &name,
         encode(&StoredRow {
             scope: SCOPE.into(),
-            row: row(10, "v1 history"),
+            row: row(10, "old history"),
         })
         .unwrap(),
     )
     .await
     .unwrap();
-    let db = Database::open(&name, false).await.unwrap();
-    assert_eq!(db.db.version(), 2.0);
+    assert!(
+        Database::open(&name, false)
+            .await
+            .unwrap_err()
+            .contains("reset required")
+    );
+    let db = Database::open(&name, true).await.unwrap();
+    assert_eq!(db.db.version(), 3.0);
+    assert!(db.read(SCOPE, 1, 11).await.unwrap().is_empty());
+    db.write(SCOPE, vec![row(10, [0, 255, 128, 1])], false)
+        .await
+        .unwrap();
+    let stored = raw_get(&db.db, "messages", message_key(SCOPE, 10))
+        .await
+        .unwrap();
+    let payload = field(&stored, "payload").unwrap();
+    assert!(payload.is_instance_of::<Uint8Array>());
+    assert!(field(&stored, "id").unwrap().is_instance_of::<Uint8Array>());
+    let buffer = payload.dyn_into::<Uint8Array>().unwrap().buffer();
+    Reflect::set(&stored, &"payload".into(), &buffer).unwrap();
+    raw_put(&db.db, "messages", stored).await.unwrap();
     assert_eq!(
         db.read(SCOPE, 1, 11).await.unwrap()[0].payload,
-        "v1 history"
+        [0, 255, 128, 1]
     );
     db.put_pending(pending("alice", SCOPE, NONCE, "durable"))
         .await
         .unwrap();
     let ack = db
-        .send(SCOPE, NONCE, "body".into(), message("sent"))
+        .send(SCOPE, NONCE, "body".as_bytes().to_vec(), message("sent"))
         .await
         .unwrap();
     assert_eq!(
-        serde_json::from_str::<MessageDto>(&ack).unwrap().sequence,
+        codec::decode::<MessageDto>(&ack).unwrap().sequence,
         1_000_001
     );
     drop(db);
     let db = Database::open(&name, false).await.unwrap();
     assert_eq!(
         db.read(SCOPE, 10, 11).await.unwrap()[0].payload,
-        "v1 history"
+        [0, 255, 128, 1]
     );
     assert_eq!(db.pending("alice", "").await.unwrap().0.len(), 1);
     assert_eq!(
         db.send(
             SCOPE,
             NONCE,
-            "body".into(),
+            "body".as_bytes().to_vec(),
             message("ignored retry canonical")
         )
         .await
@@ -219,10 +250,10 @@ async fn pending_reopen_pagination_account_scope_and_conflict() {
     );
     assert_eq!(
         db.pending("bob", "").await.unwrap().0[0].payload,
-        "other account"
+        b"other account"
     );
     assert!(db.pending("bob", &cursor).await.is_err());
-    assert!(db.pending("alice", "not json").await.is_err());
+    assert!(db.pending("alice", "invalid hex cursor").await.is_err());
     cleanup(&name, db).await;
 }
 
@@ -231,7 +262,12 @@ async fn send_lost_ack_reopen_dedup_conflict_and_scope_isolation() {
     let name = name("send");
     let db = Database::open(&name, false).await.unwrap();
     let original = db
-        .send(SCOPE, NONCE, "original body".into(), message("canonical"))
+        .send(
+            SCOPE,
+            NONCE,
+            "original body".as_bytes().to_vec(),
+            message("canonical"),
+        )
         .await
         .unwrap();
     // The caller loses the acknowledgement, closes its connection, and retries.
@@ -241,7 +277,7 @@ async fn send_lost_ack_reopen_dedup_conflict_and_scope_isolation() {
         db.send(
             SCOPE,
             NONCE,
-            "original body".into(),
+            "original body".as_bytes().to_vec(),
             message("must not replace canonical")
         )
         .await
@@ -249,17 +285,22 @@ async fn send_lost_ack_reopen_dedup_conflict_and_scope_isolation() {
         original
     );
     assert!(
-        db.send(SCOPE, NONCE, "changed body".into(), message("conflict"))
-            .await
-            .unwrap_err()
-            .contains("different payload")
+        db.send(
+            SCOPE,
+            NONCE,
+            "changed body".as_bytes().to_vec(),
+            message("conflict")
+        )
+        .await
+        .unwrap_err()
+        .contains("different payload")
     );
     assert_eq!(db.read(SCOPE, 1_000_001, 1_000_010).await.unwrap().len(), 1);
     assert_eq!(db.latest(SCOPE).await.unwrap(), 1_000_001);
     db.send(
         "chat:18446744073709551614",
         NONCE,
-        "other scope".into(),
+        "other scope".as_bytes().to_vec(),
         message("other"),
     )
     .await
@@ -277,8 +318,8 @@ async fn concurrent_connections_dedup_and_allocate_distinct_sequences() {
     let a = Database::open(&name, false).await.unwrap();
     let b = Database::open(&name, false).await.unwrap();
     let (one, two) = together(
-        a.send(SCOPE, NONCE, "same".into(), message("first")),
-        b.send(SCOPE, NONCE, "same".into(), message("second")),
+        a.send(SCOPE, NONCE, "same".as_bytes().to_vec(), message("first")),
+        b.send(SCOPE, NONCE, "same".as_bytes().to_vec(), message("second")),
     )
     .await;
     assert_eq!(one.unwrap(), two.unwrap());
@@ -286,19 +327,19 @@ async fn concurrent_connections_dedup_and_allocate_distinct_sequences() {
         a.send(
             SCOPE,
             "00000000-0000-4000-8000-000000000002",
-            "a".into(),
+            "a".as_bytes().to_vec(),
             message("a"),
         ),
         b.send(
             SCOPE,
             "00000000-0000-4000-8000-000000000003",
-            "b".into(),
+            "b".as_bytes().to_vec(),
             message("b"),
         ),
     )
     .await;
-    let one: MessageDto = serde_json::from_str(&one.unwrap()).unwrap();
-    let two: MessageDto = serde_json::from_str(&two.unwrap()).unwrap();
+    let one: MessageDto = codec::decode(&one.unwrap()).unwrap();
+    let two: MessageDto = codec::decode(&two.unwrap()).unwrap();
     assert_ne!(one.sequence, two.sequence);
     let rows = a.read(SCOPE, 1_000_001, 1_000_010).await.unwrap();
     assert_eq!(
@@ -307,8 +348,8 @@ async fn concurrent_connections_dedup_and_allocate_distinct_sequences() {
     );
     let nonce = "00000000-0000-4000-8000-000000000004";
     let (one, two) = together(
-        a.send(SCOPE, nonce, "left".into(), message("left")),
-        b.send(SCOPE, nonce, "right".into(), message("right")),
+        a.send(SCOPE, nonce, "left".as_bytes().to_vec(), message("left")),
+        b.send(SCOPE, nonce, "right".as_bytes().to_vec(), message("right")),
     )
     .await;
     assert_ne!(
@@ -341,16 +382,19 @@ async fn promotion_abort_after_request_success_preserves_pending_and_history() {
     let db = Database::open(&name, false).await.unwrap();
     assert_eq!(
         db.pending("alice", "").await.unwrap().0[0].payload,
-        "retry me"
+        b"retry me"
     );
-    assert_eq!(db.read(SCOPE, 10, 11).await.unwrap()[0].payload, "existing");
+    assert_eq!(
+        db.read(SCOPE, 10, 11).await.unwrap()[0].payload,
+        b"existing"
+    );
     db.promote("alice", SCOPE, NONCE, row(10, "committed"))
         .await
         .unwrap();
     assert!(db.pending("alice", "").await.unwrap().0.is_empty());
     assert_eq!(
         db.read(SCOPE, 10, 11).await.unwrap()[0].payload,
-        "committed"
+        b"committed"
     );
     cleanup(&name, db).await;
 }
@@ -414,20 +458,15 @@ async fn write_and_read_bounds_reject_without_partial_commit() {
         .is_err()
     );
     assert!(
-        db.send(
-            SCOPE,
-            NONCE,
-            "x".repeat(MAX_PAYLOAD_BYTES + 1),
-            message("x")
-        )
-        .await
-        .is_err()
+        db.send(SCOPE, NONCE, vec![0; MAX_PAYLOAD_BYTES + 1], message("x"))
+            .await
+            .is_err()
     );
     assert!(
         db.send(
             SCOPE,
             NONCE,
-            "body".into(),
+            "body".as_bytes().to_vec(),
             message(&"x".repeat(MAX_PAYLOAD_BYTES))
         )
         .await
@@ -468,7 +507,7 @@ async fn corrupt_records_reject_reads_latest_pending_and_send() {
     assert!(db.read(SCOPE, 1_000_001, 1_000_002).await.is_err());
     assert!(db.latest(SCOPE).await.is_err());
     assert!(
-        db.send(SCOPE, NONCE, "body".into(), message("x"))
+        db.send(SCOPE, NONCE, "body".as_bytes().to_vec(), message("x"))
             .await
             .is_err()
     );
@@ -509,7 +548,7 @@ async fn corrupt_records_reject_reads_latest_pending_and_send() {
 }
 
 #[tokio_target_test]
-async fn rust_payload_boundary_rejects_invalid_json_and_metadata_mismatch() {
+async fn rust_payload_boundary_rejects_invalid_msgpack_and_metadata_mismatch() {
     let name = name("payload-corruption");
     let db = Database::open(&name, false).await.unwrap();
     let conversation = ConversationId::Chat(u64::MAX);
@@ -524,10 +563,25 @@ async fn rust_payload_boundary_rejects_invalid_json_and_metadata_mismatch() {
     };
     wrapper
         .0
-        .write(&scope, vec![row(10, "not JSON")], false)
+        .write(&scope, vec![row(10, [0xc1])], false)
         .await
         .unwrap();
     assert!(wrapper.read(request).await.is_err());
+    // Reject a JSON/string field even when all other metadata is valid.
+    let legacy = encode(&StoredRow {
+        scope: scope.clone(),
+        row: row(10, []),
+    })
+    .unwrap();
+    Reflect::set(&legacy, &"payload".into(), &"{}".into()).unwrap();
+    raw_put(&wrapper.0.db, "messages", legacy).await.unwrap();
+    assert!(
+        wrapper
+            .read(request)
+            .await
+            .unwrap_err()
+            .contains("must be binary")
+    );
     let dto = MessageDto {
         nonce: None,
         version: 1,
@@ -537,11 +591,7 @@ async fn rust_payload_boundary_rejects_invalid_json_and_metadata_mismatch() {
     };
     wrapper
         .0
-        .write(
-            &scope,
-            vec![row(10, &serde_json::to_string(&dto).unwrap())],
-            false,
-        )
+        .write(&scope, vec![row(10, &codec::encode(&dto).unwrap())], false)
         .await
         .unwrap();
     assert!(

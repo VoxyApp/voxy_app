@@ -2,8 +2,10 @@
 
 pub use crate::error::{Error, Result};
 pub use crate::{
+    TrySendError,
     channels::{BusReceiver, BusReceiverAsync},
     coordinator::{Bus, BusHandler, BusSender},
-    kind::BusKind,
-    publisher::PublisherSender,
+    kind::{BusKind, OverflowPolicy},
+    local::LocalBus,
+    publisher::{PublisherSender, PublisherSenderAsync},
 };
