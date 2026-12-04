@@ -1,29 +1,131 @@
+use crate::storage::{MessageKey, ScopeKey};
+
 use super::{
     CacheScope, Command, ConversationId, Cursor, DatabaseLocation, MAX_BATCH_BYTES,
-    MAX_BATCH_MESSAGES, MAX_PAGE_MESSAGES, MAX_PAYLOAD_BYTES, StorageError, StoredMessage,
+    MAX_BATCH_MESSAGES, MAX_PAGE_MESSAGES, MAX_PAYLOAD_BYTES, Payload, PayloadVersion, Revision,
+    Sequence, StorageError, StoredMessage, Tombstone,
 };
 use lib_protocol::identifiers::{IdUuid, MessageId};
-use lib_sqlx::sqlx::{
-    self, Connection, Executor, SqliteConnection,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+use lib_sqlx::{
+    FixedBlob,
+    sqlx::{
+        self, Connection, Executor, SqliteConnection,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous},
+    },
 };
 use std::str::FromStr;
 
-#[derive(Debug, lib_sqlx::Repo)]
-#[table("messages")]
-#[pk(scope, kind, server_id, channel_id, message_id)]
-#[repo(backend = "sqlite", scoped, revisioned)]
-struct DbMessage {
-    scope: Vec<u8>,
-    kind: i64,
-    server_id: i64,
-    channel_id: i64,
-    message_id: Vec<u8>,
+#[derive(Debug, Clone)]
+struct Message {
+    message_id: MessageKey,
     sequence: i64,
     revision: i64,
     tombstone: i64,
     payload_version: i64,
+    payload: Payload,
+}
+
+#[derive(Debug, Clone, lib_sqlx::Repo)]
+#[table("messages")]
+#[pk(scope, kind, server_id, channel_id, message_id)]
+#[repo(backend = "sqlite", scoped, domain(Message))]
+struct DbMessage {
+    #[db_type(ScopeKey)]
+    scope: FixedBlob<32>,
+    kind: i64,
+    server_id: i64,
+    channel_id: i64,
+    #[domain]
+    #[db_type(MessageKey)]
+    message_id: FixedBlob<16>,
+    #[domain]
+    sequence: i64,
+    #[domain]
+    revision: i64,
+    #[domain]
+    tombstone: i64,
+    #[domain]
+    payload_version: i64,
+    #[domain]
+    #[db_type(Payload)]
+    #[no_accessor]
     payload: Vec<u8>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct DbMessagePageRow {
+    message_id: FixedBlob<16>,
+    sequence: i64,
+    revision: i64,
+    tombstone: i64,
+    payload_version: i64,
+    payload_bytes: i64,
+    payload_type: String,
+    payload: Vec<u8>,
+}
+
+impl DbMessage {
+    /// Deterministic revision merge: a tombstoned identity cannot become live.
+    pub async fn upsert_revision<'e>(
+        pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+        item: NewDbMessage,
+    ) -> sqlx::Result<()> {
+        let _ = sqlx::query(
+            "INSERT INTO messages (scope, kind, server_id, channel_id, message_id, sequence, revision, tombstone, payload_version, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(scope, kind, server_id, channel_id, message_id) DO UPDATE SET sequence=excluded.sequence, revision=excluded.revision, tombstone=excluded.tombstone, payload_version=excluded.payload_version, payload=excluded.payload WHERE (messages.tombstone = 0 OR excluded.tombstone = 1) AND (excluded.revision > messages.revision OR (excluded.revision = messages.revision AND (excluded.tombstone, excluded.payload_version, excluded.payload, excluded.sequence) > (messages.tombstone, messages.payload_version, messages.payload, messages.sequence)))",
+        )
+        .bind(&item.scope.0.0[..])
+        .bind(item.kind)
+        .bind(item.server_id)
+        .bind(item.channel_id)
+        .bind(&item.message_id.0.0[..])
+        .bind(item.sequence)
+        .bind(item.revision)
+        .bind(item.tombstone)
+        .bind(item.payload_version)
+        .bind(&item.payload.0)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Exclusive descending keyset page with a bounded driver allocation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn before_in_scope<'e>(
+        pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+        scope: &[u8],
+        kind: i64,
+        server_id: i64,
+        channel_id: i64,
+        cursor_sequence: Option<i64>,
+        cursor_id: Option<&[u8]>,
+        limit: i64,
+        max_payload_bytes: i64,
+        max_page_bytes: i64,
+    ) -> sqlx::Result<Vec<DbMessagePageRow>> {
+        if limit <= 0
+            || max_payload_bytes <= 0
+            || max_page_bytes <= 0
+            || cursor_sequence.is_some() != cursor_id.is_some()
+        {
+            return Err(sqlx::Error::InvalidArgument(
+                "invalid revisioned page bounds".into(),
+            ));
+        }
+        sqlx::query_as::<_, DbMessagePageRow>(
+            "WITH page AS MATERIALIZED (SELECT * FROM messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND (?5 IS NULL OR (sequence, message_id) < (?5, ?6)) ORDER BY sequence DESC, message_id DESC LIMIT ?7) SELECT message_id, sequence, revision, tombstone, payload_version, length(payload) AS payload_bytes, typeof(payload) AS payload_type, CASE WHEN length(payload) <= ?8 AND (SELECT total(length(payload)) FROM page) <= ?9 THEN payload ELSE X'' END AS payload FROM page ORDER BY sequence DESC, message_id DESC",
+        )
+        .bind(scope)
+        .bind(kind)
+        .bind(server_id)
+        .bind(channel_id)
+        .bind(cursor_sequence)
+        .bind(cursor_id)
+        .bind(limit)
+        .bind(max_payload_bytes)
+        .bind(max_page_bytes)
+        .fetch_all(pool)
+        .await
+    }
 }
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -31,7 +133,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 pub(super) struct Repository {
     connection: SqliteConnection,
     // Fixed-width concatenation retains both authenticated identity components.
-    scope: [u8; 32],
+    scope: ScopeKey,
 }
 
 pub(super) fn validate(command: &Command) -> Result<(), StorageError> {
@@ -51,9 +153,9 @@ pub(super) fn validate(command: &Command) -> Result<(), StorageError> {
             }
             if messages.iter().any(|message| {
                 message.payload.len() > MAX_PAYLOAD_BYTES
-                    || message.payload_version == 0
-                    || message.sequence < 0
-                    || message.revision < 0
+                    || message.payload_version.0 == 0
+                    || message.sequence.0 < 0
+                    || message.revision.0 < 0
             }) {
                 return Err(StorageError::Invalid("message payload"));
             }
@@ -83,16 +185,16 @@ impl Repository {
         // SQLx's direct connection entry avoids the Acquire higher-ranked lifetime
         // limitation when initialization runs inside a spawned Send future.
         let mut initialization = connection.begin_with("BEGIN IMMEDIATE").await?;
-                MIGRATOR
-                    .run_direct(None, &mut *initialization, false)
-                    .await?;
-                initialization.commit().await?;
+        MIGRATOR
+            .run_direct(None, &mut *initialization, false)
+            .await?;
+        initialization.commit().await?;
         let mut identity = [0; 32];
         identity[..16].copy_from_slice(&scope.tenant);
         identity[16..].copy_from_slice(&scope.account);
         Ok(Self {
             connection,
-            scope: identity,
+            scope: ScopeKey(FixedBlob(identity)),
         })
     }
 
@@ -138,20 +240,24 @@ impl Repository {
         // arbitrary canonicalization is NOT protocol authority. Deleted
         // IDs cannot be resurrected, even by a later live revision.
         for message in messages {
-            DbMessage::scoped(&mut *transaction, self.scope.as_slice())
-                .upsert_revision(NewDbMessage {
-                    scope: self.scope.as_slice(),
+            let mut msg_bytes = [0u8; 16];
+            msg_bytes.copy_from_slice(message.id.as_bytes());
+            DbMessage::upsert_revision(
+                &mut *transaction,
+                NewDbMessage {
+                    scope: self.scope,
                     kind,
                     server_id,
                     channel_id,
-                    message_id: message.id.as_bytes(),
-                    sequence: message.sequence,
-                    revision: message.revision,
-                    tombstone: i64::from(message.tombstone),
-                    payload_version: i64::from(message.payload_version),
-                    payload: message.payload.as_ref(),
-                })
-                .await?;
+                    message_id: MessageKey(FixedBlob(msg_bytes)),
+                    sequence: message.sequence.0,
+                    revision: message.revision.0,
+                    tombstone: message.tombstone.0,
+                    payload_version: message.payload_version.0 as i64,
+                    payload: Payload(message.payload.as_ref().to_vec()),
+                },
+            )
+            .await?;
         }
         transaction.commit().await?;
         Ok(())
@@ -167,18 +273,19 @@ impl Repository {
             return Err(StorageError::Invalid("page limit"));
         }
         let (kind, server_id, channel_id) = conversation_key(conversation);
-        let rows = DbMessage::scoped(&mut self.connection, self.scope.as_slice())
-            .before_in_scope(
-                kind,
-                server_id,
-                channel_id,
-                cursor.as_ref().map(|c| c.sequence),
-                cursor.as_ref().map(|c| c.id.as_bytes()),
-                i64::from(limit),
-                MAX_PAYLOAD_BYTES as i64,
-                MAX_BATCH_BYTES as i64,
-            )
-            .await?;
+        let rows = DbMessage::before_in_scope(
+            &mut self.connection,
+            &self.scope.0[..],
+            kind,
+            server_id,
+            channel_id,
+            cursor.as_ref().map(|c| c.sequence.0),
+            cursor.as_ref().map(|c| c.id.as_bytes()),
+            i64::from(limit),
+            MAX_PAYLOAD_BYTES as i64,
+            MAX_BATCH_BYTES as i64,
+        )
+        .await?;
         // SQL suppresses oversized blobs before SQLx can allocate them. Validate
         // the original lengths before decoding; never return a truncated page.
         let mut page_bytes = 0usize;
@@ -219,20 +326,23 @@ fn conversation_key(conversation: ConversationId) -> (i64, i64, i64) {
 }
 
 fn decode_row(row: DbMessagePageRow) -> Result<StoredMessage, StorageError> {
-    let id = uuid_message_id(&row.message_id)?;
-    let sequence: i64 = row.sequence;
-    let revision: i64 = row.revision;
-    let tombstone: i64 = row.tombstone;
-    let payload_version = u16::try_from(row.payload_version)
-        .map_err(|_| StorageError::Invalid("stored payload version"))?;
-    if sequence < 0 || revision < 0 || !(0..=1).contains(&tombstone) || payload_version == 0 {
+    let id = uuid_message_id(&row.message_id.0)?;
+    let sequence = Sequence(row.sequence);
+    let revision = Revision(row.revision);
+    let tombstone = Tombstone(row.tombstone);
+    let payload_version = PayloadVersion(
+        u16::try_from(row.payload_version)
+            .map_err(|_| StorageError::Invalid("stored payload version"))?,
+    );
+    if sequence.0 < 0 || revision.0 < 0 || !(0..=1).contains(&tombstone.0) || payload_version.0 == 0
+    {
         return Err(StorageError::Invalid("stored message metadata"));
     }
     Ok(StoredMessage {
         id,
         sequence,
         revision,
-        tombstone: tombstone == 1,
+        tombstone,
         payload_version,
         payload: row.payload.into(),
     })
@@ -328,10 +438,10 @@ mod rollback_tests {
         );
         let messages = (1..=17).map(|id| StoredMessage {
             id: MessageId::from_u128(id),
-            sequence: 2,
-            revision: 1,
-            tombstone: false,
-            payload_version: 1,
+            sequence: Sequence(2),
+            revision: Revision(1),
+            tombstone: Tombstone(0),
+            payload_version: PayloadVersion(1),
             payload: vec![0; MAX_PAYLOAD_BYTES].into(),
         });
         // Individually legal writes accumulate a page exceeding the reply budget.
@@ -350,7 +460,7 @@ mod rollback_tests {
                 .before(
                     ConversationId::Chat(1),
                     Some(Cursor {
-                        sequence: 3,
+                        sequence: Sequence(3),
                         id: MessageId::nil()
                     }),
                     128
@@ -450,10 +560,10 @@ mod rollback_tests {
         let messages = (1..=2)
             .map(|sequence| StoredMessage {
                 id: MessageId::from_u128(sequence as u128),
-                sequence,
-                revision: 1,
-                tombstone: false,
-                payload_version: 1,
+                sequence: Sequence(sequence),
+                revision: Revision(1),
+                tombstone: Tombstone(0),
+                payload_version: PayloadVersion(1),
                 payload: lib_protocol::bytes::Bytes::from_static(b"serialized"),
             })
             .collect();

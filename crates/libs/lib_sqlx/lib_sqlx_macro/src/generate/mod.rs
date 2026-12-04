@@ -13,7 +13,6 @@ mod domain;
 mod find_filtered;
 mod methods;
 mod new_model;
-mod revisioned;
 mod scoped;
 mod sql;
 mod update_model;
@@ -42,14 +41,7 @@ pub fn expand(input: DeriveInput) -> Result<TokenStream> {
         &collected.pk_indices,
         &attrs,
     )?;
-    let revisioned = revisioned::generate(
-        &struct_ident,
-        &table,
-        &collected.fields,
-        &collected.pk_indices,
-        &attrs,
-    )?;
-    let methods = quote! { #crud #revisioned };
+    let methods = quote! { #crud };
     let scoped = scoped::generate(
         &struct_ident,
         &collected.fields,
@@ -195,10 +187,8 @@ mod tests {
             sql::delete_by_pk(Sq, "items", f, pk),
             r#"DELETE FROM "items" WHERE "tenant_id" = ?1 AND "id" = ?2"#
         );
-        assert!(
-            sql::select_by_field(Sq, "items", f, 2, Some(0))
-                .ends_with(r#"WHERE "tenant_id" = ?1 AND "name" = ?2"#)
-        );
+        assert!(sql::select_by_field(Sq, "items", f, 2, Some(0))
+            .ends_with(r#"WHERE "tenant_id" = ?1 AND "name" = ?2"#));
         assert!(sql::count_in_scope(Sq, "items", f, 0).ends_with(r#"WHERE "tenant_id" = ?1"#));
         assert_eq!(Sq.identifier("literal$1"), r#""literal$1""#);
         assert_eq!(Sq.table("main.items"), r#""main"."items""#);
@@ -239,11 +229,10 @@ mod tests {
                     match item {
                         syn::Item::Struct(item) if item.ident == "ScopedRow" => {
                             found = true;
-                            assert!(
-                                item.fields
-                                    .iter()
-                                    .all(|f| matches!(f.vis, syn::Visibility::Inherited))
-                            );
+                            assert!(item
+                                .fields
+                                .iter()
+                                .all(|f| matches!(f.vis, syn::Visibility::Inherited)));
                         }
                         syn::Item::Impl(item) => {
                             let ty = &item.self_ty;
@@ -368,11 +357,9 @@ mod tests {
             }
             assert!(names.iter().any(|name| name == "find_by_stored_name"));
             assert!(names.iter().any(|name| name == "find_all_by_stored_value"));
-            assert!(
-                !names
-                    .iter()
-                    .any(|name| name == "find_by_name" || name == "find_all_by_value")
-            );
+            assert!(!names
+                .iter()
+                .any(|name| name == "find_by_name" || name == "find_all_by_value"));
         }
         Ok(())
     }

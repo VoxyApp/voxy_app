@@ -115,7 +115,7 @@ impl FieldInfo {
                 TypeKind::Array => {
                     let ty = &self.rust_type;
                     quote! { &<_ as ::lib_sqlx::AsDb<#ty>>::as_db(item.#name)[..] }
-                },
+                }
                 _ => quote! { ::lib_sqlx::AsDb::as_db(item.#name) },
             };
         }
@@ -150,7 +150,7 @@ impl FieldInfo {
             TypeKind::Array => {
                 let ty = &self.rust_type;
                 quote! { &<_ as ::lib_sqlx::AsDb<#ty>>::as_db(#name)[..] }
-            },
+            }
             _ => quote! { ::lib_sqlx::AsDb::as_db(#name) },
         }
     }
@@ -211,6 +211,19 @@ impl FieldInfo {
         }
         let ty = &self.rust_type;
         quote! { #ty }
+    }
+
+    /// Insert parameter type for the fixed identity columns.
+    /// The stored model keeps [u8; N]; SQLx SQLite binds borrowed slices, so the
+    /// generated New* constructor takes &'a [u8] for scope/message_id.
+    pub fn new_insert_param_type(&self, column: &str) -> TokenStream {
+        if self.db_type.is_some() {
+            return self.public_param_type();
+        }
+        if matches!(column, "scope" | "message_id") {
+            return quote! { &'a [u8] };
+        }
+        self.model_field_type()
     }
 
     pub fn model_field_type(&self) -> TokenStream {
@@ -335,6 +348,7 @@ pub fn classify_type(ty: &syn::Type) -> TypeKind {
 
             match name.as_str() {
                 "String" => TypeKind::String,
+                "FixedBlob" => TypeKind::Array,
                 "Option" => {
                     if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
                         if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
@@ -453,8 +467,14 @@ pub fn collect(input: &DeriveInput, attrs: &RepoAttrs) -> Result<CollectedFields
             Some(attr) => (Some(attr.path), attr.safe, attr.uuid),
             None => (None, false, false),
         };
-        if db_type_uuid && (db_type_safe || !matches!(&field.ty, syn::Type::Array(a) if quote!(#a).to_string().replace(" ", "") == "[u8;16]")) {
-            return Err(syn::Error::new_spanned(field, "db_type uuid requires [u8; 16] without safe"));
+        if db_type_uuid
+            && (db_type_safe
+                || !matches!(&field.ty, syn::Type::Array(a) if quote!(#a).to_string().replace(" ", "") == "[u8;16]"))
+        {
+            return Err(syn::Error::new_spanned(
+                field,
+                "db_type uuid requires [u8; 16] without safe",
+            ));
         }
         let no_accessor = parse_no_accessor(&field.attrs);
 

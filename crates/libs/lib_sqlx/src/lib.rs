@@ -78,8 +78,35 @@ pub use sqlx;
 pub struct FixedBlob<const N: usize>(pub [u8; N]);
 
 #[cfg(feature = "sqlite")]
+impl<const N: usize> std::ops::Deref for FixedBlob<N> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<const N: usize> std::ops::DerefMut for FixedBlob<N> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+#[cfg(feature = "sqlite")]
 impl<const N: usize> From<FixedBlob<N>> for [u8; N] {
-    fn from(value: FixedBlob<N>) -> Self { value.0 }
+    fn from(value: FixedBlob<N>) -> Self {
+        value.0
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<const N: usize> From<Vec<u8>> for FixedBlob<N> {
+    fn from(value: Vec<u8>) -> Self {
+        let mut arr = [0u8; N];
+        let len = value.len().min(N);
+        arr[..len].copy_from_slice(&value[..len]);
+        Self(arr)
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -96,10 +123,46 @@ impl<const N: usize> sqlx::Type<sqlx::Sqlite> for FixedBlob<N> {
 impl<'r, const N: usize> sqlx::Decode<'r, sqlx::Sqlite> for FixedBlob<N> {
     fn decode(value: sqlx::sqlite::SqliteValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
         use sqlx::ValueRef;
-        if value.is_null() || !<Self as sqlx::Type<sqlx::Sqlite>>::compatible(value.type_info().as_ref()) {
+        if value.is_null()
+            || !<Self as sqlx::Type<sqlx::Sqlite>>::compatible(value.type_info().as_ref())
+        {
             return Err("expected a non-null SQLite BLOB".into());
         }
         let bytes = <&[u8] as sqlx::Decode<sqlx::Sqlite>>::decode(value)?;
         Ok(Self(bytes.try_into()?))
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<const N: usize> FromDb<Vec<u8>> for FixedBlob<N> {
+    fn from_db(value: Vec<u8>) -> Self {
+        let mut arr = [0u8; N];
+        let len = value.len().min(N);
+        arr[..len].copy_from_slice(&value[..len]);
+        Self(arr)
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<'q, const N: usize> sqlx::Encode<'q, sqlx::Sqlite> for FixedBlob<N> {
+    fn encode_by_ref(
+        &self,
+        args: &mut <sqlx::Sqlite as sqlx::Database>::ArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        <&[u8] as sqlx::Encode<sqlx::Sqlite>>::encode_by_ref(&&self.0[..], args)
+    }
+}
+
+#[cfg(all(feature = "core", feature = "sqlite"))]
+impl<const N: usize> AsDb<[u8; N]> for FixedBlob<N> {
+    fn as_db(self) -> [u8; N] {
+        self.0
+    }
+}
+
+#[cfg(all(feature = "core", feature = "sqlite"))]
+impl<const N: usize> FromDb<[u8; N]> for FixedBlob<N> {
+    fn from_db(value: [u8; N]) -> Self {
+        Self(value)
     }
 }

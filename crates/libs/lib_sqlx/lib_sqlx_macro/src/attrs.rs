@@ -58,7 +58,6 @@ pub struct RepoAttrs {
     /// SET-поля. Это осмысленный способ точечного update.
     pub partial: bool,
     pub scoped: bool,
-    pub revisioned: bool,
     pub backend: Backend,
 
     /// `#[pk(...)]` — компоненты PK в порядке следования.
@@ -97,9 +96,6 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
                 if meta.path.is_ident("partial") {
                     out.partial = true;
                     Ok(())
-                } else if meta.path.is_ident("revisioned") {
-                    out.revisioned = true;
-                    Ok(())
                 } else if meta.path.is_ident("scoped") {
                     out.scoped = true;
                     Ok(())
@@ -129,7 +125,7 @@ pub fn parse_repo_attrs(input: &DeriveInput) -> Result<RepoAttrs> {
                 } else {
                     Err(meta.error(
                         "unknown #[repo(...)] flag on struct; \
-                         expected `partial`, `scoped`, `revisioned`, `backend`, or `domain(SomeType)`",
+                         expected `partial`, `scoped`, `backend`, or `domain(SomeType)`",
                     ))
                 }
             })?;

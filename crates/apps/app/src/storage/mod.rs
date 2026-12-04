@@ -14,6 +14,7 @@ mod tests;
 
 use crossfire::{AsyncRx, AsyncTx, TryRecvError, TrySendError, spsc};
 use lib_protocol::{bytes::Bytes, identifiers::MessageId};
+use lib_sqlx::{AsDb, FixedBlob, FromDb, TryFromDb};
 use std::{fmt, path::PathBuf};
 
 pub const MAX_BATCH_MESSAGES: usize = 256;
@@ -29,6 +30,143 @@ pub struct CacheScope {
     pub account: [u8; 16],
 }
 
+/// Fixed-width 32-byte scope key: tenant (16) || account (16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopeKey(FixedBlob<32>);
+
+impl From<CacheScope> for ScopeKey {
+    fn from(scope: CacheScope) -> Self {
+        let mut key = [0u8; 32];
+        key[..16].copy_from_slice(&scope.tenant);
+        key[16..].copy_from_slice(&scope.account);
+        Self(FixedBlob(key))
+    }
+}
+
+impl AsDb<FixedBlob<32>> for ScopeKey {
+    fn as_db(self) -> FixedBlob<32> {
+        self.0
+    }
+}
+
+impl FromDb<FixedBlob<32>> for ScopeKey {
+    fn from_db(value: FixedBlob<32>) -> Self {
+        Self(value)
+    }
+}
+
+/// Opaque, versioned serialized payload bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payload(pub Vec<u8>);
+
+impl AsDb<Vec<u8>> for Payload {
+    fn as_db(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl FromDb<Vec<u8>> for Payload {
+    fn from_db(value: Vec<u8>) -> Self {
+        Self(value)
+    }
+}
+
+/// Fixed-width 16-byte message ID key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageKey(FixedBlob<16>);
+
+impl AsDb<FixedBlob<16>> for MessageKey {
+    fn as_db(self) -> FixedBlob<16> {
+        self.0
+    }
+}
+
+impl FromDb<FixedBlob<16>> for MessageKey {
+    fn from_db(value: FixedBlob<16>) -> Self {
+        Self(value)
+    }
+}
+
+impl<'q> sqlx::Encode<'q, sqlx::Sqlite> for Payload {
+    fn encode_by_ref(
+        &self,
+        args: &mut <sqlx::Sqlite as sqlx::Database>::ArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        <Vec<u8> as sqlx::Encode<sqlx::Sqlite>>::encode_by_ref(&self.0, args)
+    }
+}
+
+/// Typed wrapper for a message sequence number assigned by the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Sequence(pub i64);
+
+impl AsDb<i64> for Sequence {
+    fn as_db(self) -> i64 {
+        self.0
+    }
+}
+
+impl FromDb<i64> for Sequence {
+    fn from_db(value: i64) -> Self {
+        Self(value)
+    }
+}
+
+/// Typed wrapper for a revision number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Revision(pub i64);
+
+impl AsDb<i64> for Revision {
+    fn as_db(self) -> i64 {
+        self.0
+    }
+}
+
+impl FromDb<i64> for Revision {
+    fn from_db(value: i64) -> Self {
+        Self(value)
+    }
+}
+
+/// Typed wrapper for a tombstone flag stored as 0 or 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tombstone(pub i64);
+
+impl AsDb<i64> for Tombstone {
+    fn as_db(self) -> i64 {
+        self.0
+    }
+}
+
+impl FromDb<i64> for Tombstone {
+    fn from_db(value: i64) -> Self {
+        Self(value)
+    }
+}
+
+/// Typed wrapper for a payload version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PayloadVersion(pub u16);
+
+impl AsDb<i64> for PayloadVersion {
+    fn as_db(self) -> i64 {
+        self.0 as i64
+    }
+}
+
+impl TryFromDb<i64> for PayloadVersion {
+    type Error = StorageError;
+
+    fn try_from_db(value: i64) -> Result<Self, Self::Error> {
+        let v =
+            u16::try_from(value).map_err(|_| StorageError::Invalid("stored payload version"))?;
+        if v == 0 {
+            return Err(StorageError::Invalid("stored payload version"));
+        }
+        Ok(Self(v))
+    }
+}
+
 /// Persistent IDs, explicitly unrelated to `ConvKey::Channel.server_idx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversationId {
@@ -38,17 +176,17 @@ pub enum ConversationId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
-    pub sequence: i64,
+    pub sequence: Sequence,
     pub id: MessageId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
     pub id: MessageId,
-    pub sequence: i64,
-    pub revision: i64,
-    pub tombstone: bool,
-    pub payload_version: u16,
+    pub sequence: Sequence,
+    pub revision: Revision,
+    pub tombstone: Tombstone,
+    pub payload_version: PayloadVersion,
     pub payload: Bytes,
 }
 

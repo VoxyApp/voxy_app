@@ -17,10 +17,10 @@ fn message(
 ) -> StoredMessage {
     StoredMessage {
         id: MessageId::from_u128(id),
-        sequence,
-        revision,
-        tombstone,
-        payload_version: 1,
+        sequence: Sequence(sequence),
+        revision: Revision(revision),
+        tombstone: Tombstone(i64::from(tombstone)),
+        payload_version: PayloadVersion(1),
         payload: Bytes::from_static(payload),
     }
 }
@@ -121,7 +121,7 @@ async fn cursor_ties_are_exclusive_and_pages_ascending() {
         &mut cache,
         CHAT,
         Some(Cursor {
-            sequence: 5,
+            sequence: Sequence(5),
             id: MessageId::from_u128(2),
         }),
         2,
@@ -136,7 +136,7 @@ async fn cursor_ties_are_exclusive_and_pages_ascending() {
             &mut cache,
             CHAT,
             Some(Cursor {
-                sequence: 0,
+                sequence: Sequence(0),
                 id: MessageId::from_u128(0)
             }),
             2
@@ -158,8 +158,8 @@ async fn revisions_and_tombstones_do_not_resurrect() {
     write(&mut cache, vec![message(1, 1, 3, true, b"")]).await;
     write(&mut cache, vec![message(1, 1, 4, false, b"resurrect")]).await;
     let rows = page(&mut cache, CHAT, None, 2).await;
-    assert!(rows[0].tombstone);
-    assert_eq!(rows[0].revision, 3);
+    assert!(rows[0].tombstone.0 == 1);
+    assert_eq!(rows[0].revision.0, 3);
 }
 
 #[tokio::test]
@@ -184,7 +184,7 @@ async fn duplicate_revision_conflicts_converge() {
 async fn invalid_batch_is_atomic_and_oversize_retains_ownership() {
     let mut cache = start(DatabaseLocation::Memory, SCOPE).await;
     let mut invalid = message(2, 2, 1, false, b"bad");
-    invalid.payload_version = 0;
+    invalid.payload_version = PayloadVersion(0);
     let error = cache
         .try_submit(Request {
             id: 8,
