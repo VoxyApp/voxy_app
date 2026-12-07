@@ -8,6 +8,8 @@ use std::collections::HashSet;
 
 use crate::chat::ChatTarget;
 
+#[derive(lib_codec::MessagePack)]
+#[messagepack(enum_repr = EnumRepr::NameMap)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ChatType {
     Direct,

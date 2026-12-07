@@ -11,9 +11,11 @@ impl ResumeHash {
     }
 }
 
+#[derive(lib_codec::MessagePack)]
+#[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResumeSecret(Secret32);
+pub struct ResumeSecret(#[messagepack(with = crate::codec_adapters::Secret32Codec)] Secret32);
 
 impl ResumeSecret {
     pub fn as_ref(&self) -> &[u8; Secret32::LEN] {

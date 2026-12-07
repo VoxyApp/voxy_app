@@ -10,6 +10,8 @@ use lib_protocol::{
 use lib_protocol::types::OpenedStream;
 use serde::{Deserialize, Serialize};
 
+#[derive(lib_codec::MessagePack)]
+#[messagepack(enum_repr = EnumRepr::NameMap)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum AuthUpdateReason {
@@ -18,6 +20,7 @@ pub enum AuthUpdateReason {
     SessionExtended,
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ProtocolVersions {
     pub min: u16,

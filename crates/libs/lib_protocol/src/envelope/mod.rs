@@ -4,6 +4,7 @@
 mod test;
 
 mod header;
+pub mod wire;
 mod kind;
 mod payload;
 mod service;

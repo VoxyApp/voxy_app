@@ -3,6 +3,8 @@ use lib_protocol::identifiers::{ChannelId, ChatId, GuildId, MessageId, UserId};
 use serde::{Deserialize, Serialize};
 
 /// Routing identity shared by messages, commands, and events.
+#[derive(lib_codec::MessagePack)]
+#[messagepack(enum_repr = EnumRepr::NameMap)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ChatTarget {
     Channel(ChannelId),
@@ -33,6 +35,7 @@ impl ChatTarget {
     }
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub id: MessageId,

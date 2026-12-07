@@ -35,17 +35,29 @@ macro_rules! define_service_command {
             $(
                 $(#[$var_meta:meta])*
                 $variant:ident = $value:expr => $str:literal : {
-                    $( $field:ident : $ty:ty ),* $(,)?
+                    $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)?
                 }
             ),* $(,)?
         }
     ) => {
         // 1. Payload enum — struct variants
+        // Кодек `lib_codec`: тело без тега, вариант выбирает ключ (service, kind) из заголовка.
+        // Атрибуты полей (`#[messagepack(max_bytes = ..)]` и т.д.) применяются как у обычных моделей.
+        #[derive(lib_protocol::lib_codec::MessagePack)]
+        #[messagepack(
+            crate_path = "lib_protocol::lib_codec",
+            enum_repr = EnumRepr::Dispatched,
+            dispatch_key = (lib_protocol::envelope::ServiceKind, lib_protocol::envelope::EnvelopeKind),
+        )]
         $(#[$enum_meta])*
         $vis enum $name {
             $(
                 $(#[$var_meta])*
-                $variant { $( $field: $ty ),* }
+                #[messagepack(key = (
+                    <$service as lib_protocol::envelope::ServiceTypeTrait>::SERVICE,
+                    $kind_name::$variant.into_kind(),
+                ))]
+                $variant { $( $(#[$fmeta])* $field: $ty ),* }
             ),*
         }
 
@@ -186,17 +198,29 @@ macro_rules! define_service_event {
             $(
                 $(#[$var_meta:meta])*
                 $variant:ident = $value:expr => $str:literal : {
-                    $( $field:ident : $ty:ty ),* $(,)?
+                    $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)?
                 }
             ),* $(,)?
         }
     ) => {
         // 1. Payload enum
+        // Кодек `lib_codec`: тело без тега, вариант выбирает ключ (service, kind) из заголовка.
+        // Атрибуты полей (`#[messagepack(max_bytes = ..)]` и т.д.) применяются как у обычных моделей.
+        #[derive(lib_protocol::lib_codec::MessagePack)]
+        #[messagepack(
+            crate_path = "lib_protocol::lib_codec",
+            enum_repr = EnumRepr::Dispatched,
+            dispatch_key = (lib_protocol::envelope::ServiceKind, lib_protocol::envelope::EnvelopeKind),
+        )]
         $(#[$enum_meta])*
         $vis enum $name {
             $(
                 $(#[$var_meta])*
-                $variant { $( $field: $ty ),* }
+                #[messagepack(key = (
+                    <$service as lib_protocol::envelope::ServiceTypeTrait>::SERVICE,
+                    $kind_name::$variant.into_kind(),
+                ))]
+                $variant { $( $(#[$fmeta])* $field: $ty ),* }
             ),*
         }
 

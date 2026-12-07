@@ -1,0 +1,19 @@
+[package]
+name = "lib_codec_macro"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Proc-macro: #[derive(MessagePack)]"
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+proc-macro = true
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "extra-traits"] }

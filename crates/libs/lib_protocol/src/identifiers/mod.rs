@@ -236,6 +236,29 @@ macro_rules! id_type {
                     deserializer.deserialize_any(IdVisitor)
                 }
             }
+            // ========== lib_codec: UUID как bin с ровно 16 байтами ==========
+            impl lib_codec::WireEncode for $name {
+                #[inline]
+                fn encode_wire(&self, w: &mut lib_codec::Writer) -> lib_codec::WireResult<()> {
+                    w.write_bin(self.as_bytes());
+                    Ok(())
+                }
+            }
+
+            impl lib_codec::WireDecode for $name {
+                #[inline]
+                fn decode_wire(r: &mut lib_codec::Reader<'_>) -> lib_codec::WireResult<Self> {
+                    let at = r.position();
+                    let bin = r.read_bin_ref()?;
+                    let raw: [u8; 16] = bin.try_into().map_err(|_| {
+                        lib_codec::WireError::new(
+                            lib_codec::WireErrorKind::LengthMismatch { expected: 16, found: bin.len() },
+                            at,
+                        )
+                    })?;
+                    Ok($name { value: Uuid::from_bytes(raw) })
+                }
+            }
             // =============================================
 
             impl fmt::Display for $name {
@@ -332,6 +355,7 @@ impl TokenId {
     }
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Hash)]
 #[repr(transparent)]
 pub struct TenantId {
@@ -405,6 +429,7 @@ impl fmt::Display for TenantId {
     }
 }
 
+#[derive(lib_codec::MessagePack)]
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConnectionId(UserId, SessionId);
@@ -443,6 +468,8 @@ impl std::fmt::Debug for ConnectionId {
     }
 }
 
+#[derive(lib_codec::MessagePack)]
+#[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct KeyId(pub u8);

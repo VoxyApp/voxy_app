@@ -69,6 +69,8 @@ impl Message<Bytes> {
     }
 }
 
+#[derive(lib_codec::MessagePack)]
+#[messagepack(enum_repr = EnumRepr::NameMap)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum UserStatus {
@@ -78,6 +80,8 @@ pub enum UserStatus {
     Offline = 3,
 }
 
+#[derive(lib_codec::MessagePack)]
+#[messagepack(enum_repr = EnumRepr::NameMap)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum ChannelType {
@@ -87,6 +91,8 @@ pub enum ChannelType {
     Collab = 3,
 }
 
+#[derive(lib_codec::MessagePack)]
+#[messagepack(enum_repr = EnumRepr::NameMap)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 #[repr(u8)]
 #[non_exhaustive]
@@ -97,30 +103,38 @@ pub enum HeartbeatKind {
     Stats(HeartbeatStats) = 2,
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct HeartbeatStats {
     pub stats: ConnectionStats,
     #[serde(default)]
+    #[messagepack(default)]
     pub sequence: u64,
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ConnectionStats {
     pub rtt: u32,
 
     #[serde(default)]
+    #[messagepack(default)]
     pub packets_sent: u32,
 
     #[serde(default)]
+    #[messagepack(default)]
     pub packets_lost: u32,
 
     #[serde(default)]
+    #[messagepack(default)]
     pub bytes_sent: u64,
 
     #[serde(default)]
+    #[messagepack(default)]
     pub bytes_received: u64,
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub id: UserId,
@@ -129,6 +143,7 @@ pub struct User {
     pub avatar: Option<String>,
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Channel {
     pub id: ChannelId,
@@ -138,6 +153,7 @@ pub struct Channel {
     pub position: i32,
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Guild {
     pub id: GuildId,
@@ -146,10 +162,12 @@ pub struct Guild {
     pub icon: Option<String>,
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Member {
     pub user_id: UserId,
     pub guild_id: GuildId,
     pub roles: Vec<String>,
+    #[messagepack(with = crate::codec_adapters::Rfc3339Utc)]
     pub joined_at: chrono::DateTime<chrono::Utc>,
 }

@@ -33,6 +33,26 @@ macro_rules! define_enum_with_values {
             }
         }
 
+        // lib_codec: целое минимальной формы (как serde_repr)
+        impl $crate::lib_codec::WireEncode for $name {
+            #[inline]
+            fn encode_wire(&self, w: &mut $crate::lib_codec::Writer) -> $crate::lib_codec::WireResult<()> {
+                w.write_u64(*self as $repr_ty as u64);
+                Ok(())
+            }
+        }
+
+        impl $crate::lib_codec::WireDecode for $name {
+            #[inline]
+            fn decode_wire(r: &mut $crate::lib_codec::Reader<'_>) -> $crate::lib_codec::WireResult<Self> {
+                let at = r.position();
+                let v: $repr_ty = r.read_uint()?;
+                <$name as TryFrom<$repr_ty>>::try_from(v).map_err(|_| {
+                    $crate::lib_codec::WireError::new($crate::lib_codec::WireErrorKind::UnknownDiscriminant(v as u64), at)
+                })
+            }
+        }
+
         impl TryFrom<$repr_ty> for $name {
             type Error = $crate::Error;
 

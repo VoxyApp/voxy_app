@@ -30,6 +30,7 @@ tracing = { workspace = true }
 lib_crypto = { workspace = true }
 lib_sqlx = { workspace = true, features = ["core"] }
 lib_utils = { workspace = true, features = ["serde"] }
+lib_codec = { path = "../lib_codec" }
 
 # -- Serialization
 bytes = { workspace = true, features = ["serde"] }

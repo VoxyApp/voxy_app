@@ -7,7 +7,10 @@
 pub mod codec;
 #[cfg(feature = "envelope")]
 pub mod envelope;
+pub use lib_codec;
 pub mod error;
+#[cfg(feature = "types")]
+pub mod codec_adapters;
 #[cfg(feature = "identifiers")]
 pub mod identifiers;
 #[cfg(feature = "types")]

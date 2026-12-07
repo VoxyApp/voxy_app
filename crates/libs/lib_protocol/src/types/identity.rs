@@ -1,3 +1,5 @@
+#[derive(lib_codec::MessagePack)]
+#[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
 pub struct Ssrc(pub u32);
@@ -24,6 +26,8 @@ impl Ssrc {
     }
 }
 
+#[derive(lib_codec::MessagePack)]
+#[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
 pub struct Slot(pub u16);
@@ -60,6 +64,7 @@ impl std::fmt::Display for Slot {
     }
 }
 
+#[derive(lib_codec::MessagePack)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
 pub struct Identity(pub Ssrc, pub Slot);
 
