@@ -106,6 +106,7 @@ fn message(text: &str) -> ChatMessageItem {
         timestamp: "12:34".into(),
         attachment: None,
         reactions: Vec::new(),
+        rev: 0,
     }
 }
 async fn cleanup(name: &str, db: Database) {

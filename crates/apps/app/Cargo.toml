@@ -16,6 +16,10 @@ name = "dock_scenarios"
 harness = false
 required-features = ["alloc-profiling"]
 
+[[bench]]
+name = "message_store"
+harness = false
+
 [features]
 default = []
 alloc-profiling = ["voxy_common/alloc-profiling", "voxy_dock/alloc-profiling"]

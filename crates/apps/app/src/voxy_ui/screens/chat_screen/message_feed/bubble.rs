@@ -6,8 +6,10 @@ use crate::voxy_ui::{
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Pos2,
-    Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Rect, Response, RichText, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2, WidgetText,
 };
+use std::sync::Arc;
+use voxy_common::components::text::mention::{self, MentionStyle};
 
 pub fn draw_message_bubble(
     ui: &mut Ui,
@@ -86,7 +88,7 @@ pub fn draw_message_bubble(
                     ui.add_space(1.0);
                 }
 
-                render_rich_message_text(ui, dm, &msg.text, theme);
+                render_rich_message_text(ui, dm, msg, theme);
 
                 if let Some(att) = &msg.attachment {
                     ui.add_space(5.0);
@@ -283,70 +285,97 @@ pub fn draw_delivery_status(
     }
 }
 
-pub fn render_rich_message_text(ui: &mut Ui, dm: &mut DataManager, text: &str, theme: &VoxyTheme) {
+/// Подпись цветов темы, от которых зависит раскладка текста (часть ключа кэша).
+fn text_theme_sig(theme: &VoxyTheme) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    for color in [
+        theme.text_primary,
+        theme.status_online,
+        theme.accent_light,
+    ] {
+        color.to_array().hash(&mut hasher);
+    }
+    hasher.finish() as u32
+}
+
+fn message_text_format(color: Color32) -> TextFormat {
+    TextFormat {
+        font_id: FontId::proportional(13.0),
+        color,
+        ..Default::default()
+    }
+}
+
+/// Текст сообщения одним блоком. Раскладка берётся из кэша по `(id, rev)`; упоминания —
+/// секции того же `LayoutJob`, поэтому сообщение остаётся единым текстом (переносы строк и
+/// пробелы сохраняются), а клик и подсветка определяются по раскладке.
+pub fn render_rich_message_text(
+    ui: &mut Ui,
+    dm: &mut DataManager,
+    msg: &ChatMessageItem,
+    theme: &VoxyTheme,
+) {
     voxy_common::alloc_scope!("feed::rich_text");
-    let my_handle = dm
-        .auth()
-        .profile
-        .username
-        .trim()
-        .trim_start_matches('@')
-        .to_lowercase();
-    let mut clicked_handle: Option<(String, [f32; 2])> = None;
-    let has_mention = text
-        .split_whitespace()
-        .any(|w| w.starts_with('@') && w.len() > 1);
+    let text = msg.text.as_str();
+    let has_mention = mention::has_mention(text);
+
+    let galley = dm.message_galley(
+        ui.ctx(),
+        msg,
+        text_theme_sig(theme),
+        ui.available_width(),
+        |wrap, username| {
+            let my_handle = username.trim().trim_start_matches('@').to_lowercase();
+            let style = MentionStyle {
+                plain: message_text_format(theme.text_primary),
+                me: message_text_format(theme.status_online),
+                other: message_text_format(theme.accent_light),
+            };
+            let spans = mention::find_mentions(text);
+            mention::build_job(text, &spans, &style, &my_handle, wrap)
+        },
+    );
 
     if !has_mention {
-        ui.label(RichText::new(text).size(13.0).color(theme.text_primary));
+        ui.add(Label::new(WidgetText::Galley(galley)));
         return;
     }
 
-    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for word in text.split_whitespace() {
-                if word.starts_with('@') && word.len() > 1 {
-                    let clean = word
-                        .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '@')
-                        .to_string();
-                    let clean_low = clean.trim_start_matches('@').to_lowercase();
-                    let is_me_alias = clean_low == "me" || clean_low == my_handle;
-                    let target_lookup = if clean_low == "me" {
-                        dm.auth().profile.username.clone()
-                    } else {
-                        clean.clone()
-                    };
+    let resp = ui.add(Label::new(WidgetText::Galley(Arc::clone(&galley))).sense(Sense::click()));
+    let Some(pointer) = resp.hover_pos() else {
+        return;
+    };
+    // Разбор упоминаний нужен только пока указатель над сообщением с упоминанием.
+    let spans = mention::find_mentions(text);
+    let origin = (resp.rect.min - galley.rect.min.to_vec2()).to_vec2();
+    let Some(hit) = mention::span_at(&galley, &spans, pointer.to_vec2() - origin) else {
+        return;
+    };
+    let span = &spans[hit];
 
-                    let lbl = Label::new(RichText::new(word).strong().size(13.0).color(
-                        if is_me_alias {
-                            theme.status_online
-                        } else {
-                            theme.accent_light
-                        },
-                    ));
-                    let resp = ui.add(lbl.sense(Sense::click()));
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        let r = resp.rect.expand2(Vec2::new(2.0, 0.0));
-                        ui.painter().rect_filled(
-                            r,
-                            CornerRadius::same(4),
-                            theme.accent.linear_multiply(0.18),
-                        );
-                    }
-                    if resp.clicked() {
-                        let p = resp.rect.center();
-                        clicked_handle = Some((target_lookup, [p.x, p.y]));
-                    }
-                } else {
-                    ui.label(RichText::new(word).size(13.0).color(theme.text_primary));
-                }
-            }
-        });
-    });
-
-    if let Some((handle, pos)) = clicked_handle {
-        dm.inspect_user_at(&handle, Some(pos));
+    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    for rect in mention::span_rects(&galley, span) {
+        ui.painter().rect_filled(
+            rect.translate(origin).expand2(Vec2::new(2.0, 0.0)),
+            CornerRadius::same(4),
+            theme.accent.linear_multiply(0.18),
+        );
     }
+    if resp.clicked() {
+        let handle = span.handle_str(text);
+        let target = if mention::is_literal_me(handle) {
+            dm.auth().profile.username.clone()
+        } else {
+            handle.to_string()
+        };
+        let center = span_center(&galley, span, origin);
+        dm.inspect_user_at(&target, Some([center.x, center.y]));
+    }
+}
+
+fn span_center(galley: &egui::Galley, span: &mention::MentionSpan, origin: Vec2) -> Pos2 {
+    let rects = mention::span_rects(galley, span);
+    let center = rects.first().map_or(Pos2::ZERO, |r| r.center());
+    center + origin
 }

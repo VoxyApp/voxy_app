@@ -11,6 +11,7 @@ _*
 # *.lock
 *.lockb
 *.log
+*.patch
 
 # -- Rust
 target/

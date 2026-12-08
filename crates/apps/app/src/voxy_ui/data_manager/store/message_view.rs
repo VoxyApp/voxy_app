@@ -54,6 +54,16 @@ pub struct MessageViewStore {
     delivery_closed: bool,
     sends: FxHashMap<(ConvKey, MessageId), LocalSend>,
     revisions: FxHashMap<(ConvKey, MessageId), RemoteRevision>,
+    /// Источник локальных ревизий: каждая версия сообщения получает уникальный номер
+    /// (ключ кэшей раскладки текста; адрес `Arc` для этого не годится — `make_mut`
+    /// правит на месте, а освобождённый адрес может быть переиспользован).
+    rev_clock: u32,
+}
+
+/// Выдать следующую локальную ревизию (0 зарезервирован за «не выдана»).
+fn next_rev(clock: &mut u32) -> u32 {
+    *clock = clock.wrapping_add(1).max(1);
+    *clock
 }
 
 #[derive(Debug)]
@@ -296,6 +306,7 @@ impl MessageViewStore {
                 }
                 let mut message = request.message;
                 message.id = request.nonce;
+                message.rev = next_rev(&mut self.rev_clock);
                 let message = Arc::new(message);
                 let canonical = self.revisions.iter().find_map(|(&(key, id), revision)| {
                     (key == conv && revision.nonce == Some(request.nonce)).then_some(id)
@@ -396,10 +407,12 @@ impl MessageViewStore {
                 nonce: dto.nonce,
             },
         );
+        let mut message = dto.message;
+        message.rev = next_rev(&mut self.rev_clock);
         self.masters
             .entry(conv)
             .or_default()
-            .insert(id, Arc::new(dto.message));
+            .insert(id, Arc::new(message));
         self.invalidate_delivery(conv, id);
     }
 
@@ -513,7 +526,8 @@ impl MessageViewStore {
         } else {
             initial
         };
-        if let Some(message) = initial {
+        if let Some(mut message) = initial {
+            message.rev = next_rev(&mut self.rev_clock);
             master.insert(message.id, Arc::new(message));
             if let Some(history) = self.history.get_mut(&conv) {
                 history.seeded = true;
@@ -707,6 +721,7 @@ impl MessageViewStore {
         };
         let mut message = build(id);
         message.id = id;
+        message.rev = next_rev(&mut self.rev_clock);
         let message = Arc::new(message);
         master.insert(id, Arc::clone(&message));
         if self.runtime.is_some() {
@@ -757,6 +772,7 @@ impl MessageViewStore {
         edit(message);
         // Editing content cannot change the identity used by the master and height cache.
         message.id = id;
+        message.rev = next_rev(&mut self.rev_clock);
         let updated = Arc::clone(slot);
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.heights.invalidate(&id);
@@ -833,7 +849,9 @@ impl MessageViewStore {
         let mut rng = SimpleRng::new();
         for n in h.remaining..h.remaining + page {
             let id = mock_message_id(n);
-            master.insert(id, Arc::new(mock_message(&mut rng, id, is_channel)));
+            let mut message = mock_message(&mut rng, id, is_channel);
+            message.rev = next_rev(&mut self.rev_clock);
+            master.insert(id, Arc::new(message));
         }
     }
 
@@ -853,7 +871,9 @@ impl MessageViewStore {
         let mut merged = MessageMaster::with_capacity(page + master.len());
         for n in h.remaining..h.remaining + page {
             let id = mock_message_id(n);
-            merged.insert(id, Arc::new(mock_message(&mut rng, id, is_channel)));
+            let mut message = mock_message(&mut rng, id, is_channel);
+            message.rev = next_rev(&mut self.rev_clock);
+            merged.insert(id, Arc::new(message));
         }
         merged.extend(master.drain(..));
         *master = merged;
@@ -899,6 +919,7 @@ mod delivery_tests {
                 timestamp: "Now".into(),
                 attachment: None,
                 reactions: Vec::new(),
+                rev: 0,
             },
         }
     }

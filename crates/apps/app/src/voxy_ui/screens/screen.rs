@@ -6,7 +6,7 @@ use crate::media::{MediaController, VideoStatus};
 use crate::voxy_ui::VoxyTheme;
 use crate::voxy_ui::components::VoxyButton;
 use crate::voxy_ui::components::screen_share::{
-    DialogAction, Quality, ScreenAudioSettings, ScreenShareDialogExp, VideoSourceKind,
+    DialogAction, Quality, ScreenAudioSettings, ScreenShareDialogExp, VideoPlan, VideoSourceKind,
     draw_audio_controls, draw_editable_title, draw_placeholder,
 };
 use crate::voxy_ui::components::video::VideoView;

@@ -67,7 +67,7 @@ pub struct VideoSourceEntry {
     pub locked: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioTrack {
     pub id: String,
     pub name: String,
@@ -88,7 +88,7 @@ pub enum AudioMix {
     Separate,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScreenAudioSettings {
     pub mode: AudioMode,
     pub mix: AudioMix,

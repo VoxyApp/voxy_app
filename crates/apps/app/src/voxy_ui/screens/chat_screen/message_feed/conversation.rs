@@ -639,5 +639,6 @@ pub fn own_message(
         timestamp: "Сейчас".into(),
         attachment,
         reactions: vec![],
+        rev: 0,
     }
 }

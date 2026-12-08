@@ -130,5 +130,6 @@ pub fn mock_message(rng: &mut SimpleRng, id: MessageId, is_channel: bool) -> Cha
         timestamp: format!("{hour:02}:{minute:02}"),
         attachment,
         reactions,
+        rev: 0,
     }
 }

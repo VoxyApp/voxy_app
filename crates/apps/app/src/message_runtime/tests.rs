@@ -181,6 +181,7 @@ fn send_request() -> SendMessage {
             timestamp: "12:00".into(),
             attachment: None,
             reactions: Vec::new(),
+            rev: 0,
         },
     }
 }

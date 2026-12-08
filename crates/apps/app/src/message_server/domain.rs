@@ -42,4 +42,8 @@ pub struct ChatMessageItem {
     pub timestamp: String,
     pub attachment: Option<MessageAttachment>,
     pub reactions: Vec<(ReactionKind, u32, bool)>,
+    /// Локальная ревизия содержимого: уникальна для каждой версии сообщения в этом процессе
+    /// (выдаёт `MessageViewStore`), не хранится и не передаётся. Ключ кэшей раскладки текста.
+    #[serde(skip)]
+    pub rev: u32,
 }

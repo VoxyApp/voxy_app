@@ -100,36 +100,35 @@ impl VoxyTextCache {
         let ppp = ui.ctx().pixels_per_point();
         let override_color = ui.visuals().override_text_color;
 
-        let dirty = self.cached_galley.is_none()
-            || (self.last_wrap_width - wrap_width).abs() > 0.5
-            || self.last_ppp != ppp
-            || self.last_override_color != override_color;
-
-        if dirty {
-            let resolved_color = if self.color == Color32::PLACEHOLDER {
-                override_color.unwrap_or_else(|| ui.visuals().text_color())
-            } else {
-                override_color.unwrap_or(self.color)
-            };
-
-            let mut job = LayoutJob::single_section(
-                self.text.as_str().to_owned(),
-                TextFormat {
-                    font_id: self.font_id.clone(),
-                    color: resolved_color,
-                    ..Default::default()
-                },
-            );
-            job.wrap = TextWrapping::from_wrap_mode_and_width(self.wrap_mode, wrap_width);
-
-            let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
-            self.cached_galley = Some(galley);
-            self.last_wrap_width = wrap_width;
-            self.last_ppp = ppp;
-            self.last_override_color = override_color;
+        let fresh = (self.last_wrap_width - wrap_width).abs() <= 0.5
+            && self.last_ppp == ppp
+            && self.last_override_color == override_color;
+        if fresh && let Some(galley) = &self.cached_galley {
+            return Arc::clone(galley);
         }
 
-        Arc::clone(self.cached_galley.as_ref().unwrap())
+        let resolved_color = if self.color == Color32::PLACEHOLDER {
+            override_color.unwrap_or_else(|| ui.visuals().text_color())
+        } else {
+            override_color.unwrap_or(self.color)
+        };
+
+        let mut job = LayoutJob::single_section(
+            self.text.as_str().to_owned(),
+            TextFormat {
+                font_id: self.font_id.clone(),
+                color: resolved_color,
+                ..Default::default()
+            },
+        );
+        job.wrap = TextWrapping::from_wrap_mode_and_width(self.wrap_mode, wrap_width);
+
+        let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+        self.cached_galley = Some(Arc::clone(&galley));
+        self.last_wrap_width = wrap_width;
+        self.last_ppp = ppp;
+        self.last_override_color = override_color;
+        galley
     }
 
     #[inline]

@@ -11,6 +11,7 @@ pub use store::message_view::DeliveryState;
 use std::collections::HashSet;
 
 use rustc_hash::FxHashMap;
+use voxy_common::components::text::GalleyCache;
 
 use lib_protocol::identifiers::{IdUuid, MessageId};
 
@@ -42,6 +43,8 @@ pub struct DataManager {
     server_store: ServerStore,
     ui_store: UiStore,
     message_view_store: MessageViewStore,
+    /// Раскладки текста сообщений: попадание — без сборки `LayoutJob` и без аллокаций.
+    text_cache: GalleyCache<MessageId>,
 }
 
 // --- accessor methods -------------------------------------------------------
@@ -678,6 +681,7 @@ impl Default for DataManager {
             server_store,
             ui_store,
             message_view_store,
+            text_cache: GalleyCache::default(),
         }
     }
 }
@@ -917,6 +921,7 @@ impl DataManager {
                     timestamp: "Сегодня".into(),
                     attachment: None,
                     reactions: vec![(ReactionKind::Heart, 1, true)],
+                    rev: 0,
                 }));
             self.chat_store.next_msg_id += 1;
             self.chat_store.selected_chat_id = Some(fav_id);
@@ -1024,8 +1029,34 @@ impl DataManager {
                 }
             }
         }
+        self.text_cache.end_frame();
         self.message_view_store
             .begin_message_view(key, frame, now, width)
+    }
+
+    /// Раскладка текста сообщения из кэша. `theme_sig` — подпись цветов темы; к ключу стиля
+    /// добавляется имя пользователя (от него зависит, какие упоминания «мои»). `build` вызывается
+    /// только при промахе и получает ширину переноса и имя пользователя.
+    pub fn message_galley(
+        &mut self,
+        ctx: &egui::Context,
+        msg: &ChatMessageItem,
+        theme_sig: u32,
+        wrap_width: f32,
+        build: impl FnOnce(f32, &str) -> egui::text::LayoutJob,
+    ) -> std::sync::Arc<egui::Galley> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        self.auth_store.profile.username.hash(&mut hasher);
+        let style_gen = theme_sig ^ (hasher.finish() as u32).rotate_left(11);
+        let Self {
+            text_cache,
+            auth_store,
+            ..
+        } = self;
+        text_cache.get_or_layout(ctx, msg.id, msg.rev, style_gen, wrap_width, |wrap| {
+            build(wrap, &auth_store.profile.username)
+        })
     }
 
     pub fn is_height_known(&self, key: ViewKey, id: MessageId) -> bool {

@@ -977,4 +977,29 @@ mod tests {
             }
         );
     }
+
+    /// Базовый замер «до»: стоимость `range_height(0, span_start)` растёт с числом загруженных
+    /// сообщений (её считает каждая панель на каждом кадре). Запуск:
+    /// `cargo test -p app --release baseline_range_height -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "замер, не проверка"]
+    fn baseline_range_height_cost_grows_with_loaded_history() {
+        use std::time::Instant;
+        for n in [100usize, 1_000, 5_000, 20_000] {
+            let m = master(n);
+            let mut heights = HeightCache::<u32>::default();
+            for i in 0..n {
+                heights.record(BASE + i as u32, 60.0 + (i % 7) as f32);
+            }
+            let iters = 2_000;
+            let t = Instant::now();
+            let mut acc = 0.0;
+            for _ in 0..iters {
+                acc += heights.range_height(&m, 0, n.saturating_sub(60));
+            }
+            let per = t.elapsed().as_nanos() as f64 / f64::from(iters);
+            std::hint::black_box(acc);
+            eprintln!("range_height n={n:>6}: {per:>10.0} нс на вызов");
+        }
+    }
 }

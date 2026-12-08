@@ -2,6 +2,7 @@ pub(crate) mod app;
 pub(crate) mod components;
 pub(crate) mod data;
 pub(crate) mod data_manager;
+pub mod message_store;
 pub(crate) mod messages;
 pub(crate) mod screens;
 pub(crate) mod theme;

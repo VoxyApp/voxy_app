@@ -227,6 +227,7 @@ mod message_view_tests {
             timestamp: "сейчас".into(),
             attachment: None,
             reactions: Vec::new(),
+            rev: 0,
         }
     }
 

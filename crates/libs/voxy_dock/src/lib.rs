@@ -10,6 +10,7 @@ pub mod geometry;
 pub mod ids;
 pub mod layout;
 pub mod ops;
+pub mod panel_cache;
 pub mod payload;
 pub mod policy;
 pub mod render;
