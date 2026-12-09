@@ -42,7 +42,9 @@ pub fn mock_message_id(n: usize) -> MessageId {
     MessageId::from_u128(MOCK_ID_BASE + 1 + n as u128)
 }
 
-pub fn next_message_id(master: &Master<MessageId, ChatMessageItem>) -> MessageId {
+pub fn next_message_id(
+    master: &crate::voxy_ui::message_store::SegmentedMaster<MessageId, ChatMessageItem>,
+) -> MessageId {
     let last = master
         .last()
         .map(|(id, _)| id.as_uuid().as_u128())

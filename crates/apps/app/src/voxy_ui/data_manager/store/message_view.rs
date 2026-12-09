@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use voxy_common::str::shared::SharedStr;
 
 use crate::message_runtime::DeliveryEvent;
-use crate::message_server::{ConversationId, MessageDto, SendMessage};
+use crate::message_server::{ConversationId, HistoryRequest, MessageDto, SendMessage};
 use lib_protocol::identifiers::{IdUuid, MessageId};
 
 /// Local durability/server acceptance only; never recipient delivery or read status.
@@ -28,6 +28,15 @@ struct LocalSend {
     state: DeliveryState,
 }
 
+/// Принятое от источника сообщение, готовое для мастера.
+struct Staged {
+    id: MessageId,
+    sequence: i64,
+    message: Arc<ChatMessageItem>,
+    /// Новая версия (иначе — прежний `Arc` резидентного сообщения).
+    fresh: bool,
+}
+
 #[derive(Debug)]
 struct RemoteRevision {
     sequence: i64,
@@ -41,6 +50,16 @@ use crate::voxy_ui::data::mock::{
     SimpleRng, mock_message, mock_message_id,
 };
 use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey, ViewKey};
+use crate::voxy_ui::message_store::{Edge, Ingest, Origin, Page, Pushed, SegmentKey, StoreConfig};
+use crate::voxy_ui::messages::WINDOW_SIZE;
+
+/// Локальные (ещё не подтверждённые сервером) сообщения получают sequence выше любого
+/// настоящего и растущий: они всегда в хвосте в порядке отправки.
+const PENDING_SEQ_BASE: i64 = i64::MAX / 2;
+/// Демо-история нумеруется от этого значения: `sequence = MOCK_SEQ_BASE + n`.
+const MOCK_SEQ_BASE: i64 = 1;
+/// За сколько сообщений до границы загруженного вью просит соседнюю страницу.
+const PREFETCH_MARGIN: usize = 0;
 
 /// Owns current conversation payloads and coordinates all dependent pane state.
 #[derive(Debug, Default)]
@@ -58,6 +77,12 @@ pub struct MessageViewStore {
     /// (ключ кэшей раскладки текста; адрес `Arc` для этого не годится — `make_mut`
     /// правит на месте, а освобождённый адрес может быть переиспользован).
     rev_clock: u32,
+    /// Следующий sequence для локальных сообщений (см. [`PENDING_SEQ_BASE`]).
+    pending_seq: i64,
+    /// Лимиты памяти на беседу (у демо-источника выгрузка выключена).
+    cfg: StoreConfig,
+    /// Сообщения, выгруженные из памяти и ещё не забранные кэшами текста.
+    evicted: Vec<MessageId>,
 }
 
 /// Выдать следующую локальную ревизию (0 зарезервирован за «не выдана»).
@@ -69,9 +94,7 @@ fn next_rev(clock: &mut u32) -> u32 {
 #[derive(Debug)]
 struct RemoteHistory {
     identity: crate::message_server::ConversationId,
-    cursor: Option<crate::message_server::Cursor>,
     started: bool,
-    has_older: bool,
     error: Option<SharedStr>,
 }
 
@@ -84,6 +107,7 @@ impl MessageViewStore {
     ) {
         self.clear_views();
         self.masters.clear();
+        self.cfg = StoreConfig::default();
         self.history.clear();
         self.sends.clear();
         self.revisions.clear();
@@ -94,9 +118,7 @@ impl MessageViewStore {
                     key,
                     RemoteHistory {
                         identity,
-                        cursor: None,
                         started: false,
-                        has_older: true,
                         error: None,
                     },
                 )
@@ -133,9 +155,7 @@ impl MessageViewStore {
         if self.runtime.is_some() {
             self.remote.entry(conv).or_insert(RemoteHistory {
                 identity,
-                cursor: None,
                 started: false,
-                has_older: true,
                 error: None,
             });
         }
@@ -162,10 +182,11 @@ impl MessageViewStore {
                 _ => break,
             };
             drained += 1;
+            let request = event.request;
             let Some((&conv, state)) = self
                 .remote
                 .iter_mut()
-                .find(|(_, state)| state.identity == event.request.conversation)
+                .find(|(_, state)| state.identity == request.conversation())
             else {
                 continue;
             };
@@ -173,18 +194,8 @@ impl MessageViewStore {
                 Err(error) => state.error = Some(error.into()),
                 Ok(page) => {
                     state.started = true;
-                    state.has_older = page.has_older;
                     state.error = None;
-                    if let Some(first) = page.messages.first() {
-                        state.cursor = Some(crate::message_server::Cursor {
-                            sequence: first.sequence,
-                            id: first.message.id,
-                        });
-                    }
-                    for dto in page.messages {
-                        self.merge_remote(conv, dto);
-                    }
-                    self.order_remote(conv);
+                    self.ingest_remote_page(conv, request, page);
                 }
             }
         }
@@ -282,7 +293,7 @@ impl MessageViewStore {
                         send.state = DeliveryState::Failed(error.clone());
                     }
                     for view in self.message_views.values_mut() {
-                        for (&id, _) in self.masters.get(&view.conv).into_iter().flatten() {
+                        for (&id, _) in self.masters.get(&view.conv).into_iter().flat_map(|m| m.iter()) {
                             view.heights.invalidate(&id);
                         }
                     }
@@ -312,10 +323,12 @@ impl MessageViewStore {
                     (key == conv && revision.nonce == Some(request.nonce)).then_some(id)
                 });
                 if canonical.is_none() {
+                    let sequence = self.next_pending_seq();
+                    let cfg = self.cfg;
                     self.masters
                         .entry(conv)
-                        .or_default()
-                        .insert(request.nonce, Arc::clone(&message));
+                        .or_insert_with(|| MessageMaster::new(cfg))
+                        .push_tail(request.nonce, sequence, Arc::clone(&message), Edge::Open);
                 }
                 self.sends.insert(
                     (conv, request.nonce),
@@ -327,7 +340,7 @@ impl MessageViewStore {
                             .map_or(DeliveryState::Pending, |e| DeliveryState::Failed(e.into())),
                     },
                 );
-                self.order_remote(conv);
+                self.invalidate_views(conv);
             }
             return;
         }
@@ -355,7 +368,7 @@ impl MessageViewStore {
                     send.state = DeliveryState::Accepted;
                 }
                 self.invalidate_delivery(conv, id);
-                self.order_remote(conv);
+                self.invalidate_views(conv);
             }
             DeliveryEvent::Persisted { .. } | DeliveryEvent::Failed { .. } => {
                 if let Some(send) = self.sends.get_mut(&(conv, nonce))
@@ -379,7 +392,12 @@ impl MessageViewStore {
             .find_map(|(&key, remote)| (remote.identity == identity).then_some(key))
     }
 
-    fn merge_remote(&mut self, conv: ConvKey, dto: MessageDto) {
+    /// Принять сообщение от источника: подмена nonce, проверка ревизии, локальная ревизия.
+    ///
+    /// Резидентное сообщение с той же или более новой ревизией не меняется, но возвращается
+    /// (с прежним `Arc`): страница обязана целиком попасть в `ingest`, иначе соседние
+    /// сегменты не склеятся. `None` — только если принимать нечего.
+    fn stage_remote(&mut self, conv: ConvKey, dto: MessageDto) -> Option<Staged> {
         let id = dto.message.id;
         if let Some(nonce) = dto.nonce {
             let old = self.sends.get_mut(&(conv, nonce)).map(|send| {
@@ -388,16 +406,24 @@ impl MessageViewStore {
                 old
             });
             if let Some(old) = old.filter(|old| *old != id) {
-                self.masters.entry(conv).or_default().shift_remove(&old);
+                if let Some(master) = self.masters.get_mut(&conv) {
+                    master.remove(&old);
+                }
                 self.remap_message(conv, old, id);
             }
         }
-        if self
+        let resident = self.masters.get(&conv).and_then(|m| m.get(&id)).cloned();
+        let current = self
             .revisions
             .get(&(conv, id))
-            .is_some_and(|r| r.revision >= dto.revision)
-        {
-            return;
+            .is_some_and(|r| r.revision >= dto.revision);
+        if current && let Some(existing) = resident {
+            return Some(Staged {
+                id,
+                sequence: dto.sequence,
+                message: existing,
+                fresh: false,
+            });
         }
         self.revisions.insert(
             (conv, id),
@@ -409,11 +435,72 @@ impl MessageViewStore {
         );
         let mut message = dto.message;
         message.rev = next_rev(&mut self.rev_clock);
+        self.invalidate_delivery(conv, id);
+        Some(Staged {
+            id,
+            sequence: dto.sequence,
+            message: Arc::new(message),
+            fresh: true,
+        })
+    }
+
+    /// Одно подтверждённое сообщение (ack отправки): в хвост беседы по своему sequence.
+    fn merge_remote(&mut self, conv: ConvKey, dto: MessageDto) {
+        let Some(staged) = self.stage_remote(conv, dto) else {
+            return;
+        };
+        if !staged.fresh {
+            return;
+        }
+        let cfg = self.cfg;
         self.masters
             .entry(conv)
-            .or_default()
-            .insert(id, Arc::new(message));
-        self.invalidate_delivery(conv, id);
+            .or_insert_with(|| MessageMaster::new(cfg))
+            .push_tail(staged.id, staged.sequence, staged.message, Edge::Open);
+        self.invalidate_views(conv);
+    }
+
+    /// Страница истории от рантайма: в мастер с учётом направления запроса.
+    fn ingest_remote_page(
+        &mut self,
+        conv: ConvKey,
+        request: HistoryRequest,
+        page: crate::message_server::Page,
+    ) {
+        let origin = match request {
+            HistoryRequest::Before(before) => match before.cursor {
+                Some(cursor) => Origin::Before(cursor.id),
+                None => Origin::Latest,
+            },
+            HistoryRequest::After(after) => Origin::After(after.cursor.id),
+        };
+        let (has_older, has_newer) = (page.has_older, page.has_newer);
+        let items: Vec<_> = page
+            .messages
+            .into_iter()
+            .filter_map(|dto| self.stage_remote(conv, dto))
+            .map(|staged| (staged.id, staged.sequence, staged.message))
+            .collect();
+        let cfg = self.cfg;
+        let outcome = self
+            .masters
+            .entry(conv)
+            .or_insert_with(|| MessageMaster::new(cfg))
+            .ingest(Page {
+                origin,
+                items,
+                has_older,
+                has_newer,
+            });
+        if outcome != Ingest::Stale {
+            self.invalidate_views(conv);
+        }
+    }
+
+    fn invalidate_views(&mut self, conv: ConvKey) {
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.view.invalidate();
+        }
     }
 
     fn remap_message(&mut self, conv: ConvKey, old: MessageId, id: MessageId) {
@@ -444,28 +531,6 @@ impl MessageViewStore {
         }
     }
 
-    fn order_remote(&mut self, conv: ConvKey) {
-        if let Some(master) = self.masters.get_mut(&conv) {
-            // Stable ordering leaves all optimistic records in original send order at the tail.
-            master.sort_by(|a, _, b, _| {
-                self.revisions
-                    .get(&(conv, *a))
-                    .map(|r| r.sequence)
-                    .unwrap_or(i64::MAX)
-                    .cmp(
-                        &self
-                            .revisions
-                            .get(&(conv, *b))
-                            .map(|r| r.sequence)
-                            .unwrap_or(i64::MAX),
-                    )
-            });
-        }
-        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
-            view.view.invalidate();
-        }
-    }
-
     pub fn runtime_error(&self, conv: ConvKey) -> Option<&str> {
         self.remote
             .get(&conv)
@@ -479,25 +544,43 @@ impl MessageViewStore {
         self.request_remote(conv);
     }
 
+    /// Первая («последняя») страница беседы.
     fn request_remote(&mut self, conv: ConvKey) {
+        self.submit_history(conv, |identity| {
+            crate::message_server::Before {
+                conversation: identity,
+                cursor: None,
+            }
+            .into()
+        });
+    }
+
+    fn submit_history(
+        &mut self,
+        conv: ConvKey,
+        build: impl FnOnce(ConversationId) -> HistoryRequest,
+    ) {
         let (Some(runtime), Some(state)) = (self.runtime.as_mut(), self.remote.get_mut(&conv))
         else {
             return;
         };
-        if !state.has_older || state.error.is_some() {
+        if state.error.is_some() {
             return;
         }
-        if let Err(error) = runtime.request(crate::message_server::Before {
-            conversation: state.identity,
-            cursor: state.cursor,
-        }) {
+        if let Err(error) = runtime.request(build(state.identity)) {
             state.error = Some(error.into());
         }
+    }
+
+    fn next_pending_seq(&mut self) -> i64 {
+        self.pending_seq += 1;
+        PENDING_SEQ_BASE + self.pending_seq
     }
 
     pub fn with_mock_history(history: FxHashMap<ConvKey, MockHistory>) -> Self {
         Self {
             history,
+            cfg: StoreConfig::unbounded(),
             ..Self::default()
         }
     }
@@ -517,10 +600,10 @@ impl MessageViewStore {
 
     /// Register a newly created conversation without replacing existing revisions.
     pub fn ensure_conversation(&mut self, conv: ConvKey, initial: Option<ChatMessageItem>) {
-        let std::collections::hash_map::Entry::Vacant(entry) = self.masters.entry(conv) else {
+        if self.masters.contains_key(&conv) {
             return;
-        };
-        let mut master = MessageMaster::default();
+        }
+        let mut master = MessageMaster::new(self.cfg);
         let initial = if self.runtime.is_some() {
             None
         } else {
@@ -528,17 +611,16 @@ impl MessageViewStore {
         };
         if let Some(mut message) = initial {
             message.rev = next_rev(&mut self.rev_clock);
-            master.insert(message.id, Arc::new(message));
+            let sequence = self.next_pending_seq();
+            master.push_tail(message.id, sequence, Arc::new(message), Edge::Closed);
             if let Some(history) = self.history.get_mut(&conv) {
                 history.seeded = true;
                 history.remaining = 0;
                 history.ready_at = None;
             }
         }
-        entry.insert(master);
-        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
-            view.view.invalidate();
-        }
+        self.masters.insert(conv, master);
+        self.invalidate_views(conv);
     }
 
     pub fn begin_message_view(
@@ -571,8 +653,9 @@ impl MessageViewStore {
                     .is_some_and(|r| r.is_pending(state.identity))
             });
         let empty = MessageMaster::default();
+        let none = indexmap::IndexMap::new();
         let master = self.masters.get(&conv).unwrap_or(&empty);
-        let len = master.len();
+        let total = master.total_len();
 
         let view = self
             .message_views
@@ -581,34 +664,47 @@ impl MessageViewStore {
         view.last_frame = frame;
         view.heights.set_width(width);
 
+        let segment = view_segment(master, view.anchor);
+        let stamp = segment.map(|(k, s)| (k, s.epoch()));
+        if view.seg != stamp {
+            // Сегмент другой или в нём сдвинулись индексы: окна строятся заново.
+            view.view.invalidate();
+            view.seg = stamp;
+        }
+        let items = segment.map_or(&none, |(_, s)| s.items());
+        let len = items.len();
         let anchor_idx = view
             .anchor
-            .and_then(|id| master.get_index_of(&id))
+            .and_then(|id| items.get_index_of(&id))
             .unwrap_or(len.saturating_sub(1));
-        view.view.sync(master, anchor_idx);
+        view.view.sync(items, anchor_idx);
+        let span = view.view.span().unwrap_or((len, len));
 
         let mut out = ViewFrame {
             windows: view.view.windows().clone(),
             above_px: 0.0,
             below_px: 0.0,
             scroll_to: None,
-            is_empty: len == 0,
+            is_empty: total == 0,
             loading_older,
             positions: std::mem::take(&mut view.positions),
             content_width: view.content_width,
             residual_scroll: view.scroll_to.take(),
         };
+        let wants = segment
+            .filter(|_| total > 0)
+            .map(|(k, _)| master.wants(k, span.0, span.1, PREFETCH_MARGIN));
         self.layout_message_view(key, &mut out);
 
-        let holds_oldest = out
-            .windows
-            .iter()
-            .flatten()
-            .next()
-            .is_some_and(|w| w.start_idx() == 0);
-        if holds_oldest && !out.is_empty {
-            self.request_older(conv, now);
+        if let Some(wants) = wants {
+            if wants.older.is_some() {
+                self.request_older(conv, now, wants.older);
+            }
+            if let Some(newer) = wants.newer {
+                self.request_newer(conv, newer);
+            }
         }
+        self.evict_if_needed(conv);
         out
     }
 
@@ -633,28 +729,29 @@ impl MessageViewStore {
 
     fn layout_message_view(&mut self, key: ViewKey, frame: &mut ViewFrame) {
         let conv = key.0;
-        let has_older = self.has_older_messages(conv);
         let empty = MessageMaster::default();
+        let none = indexmap::IndexMap::new();
         let master = self.masters.get(&conv).unwrap_or(&empty);
-        let len = master.len();
         let Some(view) = self.message_views.get_mut(&key) else {
             return;
         };
+        let segment = view.seg.and_then(|(k, _)| master.segment(k));
+        let items = segment.map_or(&none, |s| s.items());
+        let len = items.len();
+        let (older, newer) = segment.map_or((Edge::Closed, Edge::Closed), |s| (s.older(), s.newer()));
 
         let (span_start, span_end) = view.view.span().unwrap_or((len, len));
-        view.fake_above_px = if has_older {
-            FAKE_HISTORY_MESSAGES * view.heights.avg()
-        } else {
-            0.0
-        };
+        let fake = FAKE_HISTORY_MESSAGES * view.heights.avg();
+        view.fake_above_px = if older == Edge::Open { fake } else { 0.0 };
+        view.fake_below_px = if newer == Edge::Open { fake } else { 0.0 };
 
         frame.scroll_to = frame.residual_scroll;
         view.applied_shift = 0.0;
         if let (Some((anchor_id, prev_model)), Some(offset)) =
             (view.anchor_model_y, view.offset_eff)
-            && let Some(idx) = master.get_index_of(&anchor_id)
+            && let Some(idx) = items.get_index_of(&anchor_id)
         {
-            let model_now = view.fake_above_px + view.heights.range_height(master, 0, idx);
+            let model_now = view.fake_above_px + view.heights.range_height(items, 0, idx);
             let delta = model_now - prev_model;
             if delta.abs() > 0.5 {
                 view.applied_shift = delta;
@@ -662,8 +759,8 @@ impl MessageViewStore {
             }
         }
 
-        frame.above_px = view.fake_above_px + view.heights.range_height(master, 0, span_start);
-        frame.below_px = view.heights.range_height(master, span_end, len);
+        frame.above_px = view.fake_above_px + view.heights.range_height(items, 0, span_start);
+        frame.below_px = view.heights.range_height(items, span_end, len) + view.fake_below_px;
     }
 
     pub fn end_message_view(&mut self, key: ViewKey, report: ViewReport) -> bool {
@@ -675,11 +772,12 @@ impl MessageViewStore {
             content_h,
             content_w,
         } = report;
-        let at_bottom = offset + viewport_h >= content_h - 1.0;
         let master = self.masters.get(&key.0);
         let Some(view) = self.message_views.get_mut(&key) else {
             return false;
         };
+        // Пока ниже загруженного есть ещё сообщения, «низ» ленты — не настоящий низ беседы.
+        let at_bottom = view.fake_below_px == 0.0 && offset + viewport_h >= content_h - 1.0;
         for &(id, top, bottom) in &positions {
             view.heights.record(id, bottom - top);
         }
@@ -690,15 +788,26 @@ impl MessageViewStore {
         if view.fake_above_px > 0.0 && scroll_to.unwrap_or(offset) < view.fake_above_px - 0.5 {
             scroll_to = Some(view.fake_above_px);
         }
+        if view.fake_below_px > 0.0 {
+            // Нельзя уехать в зазор под загруженным: сначала догрузится следующая страница.
+            let max_offset = (content_h - viewport_h - view.fake_below_px).max(0.0);
+            if scroll_to.unwrap_or(offset) > max_offset + 0.5 {
+                scroll_to = Some(max_offset);
+            }
+        }
         view.scroll_to = scroll_to;
         view.content_width = content_w;
         view.offset_eff = Some(scroll_to.unwrap_or(offset));
         view.anchor = outcome.anchor;
-        view.anchor_model_y = match (outcome.anchor, master) {
-            (Some(id), Some(master)) if !at_bottom => master.get_index_of(&id).map(|idx| {
+        let items = view
+            .seg
+            .and_then(|(k, _)| master.and_then(|m| m.segment(k)))
+            .map(|s| s.items());
+        view.anchor_model_y = match (outcome.anchor, items) {
+            (Some(id), Some(items)) if !at_bottom => items.get_index_of(&id).map(|idx| {
                 (
                     id,
-                    view.fake_above_px + view.heights.range_height(master, 0, idx),
+                    view.fake_above_px + view.heights.range_height(items, 0, idx),
                 )
             }),
             _ => None,
@@ -713,8 +822,14 @@ impl MessageViewStore {
         conv: ConvKey,
         build: impl FnOnce(MessageId) -> ChatMessageItem,
     ) -> Option<MessageId> {
-        let master = self.masters.entry(conv).or_default();
-        let id = if self.runtime.is_some() {
+        let sequence = self.next_pending_seq();
+        let cfg = self.cfg;
+        let runtime = self.runtime.is_some();
+        let master = self
+            .masters
+            .entry(conv)
+            .or_insert_with(|| MessageMaster::new(cfg));
+        let id = if runtime {
             MessageId::new_v4()
         } else {
             crate::voxy_ui::data::mock::next_message_id(master)
@@ -723,8 +838,10 @@ impl MessageViewStore {
         message.id = id;
         message.rev = next_rev(&mut self.rev_clock);
         let message = Arc::new(message);
-        master.insert(id, Arc::clone(&message));
-        if self.runtime.is_some() {
+        // Демо без загруженной истории не имеет «старее»; у рантайма история может быть.
+        let older_if_new = if runtime { Edge::Open } else { Edge::Closed };
+        let pushed = master.push_tail(id, sequence, Arc::clone(&message), older_if_new);
+        if runtime {
             self.sends.insert(
                 (conv, id),
                 LocalSend {
@@ -741,12 +858,19 @@ impl MessageViewStore {
             history.remaining = 0;
             history.ready_at = None;
         }
-        let idx = master.len() - 1;
-        let master = &*master;
-        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
-            view.view.on_append(master, idx);
+        if let (Pushed::Appended { key: seg_key, idx }, Some(master)) = (pushed, self.masters.get(&conv))
+            && let Some(segment) = master.segment(seg_key)
+        {
+            for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+                match view.seg {
+                    Some((key, _)) if key == seg_key => view.view.on_append(segment.items(), idx),
+                    _ => view.view.invalidate(),
+                }
+            }
+        } else {
+            self.invalidate_views(conv);
         }
-        if self.runtime.is_some() {
+        if runtime {
             self.submit_send(conv, id, false);
         }
         Some(id)
@@ -761,10 +885,10 @@ impl MessageViewStore {
         let Some(master) = self.masters.get_mut(&conv) else {
             return false;
         };
-        let Some(idx) = master.get_index_of(&id) else {
+        let Some((seg_key, idx)) = master.locate(&id) else {
             return false;
         };
-        let Some((_, slot)) = master.get_index_mut(idx) else {
+        let Some(slot) = master.get_mut(&id) else {
             return false;
         };
         // COW retains immutable frames while publishing one current revision to every pane.
@@ -776,18 +900,25 @@ impl MessageViewStore {
         let updated = Arc::clone(slot);
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.heights.invalidate(&id);
-            view.view.on_update(idx, &updated);
+            if view.seg.is_some_and(|(key, _)| key == seg_key) {
+                view.view.on_update(idx, &updated);
+            }
         }
         true
     }
 
     pub fn message_count(&self, conv: ConvKey) -> usize {
-        self.masters.get(&conv).map_or(0, |m| m.len())
+        self.masters.get(&conv).map_or(0, |m| m.total_len())
     }
 
     pub fn has_older_messages(&self, conv: ConvKey) -> bool {
         if self.runtime.is_some() {
-            return self.remote.get(&conv).is_some_and(|s| s.has_older);
+            // До первой страницы история заведомо есть; потом — по границам сегментов.
+            return self.remote.get(&conv).is_some_and(|s| !s.started)
+                || self
+                    .masters
+                    .get(&conv)
+                    .is_some_and(|m| m.segments().any(|(_, s)| s.older() == Edge::Open));
         }
         self.history.get(&conv).is_some_and(|h| h.remaining > 0)
     }
@@ -804,9 +935,26 @@ impl MessageViewStore {
             .retain(|_, v| v.last_frame.saturating_add(1) >= frame);
     }
 
-    fn request_older(&mut self, conv: ConvKey, now: f64) {
+    fn request_older(
+        &mut self,
+        conv: ConvKey,
+        now: f64,
+        cursor: Option<crate::voxy_ui::message_store::Position<MessageId>>,
+    ) {
         if self.runtime.is_some() {
-            self.request_remote(conv);
+            // Локальные сообщения не имеют настоящего sequence — от них листать нельзя.
+            if let Some(pos) = cursor.filter(|p| p.sequence < PENDING_SEQ_BASE) {
+                self.submit_history(conv, |identity| {
+                    crate::message_server::Before {
+                        conversation: identity,
+                        cursor: Some(crate::message_server::Cursor {
+                            sequence: pos.sequence,
+                            id: pos.id,
+                        }),
+                    }
+                    .into()
+                });
+            }
             return;
         }
         if let Some(h) = self.history.get_mut(&conv)
@@ -816,6 +964,68 @@ impl MessageViewStore {
         {
             h.ready_at = Some(now + MOCK_LATENCY_SECS);
         }
+    }
+
+    fn request_newer(
+        &mut self,
+        conv: ConvKey,
+        pos: crate::voxy_ui::message_store::Position<MessageId>,
+    ) {
+        if self.runtime.is_none() || pos.sequence >= PENDING_SEQ_BASE {
+            return;
+        }
+        self.submit_history(conv, |identity| {
+            crate::message_server::After {
+                conversation: identity,
+                cursor: crate::message_server::Cursor {
+                    sequence: pos.sequence,
+                    id: pos.id,
+                },
+            }
+            .into()
+        });
+    }
+
+    /// Выгрузить из памяти всё, что далеко от якорей панелей и от хвоста беседы.
+    fn evict_if_needed(&mut self, conv: ConvKey) {
+        let Some(master) = self.masters.get_mut(&conv) else {
+            return;
+        };
+        if !master.needs_eviction() {
+            return;
+        }
+        let mut pins: Vec<MessageId> = self
+            .message_views
+            .values()
+            .filter(|v| v.conv == conv)
+            .filter_map(|v| v.anchor)
+            .collect();
+        // Неподтверждённые отправки — единственный источник для повтора: не выгружаем.
+        pins.extend(
+            self.sends
+                .iter()
+                .filter(|((c, _), s)| *c == conv && s.state != DeliveryState::Accepted)
+                .map(|((_, nonce), s)| s.canonical.unwrap_or(*nonce)),
+        );
+        let gone = master.evict(&pins);
+        if gone.is_empty() {
+            return;
+        }
+        for id in &gone {
+            self.revisions.remove(&(conv, *id));
+        }
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            for id in &gone {
+                view.heights.invalidate(id);
+            }
+            view.view.invalidate();
+        }
+        self.evicted.extend(gone);
+    }
+
+    /// Забрать id выгруженных сообщений (чтобы чистить кэши раскладки текста).
+    pub fn drain_evicted(&mut self) -> Vec<MessageId> {
+        std::mem::take(&mut self.evicted)
     }
 
     fn poll_history(&mut self, now: f64) {
@@ -838,7 +1048,11 @@ impl MessageViewStore {
             return;
         }
         h.seeded = true;
-        let master = self.masters.entry(conv).or_default();
+        let cfg = self.cfg;
+        let master = self
+            .masters
+            .entry(conv)
+            .or_insert_with(|| MessageMaster::new(cfg));
         if !master.is_empty() {
             h.remaining = 0;
             return;
@@ -847,12 +1061,19 @@ impl MessageViewStore {
         h.remaining -= page;
         let is_channel = matches!(conv, ConvKey::Channel { .. });
         let mut rng = SimpleRng::new();
+        let mut items = Vec::with_capacity(page);
         for n in h.remaining..h.remaining + page {
             let id = mock_message_id(n);
             let mut message = mock_message(&mut rng, id, is_channel);
             message.rev = next_rev(&mut self.rev_clock);
-            master.insert(id, Arc::new(message));
+            items.push((id, MOCK_SEQ_BASE + n as i64, Arc::new(message)));
         }
+        master.ingest(Page {
+            origin: Origin::Latest,
+            items,
+            has_older: h.remaining > 0,
+            has_newer: false,
+        });
     }
 
     fn load_older_page(&mut self, conv: ConvKey) {
@@ -864,23 +1085,49 @@ impl MessageViewStore {
         if page == 0 {
             return;
         }
-        let master = self.masters.entry(conv).or_default();
+        let cfg = self.cfg;
+        let master = self
+            .masters
+            .entry(conv)
+            .or_insert_with(|| MessageMaster::new(cfg));
+        // Старейшее демо-сообщение — граница, от которой листаем вверх.
+        let Some(first) = master
+            .tail()
+            .and_then(|k| master.segment(k))
+            .and_then(|s| s.first_position())
+        else {
+            return;
+        };
         h.remaining -= page;
         let is_channel = matches!(conv, ConvKey::Channel { .. });
         let mut rng = SimpleRng::new();
-        let mut merged = MessageMaster::with_capacity(page + master.len());
+        let mut items = Vec::with_capacity(page);
         for n in h.remaining..h.remaining + page {
             let id = mock_message_id(n);
             let mut message = mock_message(&mut rng, id, is_channel);
             message.rev = next_rev(&mut self.rev_clock);
-            merged.insert(id, Arc::new(message));
+            items.push((id, MOCK_SEQ_BASE + n as i64, Arc::new(message)));
         }
-        merged.extend(master.drain(..));
-        *master = merged;
-        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
-            view.view.invalidate();
-        }
+        master.ingest(Page {
+            origin: Origin::Before(first.id),
+            items,
+            has_older: h.remaining > 0,
+            has_newer: true,
+        });
+        self.invalidate_views(conv);
     }
+}
+
+/// Сегмент, в котором вью рисует ленту: с её якорем, иначе хвост беседы, иначе любой.
+fn view_segment(
+    master: &MessageMaster,
+    anchor: Option<MessageId>,
+) -> Option<(SegmentKey, &crate::voxy_ui::message_store::Segment<MessageId, ChatMessageItem>)> {
+    let key = anchor
+        .and_then(|id| master.segment_of(&id))
+        .or_else(|| master.tail())
+        .or_else(|| master.segments().last().map(|(k, _)| k))?;
+    master.segment(key).map(|s| (key, s))
 }
 
 #[cfg(test)]
@@ -897,12 +1144,18 @@ mod delivery_tests {
             CONV,
             RemoteHistory {
                 identity: IDENTITY,
-                cursor: None,
                 started: true,
-                has_older: false,
                 error: None,
             },
         );
+        // История загружена и пуста: старее ничего нет.
+        store.masters.insert(CONV, MessageMaster::new(store.cfg));
+        store.masters.get_mut(&CONV).unwrap().ingest(Page {
+            origin: Origin::Latest,
+            items: Vec::new(),
+            has_older: false,
+            has_newer: false,
+        });
         store
     }
 
@@ -993,7 +1246,7 @@ mod delivery_tests {
         }
         // A history page can race ahead of the durable client promotion event.
         store.merge_remote(CONV, dto.clone());
-        store.order_remote(CONV);
+        store.invalidate_views(CONV);
         assert_eq!(store.message_count(CONV), 1);
         assert!(!store.master_ref(CONV).unwrap().contains_key(&nonce));
         assert_eq!(
@@ -1054,16 +1307,198 @@ mod delivery_tests {
         stale.revision = 1;
         stale.message.text = "stale".into();
         store.merge_remote(CONV, stale);
-        store.order_remote(CONV);
+        store.invalidate_views(CONV);
         let master = store.master_ref(CONV).unwrap();
         assert_eq!(
             master.keys().copied().collect::<Vec<_>>(),
             vec![id, second_nonce]
         );
-        assert_eq!(master[&id].text, "retained draft");
+        assert_eq!(master.get(&id).unwrap().text, "retained draft");
         assert_eq!(
             store.delivery_state(CONV, second_nonce),
             Some(&DeliveryState::Pending)
         );
+    }
+}
+
+/// Прокрутка настоящей истории: рантайм, SQLite-кэш и fake-сервер вместе.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod history_tests {
+    use super::*;
+    use crate::message_runtime::MessageRuntime;
+    use crate::message_server::native::FakeMessageServer;
+    use crate::message_server::{LATEST_SEQUENCE, PAGE_SIZE};
+    use crate::storage::{CacheScope, DatabaseLocation, MessageCache};
+    use crate::voxy_ui::message_store::Position;
+
+    const CONV: ConvKey = ConvKey::Chat(1);
+    const IDENTITY: ConversationId = ConversationId::Chat(1);
+    const KEY: ViewKey = (CONV, 0);
+
+    fn cache(tag: u8) -> MessageCache {
+        MessageCache::start(
+            DatabaseLocation::Memory,
+            CacheScope {
+                tenant: [tag; 16],
+                account: [tag + 1; 16],
+            },
+            1,
+            2,
+        )
+        .unwrap()
+    }
+
+    /// Маленькие лимиты, чтобы выгрузка срабатывала за считанные страницы.
+    fn small_cfg() -> StoreConfig {
+        StoreConfig {
+            max_messages: 300,
+            keep_radius: 60,
+            tail_keep: 60,
+        }
+        .sanitized()
+    }
+
+    async fn store() -> MessageViewStore {
+        let server = FakeMessageServer::ready(cache(50)).await.unwrap();
+        let runtime = MessageRuntime::start(cache(10), server, || {}).unwrap();
+        let mut store = MessageViewStore::default();
+        store.attach_runtime(runtime, [(CONV, IDENTITY)]);
+        store.cfg = small_cfg();
+        store
+    }
+
+    /// Один кадр панели: опрос рантайма, окна, запросы страниц, выгрузка.
+    async fn frame(store: &mut MessageViewStore, n: u64) {
+        store.begin_message_view(KEY, n, 0.0, 400.0);
+        tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+    }
+
+    fn view_segment_edges(store: &MessageViewStore) -> Option<(Position<MessageId>, Position<MessageId>)> {
+        let master = store.masters.get(&CONV)?;
+        let view = store.message_views.get(&KEY)?;
+        let (key, _) = view.seg?;
+        let seg = master.segment(key)?;
+        Some((seg.first_position()?, seg.last_position()?))
+    }
+
+    fn set_anchor(store: &mut MessageViewStore, id: MessageId) {
+        store.message_views.get_mut(&KEY).unwrap().anchor = Some(id);
+    }
+
+    /// Дождаться, пока вью получит первую страницу.
+    async fn load_latest(store: &mut MessageViewStore) -> u64 {
+        let mut n = 0;
+        while store.message_count(CONV) == 0 {
+            n += 1;
+            assert!(n < 2_000, "последняя страница не пришла");
+            frame(store, n).await;
+        }
+        n
+    }
+
+    #[tokio::test]
+    async fn scrolling_up_keeps_memory_bounded_and_scrolling_back_down_reloads_via_after() {
+        let mut store = store().await;
+        let mut n = load_latest(&mut store).await;
+        let cfg = store.cfg;
+        let page = usize::from(PAGE_SIZE);
+
+        // --- Вверх: панель всё время у верхней границы загруженного.
+        let target_sequence = LATEST_SEQUENCE - 25 * i64::from(PAGE_SIZE);
+        let mut peak = 0usize;
+        let mut evicted_total = 0usize;
+        let mut oldest;
+        loop {
+            n += 1;
+            assert!(n < 20_000, "не дошли до глубины: застряли");
+            frame(&mut store, n).await;
+            evicted_total += store.drain_evicted().len();
+            peak = peak.max(store.message_count(CONV));
+            let (first, _) = view_segment_edges(&store).expect("сегмент вью");
+            oldest = first;
+            if first.sequence <= target_sequence {
+                break;
+            }
+            set_anchor(&mut store, first.id);
+        }
+        assert!(
+            peak <= cfg.max_messages + page,
+            "в памяти {peak} сообщений при пороге {}",
+            cfg.max_messages
+        );
+        assert!(evicted_total > 0, "выгрузка должна была сработать");
+        assert!(
+            store.revisions.len() <= store.message_count(CONV),
+            "ревизии выгруженных сообщений забыты: {} против {}",
+            store.revisions.len(),
+            store.message_count(CONV)
+        );
+        let _ = oldest;
+
+        // --- Вниз: панель у нижней границы своего сегмента; недостающее догружается `After`.
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            assert!(guard < 2_000, "не вернулись к хвосту");
+            n += 1;
+            frame(&mut store, n).await;
+            evicted_total += store.drain_evicted().len();
+            peak = peak.max(store.message_count(CONV));
+            let master = store.masters.get(&CONV).unwrap();
+            let seg = store.message_views[&KEY].seg.unwrap().0;
+            if master.tail() == Some(seg) {
+                break;
+            }
+            let (_, last) = view_segment_edges(&store).unwrap();
+            set_anchor(&mut store, last.id);
+        }
+        assert!(
+            peak <= cfg.max_messages + page,
+            "после возврата вниз в памяти {peak} сообщений"
+        );
+
+        // Содержимое сегмента, в котором оказалась панель, — непрерывный отрезок истории.
+        let master = store.masters.get(&CONV).unwrap();
+        let seg = master.segment(store.message_views[&KEY].seg.unwrap().0).unwrap();
+        let seqs: Vec<i64> = (0..seg.len()).filter_map(|i| seg.sequence_at(i)).collect();
+        assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "дыра в загруженном сегменте");
+        assert_eq!(seg.newer(), Edge::Closed, "панель вернулась к хвосту");
+    }
+
+    #[tokio::test]
+    async fn pages_for_a_region_that_was_unloaded_meanwhile_are_dropped() {
+        let mut store = store().await;
+        let mut n = load_latest(&mut store).await;
+        // Дойти вверх до выгрузки, потом отвернуться: все панели у низа.
+        for _ in 0..400 {
+            n += 1;
+            frame(&mut store, n).await;
+            store.drain_evicted();
+            let (first, _) = view_segment_edges(&store).unwrap();
+            set_anchor(&mut store, first.id);
+            if store.message_count(CONV) > 200 {
+                break;
+            }
+        }
+        // Страница с курсором, которого нет в памяти, отбрасывается и не плодит сегментов.
+        let before = store.masters[&CONV].segment_count();
+        let ghost = MessageId::new_v4();
+        store.ingest_remote_page(
+            CONV,
+            crate::message_server::Before {
+                conversation: IDENTITY,
+                cursor: Some(crate::message_server::Cursor {
+                    sequence: 10,
+                    id: ghost,
+                }),
+            }
+            .into(),
+            crate::message_server::Page {
+                messages: Vec::new(),
+                has_older: true,
+                has_newer: true,
+            },
+        );
+        assert_eq!(store.masters[&CONV].segment_count(), before);
     }
 }

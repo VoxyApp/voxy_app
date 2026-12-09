@@ -185,6 +185,9 @@ pub fn pointer_near(facts: &FrameFacts, rect: Rect) -> bool {
         .is_some_and(|p| rect.expand(facts.hover_margin).contains(p))
 }
 
+/// Сохранённые шейпы и зоны попадания узла для воспроизведения.
+pub type ReplayParts<H> = (Arc<[ClippedShape]>, Arc<[H]>);
+
 /// Счётчики для замеров и тестов.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
@@ -264,7 +267,7 @@ impl<K: Hash + Eq + Copy, H> PanelCache<K, H> {
     }
 
     /// Сохраненные шейпы и зоны (дешёвое клонирование `Arc`) для воспроизведения.
-    pub fn replay_parts(&self, id: &K) -> Option<(Arc<[ClippedShape]>, Arc<[H]>)> {
+    pub fn replay_parts(&self, id: &K) -> Option<ReplayParts<H>> {
         let e = self.entries.get(id)?;
         Some((Arc::clone(&e.shapes), Arc::clone(&e.hits)))
     }

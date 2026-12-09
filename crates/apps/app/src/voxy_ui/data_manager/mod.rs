@@ -1030,8 +1030,14 @@ impl DataManager {
             }
         }
         self.text_cache.end_frame();
-        self.message_view_store
-            .begin_message_view(key, frame, now, width)
+        let view = self
+            .message_view_store
+            .begin_message_view(key, frame, now, width);
+        // Выгруженные из памяти сообщения больше не нужны и кэшу раскладок текста.
+        for id in self.message_view_store.drain_evicted() {
+            self.text_cache.invalidate(&id);
+        }
+        view
     }
 
     /// Раскладка текста сообщения из кэша. `theme_sig` — подпись цветов темы; к ключу стиля

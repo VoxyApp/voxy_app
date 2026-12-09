@@ -63,6 +63,27 @@ impl Cache {
         }
     }
 
+    pub async fn after(
+        &mut self,
+        conversation: ConversationId,
+        cursor: Option<Cursor>,
+    ) -> Result<Vec<storage::StoredMessage>, String> {
+        match self
+            .execute(Command::After {
+                conversation: storage_conversation(conversation),
+                cursor: cursor.map(|c| storage::Cursor {
+                    sequence: storage::Sequence(c.sequence),
+                    id: c.id,
+                }),
+                limit: crate::message_server::PAGE_SIZE,
+            })
+            .await?
+        {
+            Completion::Page(messages) => Ok(messages),
+            _ => Err("cache did not return a page".into()),
+        }
+    }
+
     pub async fn write(
         &mut self,
         conversation: ConversationId,
@@ -166,6 +187,14 @@ impl super::storage::MessageStorage for Cache {
 
     async fn before(&mut self, request: super::Before) -> Result<Vec<MessageDto>, String> {
         Cache::before(self, request.conversation, request.cursor)
+            .await?
+            .into_iter()
+            .map(decode)
+            .collect()
+    }
+
+    async fn after(&mut self, request: super::After) -> Result<Vec<MessageDto>, String> {
+        Cache::after(self, request.conversation, Some(request.cursor))
             .await?
             .into_iter()
             .map(decode)

@@ -163,6 +163,17 @@ pub trait ComponentBehavior<S> {
     fn caps(&self) -> Caps;
     fn title(&self, c: &Component, state: &S) -> SharedStr;
     fn ui(&self, ui: &mut Ui, c: &mut Component, cx: &mut ComponentCx<'_, '_, S>);
+
+    /// Ревизия данных, от которых зависит вид компонента. Если она не изменилась, `rect`,
+    /// тема и DPI те же, а указатель далеко и ввода нет, док воспроизводит сохранённую
+    /// геометрию вместо вызова [`ui`](Self::ui).
+    ///
+    /// `None` (по умолчанию) — «не умею сообщать ревизию»: компонент не кэшируется. Компонент,
+    /// чей вид зависит от времени или анимации, обязан менять ревизию вместе с видом.
+    fn dirty_rev(&self, _c: &Component, _state: &S) -> Option<u64> {
+        None
+    }
+
     fn on_dock_event(
         &self,
         _c: &Component,

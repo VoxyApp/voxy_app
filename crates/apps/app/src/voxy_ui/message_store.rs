@@ -78,12 +78,22 @@ impl Default for StoreConfig {
         Self {
             max_messages: 600,
             keep_radius: 100,
-            tail_keep: 40,
+            // Не меньше окон панели, прижатой к низу (3 окна по 20 сообщений).
+            tail_keep: 100,
         }
     }
 }
 
 impl StoreConfig {
+    /// Без выгрузки: для демо-источника, который не умеет перечитывать выгруженное.
+    pub const fn unbounded() -> Self {
+        Self {
+            max_messages: usize::MAX / 4,
+            keep_radius: MIN_KEEP_RADIUS,
+            tail_keep: MIN_KEEP_RADIUS,
+        }
+    }
+
     /// Привести значения к рабочим: радиус не меньше [`MIN_KEEP_RADIUS`], порог не меньше
     /// того, что остаётся после выгрузки одной панели (иначе выгрузка срабатывала бы вхолостую).
     pub fn sanitized(mut self) -> Self {
@@ -335,6 +345,44 @@ impl<Id: Copy + Eq + Hash, T> SegmentedMaster<Id, T> {
         self.segment_of(id).is_some()
     }
 
+    /// Совместимость с прежним `IndexMap`-мастером.
+    pub fn contains_key(&self, id: &Id) -> bool {
+        self.contains(id)
+    }
+
+    /// Все загруженные сообщения по сегментам в хронологическом порядке.
+    pub fn iter(&self) -> impl Iterator<Item = (&Id, &Arc<T>)> {
+        self.segments.iter().flat_map(|(_, s)| s.items.iter())
+    }
+
+    /// Сколько сообщений загружено (как `IndexMap::len`).
+    pub fn len(&self) -> usize {
+        self.total_len()
+    }
+
+    /// Id сообщений всех сегментов по порядку (как `IndexMap::keys`).
+    pub fn keys(&self) -> impl Iterator<Item = &Id> {
+        self.iter().map(|(id, _)| id)
+    }
+
+    /// Сообщения всех сегментов по порядку (как `IndexMap::values`).
+    pub fn values(&self) -> impl Iterator<Item = &Arc<T>> {
+        self.iter().map(|(_, item)| item)
+    }
+
+    /// Последнее загруженное сообщение (самое новое).
+    pub fn last(&self) -> Option<(&Id, &Arc<T>)> {
+        self.segments
+            .iter()
+            .rev()
+            .find_map(|(_, s)| s.items.last())
+    }
+
+    /// Превышен порог, при котором [`evict`](Self::evict) что-то выгрузит.
+    pub fn needs_eviction(&self) -> bool {
+        self.total_len() > self.cfg.max_messages
+    }
+
     /// Изменяемый доступ к payload (для `Arc::make_mut` при правке). Индексы не меняются.
     pub fn get_mut(&mut self, id: &Id) -> Option<&mut Arc<T>> {
         self.segments
@@ -387,6 +435,13 @@ impl<Id: Copy + Eq + Hash, T> SegmentedMaster<Id, T> {
 
         // Кандидаты на слияние: сегмент-якорь и все, в которых уже лежат строки страницы.
         let mut cand_keys: Vec<SegmentKey> = anchor.map(|(k, _)| k).into_iter().collect();
+        // «Последняя» страница всегда продолжается в существующий хвост (например, в локальные
+        // сообщения, восстановленные раньше самой страницы): хвост в беседе один.
+        if matches!(origin, Origin::Latest)
+            && let Some(tail) = self.tail()
+        {
+            cand_keys.push(tail);
+        }
         for (id, _, _) in &items {
             if let Some(k) = self.segment_of(id)
                 && !cand_keys.contains(&k)
@@ -480,8 +535,15 @@ impl<Id: Copy + Eq + Hash, T> SegmentedMaster<Id, T> {
                 Ingest::Merged(key)
             }
             _ => match self.tail() {
-                // Пустая «последняя» страница: беседа пуста, если ничего не загружено.
-                Some(key) => Ingest::Merged(key),
+                // Пустая «последняя» страница: настоящих сообщений нет, старее хвоста пусто.
+                Some(key) => {
+                    if matches!(origin, Origin::Latest)
+                        && let Some(seg) = self.segment_mut(key)
+                    {
+                        seg.older = Edge::from_more(has_older);
+                    }
+                    Ingest::Merged(key)
+                }
                 None if matches!(origin, Origin::Latest) && !has_older => {
                     let key = self.fresh_key();
                     self.insert_segment(key, Segment::empty(Edge::Closed, Edge::Closed));
@@ -896,6 +958,35 @@ mod tests {
     }
 
     #[test]
+    fn latest_page_merges_into_a_tail_that_holds_only_local_messages() {
+        let mut s = store();
+        // Локальные сообщения восстановлены раньше первой страницы.
+        s.push_tail(9_000, 1 << 60, Arc::new("local".into()), Edge::Open);
+        assert_eq!(s.segment_count(), 1);
+        s.ingest(page(Origin::Latest, 940, 1000, true, false));
+        let (_, seg) = only_segment(&s);
+        assert_eq!(seg.len(), 61, "один хвост: страница и локальное сообщение");
+        assert_eq!(seg.last_position().unwrap().id, 9_000, "локальные в конце");
+        assert_eq!((seg.older(), seg.newer()), (Edge::Open, Edge::Closed));
+        s.assert_invariants();
+    }
+
+    #[test]
+    fn empty_latest_page_closes_the_older_edge_of_a_local_only_tail() {
+        let mut s = store();
+        s.push_tail(9_000, 1 << 60, Arc::new("local".into()), Edge::Open);
+        s.ingest(Page {
+            origin: Origin::Latest,
+            items: Vec::new(),
+            has_older: false,
+            has_newer: false,
+        });
+        let (_, seg) = only_segment(&s);
+        assert_eq!(seg.older(), Edge::Closed, "истории нет — граница настоящая");
+        assert_eq!(seg.len(), 1);
+    }
+
+    #[test]
     fn push_tail_appends_without_shifting_indices() {
         let mut s = store();
         s.ingest(page(Origin::Latest, 0, 50, false, false));
@@ -1166,7 +1257,7 @@ mod tests {
         }
         // Хвост всегда в памяти: новое сообщение дописывается без загрузки.
         let tail = s.tail().expect("хвост");
-        assert!(s.segment(tail).unwrap().len() >= 1);
+        assert!(!s.segment(tail).unwrap().is_empty());
     }
 
     /// Две панели одной беседы в разных местах: оба якоря живы, лимит соблюдён.

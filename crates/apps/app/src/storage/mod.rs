@@ -228,6 +228,12 @@ pub enum Command {
         cursor: Option<Cursor>,
         limit: u16,
     },
+    /// Ascending keyset page strictly after `cursor` (`None` — from the oldest message).
+    After {
+        conversation: ConversationId,
+        cursor: Option<Cursor>,
+        limit: u16,
+    },
     Flush,
     Shutdown,
 }

@@ -127,6 +127,46 @@ impl DbMessage {
         .fetch_all(pool)
         .await
     }
+
+    /// Exclusive ascending keyset page (the mirror of `before_in_scope`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn after_in_scope<'e>(
+        pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+        scope: &[u8],
+        kind: i64,
+        server_id: i64,
+        channel_id: i64,
+        cursor_sequence: Option<i64>,
+        cursor_id: Option<&[u8]>,
+        limit: i64,
+        max_payload_bytes: i64,
+        max_page_bytes: i64,
+    ) -> sqlx::Result<Vec<DbMessagePageRow>> {
+        if limit <= 0
+            || max_payload_bytes <= 0
+            || max_page_bytes <= 0
+            || cursor_sequence.is_some() != cursor_id.is_some()
+        {
+            return Err(sqlx::Error::InvalidArgument(
+                "invalid revisioned page bounds".into(),
+            ));
+        }
+        sqlx::query_as!(
+            DbMessagePageRow,
+            r#"WITH page AS MATERIALIZED (SELECT * FROM messages WHERE scope=?1 AND kind=?2 AND server_id=?3 AND channel_id=?4 AND (?5 IS NULL OR (sequence, message_id) > (?5, ?6)) ORDER BY sequence ASC, message_id ASC LIMIT ?7) SELECT message_id AS "message_id!: _", sequence AS "sequence!", revision AS "revision!", tombstone AS "tombstone!", payload_version AS "payload_version!", length(payload) AS "payload_bytes!: i64", typeof(payload) AS "payload_type!: String", CASE WHEN length(payload) <= ?8 AND (SELECT total(length(payload)) FROM page) <= ?9 THEN payload ELSE X'' END AS "payload!: Vec<u8>" FROM page ORDER BY sequence ASC, message_id ASC"#,
+            scope,
+            kind,
+            server_id,
+            channel_id,
+            cursor_sequence,
+            cursor_id,
+            limit,
+            max_payload_bytes,
+            max_page_bytes,
+        )
+        .fetch_all(pool)
+        .await
+    }
 }
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -184,7 +224,9 @@ pub(super) fn validate(command: &Command) -> Result<(), StorageError> {
         {
             Err(StorageError::Invalid("pending page bounds"))
         }
-        Command::Before { limit, .. } if *limit == 0 || *limit > MAX_PAGE_MESSAGES => {
+        Command::Before { limit, .. } | Command::After { limit, .. }
+            if *limit == 0 || *limit > MAX_PAGE_MESSAGES =>
+        {
             Err(StorageError::Invalid("page limit"))
         }
         _ => Ok(()),
@@ -271,6 +313,13 @@ impl Repository {
             } => Ok(super::Completion::Page(
                 self.before(conversation, cursor, limit).await?,
             )),
+            Command::After {
+                conversation,
+                cursor,
+                limit,
+            } => Ok(super::Completion::Page(
+                self.after(conversation, cursor, limit).await?,
+            )),
             Command::Flush => {
                 self.connection
                     .execute("PRAGMA wal_checkpoint(PASSIVE)")
@@ -339,28 +388,35 @@ impl Repository {
             MAX_BATCH_BYTES as i64,
         )
         .await?;
-        // SQL suppresses oversized blobs before SQLx can allocate them. Validate
-        // the original lengths before decoding; never return a truncated page.
-        let mut page_bytes = 0usize;
-        for row in &rows {
-            let bytes = usize::try_from(row.payload_bytes)
-                .map_err(|_| StorageError::Invalid("stored payload length"))?;
-            if bytes > MAX_PAYLOAD_BYTES || row.payload_type != "blob" {
-                return Err(StorageError::Invalid("stored payload"));
-            }
-            page_bytes = page_bytes
-                .checked_add(bytes)
-                .ok_or(StorageError::Invalid("page bytes"))?;
-            if page_bytes > MAX_BATCH_BYTES {
-                return Err(StorageError::Invalid("page bytes"));
-            }
-        }
-        let mut messages = rows
-            .into_iter()
-            .map(decode_row)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut messages = finish_page(rows)?;
         messages.reverse();
         Ok(messages)
+    }
+
+    async fn after(
+        &mut self,
+        conversation: ConversationId,
+        cursor: Option<Cursor>,
+        limit: u16,
+    ) -> Result<Vec<StoredMessage>, StorageError> {
+        if limit == 0 || limit > MAX_PAGE_MESSAGES {
+            return Err(StorageError::Invalid("page limit"));
+        }
+        let (kind, server_id, channel_id) = conversation_key(conversation);
+        let rows = DbMessage::after_in_scope(
+            &mut self.connection,
+            &self.scope.0[..],
+            kind,
+            server_id,
+            channel_id,
+            cursor.as_ref().map(|c| c.sequence.0),
+            cursor.as_ref().map(|c| c.id.as_bytes()),
+            i64::from(limit),
+            MAX_PAYLOAD_BYTES as i64,
+            MAX_BATCH_BYTES as i64,
+        )
+        .await?;
+        finish_page(rows)
     }
 
     async fn pending_put(&mut self, pending: super::PendingMessage) -> Result<(), StorageError> {
@@ -541,6 +597,32 @@ fn conversation_key(conversation: ConversationId) -> (i64, i64, i64) {
             channel_id,
         } => (1, server_id as i64, channel_id as i64),
     }
+}
+
+/// SQL suppresses oversized blobs before SQLx can allocate them. Validate the original
+/// lengths before decoding; never return a truncated page.
+fn finish_page(rows: Vec<DbMessagePageRow>) -> Result<Vec<StoredMessage>, StorageError> {
+    // SQL suppresses oversized blobs before SQLx can allocate them. Validate
+    // the original lengths before decoding; never return a truncated page.
+    let mut page_bytes = 0usize;
+    for row in &rows {
+        let bytes = usize::try_from(row.payload_bytes)
+            .map_err(|_| StorageError::Invalid("stored payload length"))?;
+        if bytes > MAX_PAYLOAD_BYTES || row.payload_type != "blob" {
+            return Err(StorageError::Invalid("stored payload"));
+        }
+        page_bytes = page_bytes
+            .checked_add(bytes)
+            .ok_or(StorageError::Invalid("page bytes"))?;
+        if page_bytes > MAX_BATCH_BYTES {
+            return Err(StorageError::Invalid("page bytes"));
+        }
+    }
+    let messages = rows
+        .into_iter()
+        .map(decode_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(messages)
 }
 
 fn decode_row(row: DbMessagePageRow) -> Result<StoredMessage, StorageError> {

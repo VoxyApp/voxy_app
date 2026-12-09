@@ -24,6 +24,7 @@ mod native_runtime_tests {
                     message,
                 }],
                 has_older: false,
+                has_newer: false,
             })
         }
     }
@@ -237,7 +238,7 @@ mod message_view_tests {
 
     fn oldest_id(dm: &DataManager, conv: ConvKey) -> MessageId {
         let master = dm.master_ref(conv).expect("беседа есть");
-        *master.get_index(0).expect("не пусто").0
+        *master.iter().next().expect("не пусто").0
     }
 
     fn scroll_to_oldest(dm: &mut DataManager, key: ViewKey) {
@@ -627,7 +628,7 @@ mod message_view_tests {
         dm.begin_message_view(KEY, 1, 0.0, 500.0);
         let anchor = {
             let master = dm.master_ref(CHAT).expect("есть");
-            *master.get_index(10).expect("есть").0
+            *master.iter().nth(10).expect("есть").0
         };
         dm.end_message_view(
             KEY,

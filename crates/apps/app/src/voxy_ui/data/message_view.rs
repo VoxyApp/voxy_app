@@ -10,7 +10,7 @@ use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey};
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
 use lib_protocol::identifiers::MessageId;
 
-pub type MessageMaster = Master<MessageId, ChatMessageItem>;
+pub type MessageMaster = crate::voxy_ui::message_store::SegmentedMaster<MessageId, ChatMessageItem>;
 
 /// Per-pane ribbon state. Lives while the pane is drawn; dropped after two
 /// consecutive frames without a draw (`prune_message_views`).
@@ -23,6 +23,10 @@ pub struct MessageView {
     pub anchor: Option<MessageId>,
     pub scroll_to: Option<f32>,
     pub fake_above_px: f32,
+    /// Зазор под последним загруженным сообщением, если ниже есть ещё (граница `Open`).
+    pub fake_below_px: f32,
+    /// Сегмент мастера, в котором сейчас окна вью, и его эпоха (смена — окна пересобираются).
+    pub seg: Option<(crate::voxy_ui::message_store::SegmentKey, u64)>,
     pub content_width: f32,
     pub offset_eff: Option<f32>,
     pub anchor_model_y: Option<(MessageId, f32)>,
@@ -41,6 +45,8 @@ impl MessageView {
             anchor: None,
             scroll_to: None,
             fake_above_px: 0.0,
+            fake_below_px: 0.0,
+            seg: None,
             content_width: 0.0,
             offset_eff: None,
             anchor_model_y: None,

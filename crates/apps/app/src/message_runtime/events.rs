@@ -4,14 +4,16 @@
 //! published synchronously when `try_recv` / `try_recv_delivery` hands a completion
 //! to its consumer, NOT when background work finishes. They do not acknowledge
 //! transport delivery and are not a replay log or an atomic storage snapshot.
-use crate::message_server::{Before, ConversationId, Cursor, Page, PendingMessage, SendAck};
+use crate::message_server::{
+    ConversationId, Cursor, HistoryRequest, Page, PendingMessage, SendAck,
+};
 use lib_bus::{BusKind, OverflowPolicy, Priority};
 use lib_protocol::identifiers::MessageId;
 use std::sync::Arc;
 
 #[derive(Debug)]
 pub struct RuntimeEvent {
-    pub request: Before,
+    pub request: HistoryRequest,
     pub result: Result<Page, String>,
 }
 
@@ -60,7 +62,7 @@ pub enum Notification {
         error: Arc<str>,
     },
     History {
-        request: Before,
+        request: HistoryRequest,
         result: Result<HistoryWindow, Arc<str>>,
     },
 }
@@ -71,6 +73,7 @@ pub struct HistoryWindow {
     pub last: Option<Cursor>,
     pub count: usize,
     pub has_older: bool,
+    pub has_newer: bool,
 }
 
 /// Every observer receives the same allocation. Cloning never clones content.
@@ -136,6 +139,7 @@ impl From<&RuntimeEvent> for RuntimeNotification {
                     last: page.messages.last().map(cursor),
                     count: page.messages.len(),
                     has_older: page.has_older,
+                    has_newer: page.has_newer,
                 }
             })
             .map_err(|error| Arc::from(error.as_str()));

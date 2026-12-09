@@ -7,6 +7,7 @@ const SCOPE: CacheScope = CacheScope {
     account: [2; 16],
 };
 const CHAT: ConversationId = ConversationId::Chat(7);
+const OTHER_CHAT: ConversationId = ConversationId::Chat(8);
 
 fn message(
     id: u128,
@@ -144,6 +145,110 @@ async fn cursor_ties_are_exclusive_and_pages_ascending() {
         .await
         .is_empty()
     );
+}
+
+async fn page_after(
+    cache: &mut MessageCache,
+    conversation: ConversationId,
+    cursor: Option<Cursor>,
+    limit: u16,
+) -> Vec<StoredMessage> {
+    match execute(
+        cache,
+        3,
+        Command::After {
+            conversation,
+            cursor,
+            limit,
+        },
+    )
+    .await
+    .unwrap()
+    {
+        Completion::Page(messages) => messages,
+        other => panic!("unexpected completion: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn after_pages_are_ascending_and_exclusive_with_tie_breaking() {
+    let mut cache = start(DatabaseLocation::Memory, SCOPE).await;
+    write(
+        &mut cache,
+        vec![
+            message(3, 5, 1, false, b"c"),
+            message(1, 5, 1, false, b"a"),
+            message(99, 4, 1, false, b"z"),
+            message(2, 5, 1, false, b"b"),
+            message(7, 6, 1, false, b"d"),
+        ],
+    )
+    .await;
+    let ids = |page: &[StoredMessage]| page.iter().map(|m| m.id).collect::<Vec<_>>();
+    let id = MessageId::from_u128;
+    // Без курсора — с самого старого, по возрастанию (sequence, id).
+    let oldest = page_after(&mut cache, CHAT, None, 3).await;
+    assert_eq!(ids(&oldest), vec![id(99), id(1), id(2)]);
+    // Курсор исключается; при равном sequence порядок по id.
+    let next = page_after(
+        &mut cache,
+        CHAT,
+        Some(Cursor {
+            sequence: Sequence(5),
+            id: id(1),
+        }),
+        2,
+    )
+    .await;
+    assert_eq!(ids(&next), vec![id(2), id(3)]);
+    let tail = page_after(
+        &mut cache,
+        CHAT,
+        Some(Cursor {
+            sequence: Sequence(5),
+            id: id(3),
+        }),
+        10,
+    )
+    .await;
+    assert_eq!(ids(&tail), vec![id(7)]);
+    // За самым новым — пусто.
+    assert!(
+        page_after(
+            &mut cache,
+            CHAT,
+            Some(Cursor {
+                sequence: Sequence(6),
+                id: id(7),
+            }),
+            10,
+        )
+        .await
+        .is_empty()
+    );
+    // Чужая беседа не видна.
+    assert!(page_after(&mut cache, OTHER_CHAT, None, 10).await.is_empty());
+}
+
+#[tokio::test]
+async fn after_limit_is_validated_like_before() {
+    let mut cache = start(DatabaseLocation::Memory, SCOPE).await;
+    for limit in [0, MAX_PAGE_MESSAGES + 1] {
+        // Некорректный лимит отвергается при отправке, до обращения к базе.
+        assert!(
+            cache
+                .try_submit(Request {
+                    id: 4,
+                    command: Command::After {
+                        conversation: CHAT,
+                        cursor: None,
+                        limit,
+                    },
+                })
+                .is_err(),
+            "limit {limit}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -46,10 +46,50 @@ pub struct Before {
     pub cursor: Option<Cursor>,
 }
 
+/// Страница новее `cursor` (по возрастанию sequence). Нужна для прокрутки вниз после выгрузки
+/// сообщений из памяти и для догрузки пропущенного.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct After {
+    pub conversation: ConversationId,
+    pub cursor: Cursor,
+}
+
+/// Запрос страницы истории в любую сторону.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HistoryRequest {
+    Before(Before),
+    After(After),
+}
+
+impl HistoryRequest {
+    pub fn conversation(&self) -> ConversationId {
+        match self {
+            Self::Before(r) => r.conversation,
+            Self::After(r) => r.conversation,
+        }
+    }
+}
+
+impl From<Before> for HistoryRequest {
+    fn from(request: Before) -> Self {
+        Self::Before(request)
+    }
+}
+
+impl From<After> for HistoryRequest {
+    fn from(request: After) -> Self {
+        Self::After(request)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Page {
     pub messages: Vec<MessageDto>,
     pub has_older: bool,
+    /// Есть ли сообщения новее самой новой строки страницы. Для `Before(Some(_))` всегда `true`
+    /// (курсор сам новее страницы), для «последней» страницы — `false`.
+    #[serde(default)]
+    pub has_newer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,4 +130,12 @@ pub trait MessageServer: MaybeSend + 'static {
         &mut self,
         request: Before,
     ) -> impl std::future::Future<Output = Result<Page, String>> + MaybeSend;
+
+    /// Страница новее курсора. Реализации, не умеющие листать вперёд, отвечают ошибкой.
+    fn after(
+        &mut self,
+        _request: After,
+    ) -> impl std::future::Future<Output = Result<Page, String>> + MaybeSend {
+        async { Err("paging forward is not supported by this server".into()) }
+    }
 }

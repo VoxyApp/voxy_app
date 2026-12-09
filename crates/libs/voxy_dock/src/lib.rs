@@ -26,6 +26,7 @@ pub use ids::*;
 pub use layout::{Entry, Layout};
 pub use ops::*;
 pub use payload::*;
+pub use world::PanelCacheMode;
 pub use render::{render_space, show_dock};
 pub use tree::{DockTree, MIN_RATIO, Node, Scope, ratios_from_shares, shares};
 pub use world::*;

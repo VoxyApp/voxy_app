@@ -1,6 +1,6 @@
 //! Fake L3: exclusive full-history repository, never exposed to the client.
 use super::cache::Cache;
-use super::{Before, MessageServer, Page, SendAck, SendMessage};
+use super::{After, Before, MessageServer, Page, SendAck, SendMessage};
 use crate::storage::MessageCache;
 
 
@@ -39,5 +39,10 @@ impl MessageServer for FakeMessageServer {
     async fn before(&mut self, request: Before) -> Result<Page, String> {
         tokio::time::sleep(std::time::Duration::from_millis(75)).await;
         super::storage::history(&mut self.cache, request).await
+    }
+
+    async fn after(&mut self, request: After) -> Result<Page, String> {
+        tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+        super::storage::history_after(&mut self.cache, request).await
     }
 }

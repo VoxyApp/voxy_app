@@ -4,7 +4,8 @@ use crate::message_server::cache::Cache;
 use crate::message_server::cache::{decode, encode};
 use crate::message_server::storage::MessageStorage;
 use crate::message_server::{
-    Before, ConversationId, MessageServer, PAGE_SIZE, Page, PendingMessage, SendAck, SendMessage,
+    After, Before, ConversationId, HistoryRequest, MessageServer, PAGE_SIZE, Page, PendingMessage,
+    SendAck, SendMessage,
 };
 use crate::storage::MessageCache;
 use crossfire::{AsyncRx, AsyncTx, TryRecvError, TrySendError, spsc};
@@ -25,8 +26,8 @@ const SERVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Rejected work stays with the caller and is not entered into deduplication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitError {
-    Full(Before),
-    Closed(Before),
+    Full(HistoryRequest),
+    Closed(HistoryRequest),
 }
 
 impl std::fmt::Display for SubmitError {
@@ -45,9 +46,9 @@ pub struct MessageRuntime {
     observers: LocalBus<RuntimeNotification>,
     sends: Option<AsyncTx<spsc::Array<SendMessage>>>,
     delivery: AsyncRx<spsc::Array<DeliveryEvent>>,
-    requests: Option<AsyncTx<spsc::Array<Before>>>,
+    requests: Option<AsyncTx<spsc::Array<HistoryRequest>>>,
     events: AsyncRx<spsc::Array<RuntimeEvent>>,
-    pending: HashSet<Before>,
+    pending: HashSet<HistoryRequest>,
     worker: tokio::task::JoinHandle<Result<(), String>>,
     wake: Wake,
 }
@@ -138,12 +139,13 @@ impl MessageRuntime {
     }
 
     /// Compatibility facade for the current L1 error presentation.
-    pub fn request(&mut self, request: Before) -> Result<(), String> {
+    pub fn request(&mut self, request: impl Into<HistoryRequest>) -> Result<(), String> {
         self.try_request(request).map_err(|error| error.to_string())
     }
 
     /// Full/closed retains the request; only accepted work is deduplicated.
-    pub fn try_request(&mut self, request: Before) -> Result<(), SubmitError> {
+    pub fn try_request(&mut self, request: impl Into<HistoryRequest>) -> Result<(), SubmitError> {
+        let request = request.into();
         if self.pending.contains(&request) {
             return Ok(());
         }
@@ -171,7 +173,7 @@ impl MessageRuntime {
     }
 
     pub fn is_pending(&self, conversation: ConversationId) -> bool {
-        self.pending.iter().any(|r| r.conversation == conversation)
+        self.pending.iter().any(|r| r.conversation() == conversation)
     }
 
     /// Drain completions while joining so result backpressure cannot deadlock close.
@@ -193,7 +195,7 @@ impl MessageRuntime {
 async fn run<S: MessageServer>(
     client: MessageCache,
     server: S,
-    requests: AsyncRx<spsc::Array<Before>>,
+    requests: AsyncRx<spsc::Array<HistoryRequest>>,
     events: AsyncTx<spsc::Array<RuntimeEvent>>,
     sends: AsyncRx<spsc::Array<SendMessage>>,
     mut delivery: AsyncTx<spsc::Array<DeliveryEvent>>,
@@ -309,9 +311,16 @@ async fn deliver<S: MessageServer>(
 async fn load<S: MessageServer>(
     client: &mut Cache,
     server: &mut S,
-    request: Before,
+    request: HistoryRequest,
 ) -> Result<Page, String> {
-    crate::message_server::storage::load(client, server, request).await
+    match request {
+        HistoryRequest::Before(request) => {
+            crate::message_server::storage::load(client, server, request).await
+        }
+        HistoryRequest::After(request) => {
+            crate::message_server::storage::load_after(client, server, request).await
+        }
+    }
 }
 
 #[cfg(test)]
@@ -324,6 +333,11 @@ impl<S: MessageServer> MessageServer for TimedServer<S> {
     }
     async fn before(&mut self, request: Before) -> Result<Page, String> {
         tokio::time::timeout(SERVER_TIMEOUT, self.0.before(request))
+            .await
+            .map_err(|_| "server history timed out".to_owned())?
+    }
+    async fn after(&mut self, request: After) -> Result<Page, String> {
+        tokio::time::timeout(SERVER_TIMEOUT, self.0.after(request))
             .await
             .map_err(|_| "server history timed out".to_owned())?
     }

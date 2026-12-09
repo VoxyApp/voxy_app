@@ -13,9 +13,12 @@ use crate::caps::{Presentation, Tone};
 use crate::geometry::{drag_divider, split_sizes};
 use crate::ids::{Component, SpaceId};
 use crate::ops::{DockOp, MoveTo, Target};
+use crate::panel_cache::{
+    Decision, FrameFacts, NodeFacts, NodeKey, begin_capture, finish_capture, pointer_near, replay,
+};
 use crate::payload::{DockEvent, DragPayload, DropIntent, DropPreview, Edge};
 use crate::tree::Node;
-use crate::world::{DockWorld, DragSession, HitKind, HitRegion, SpaceOwner};
+use crate::world::{DockWorld, DragSession, HitKind, HitRegion, PanelCacheMode, SpaceOwner};
 
 /// Отрисовать пространство целиком (корневое или вложенное).
 pub fn render_space<S>(ui: &mut Ui, id: SpaceId, env: &mut Env<'_, S>) {
@@ -97,6 +100,151 @@ fn is_dragged(world: &DockWorld, id: crate::ids::ComponentId) -> bool {
         .drag
         .as_ref()
         .is_some_and(|d| matches!(d.payload, DragPayload::Component(did) if did == id))
+}
+
+/// Подпись внешнего вида, от которого зависит геометрия узла и чего нет в `rect`/DPI.
+/// Шрифты и язык в ней не участвуют: при их смене вызывающий делает
+/// [`DockWorld::invalidate_panel_cache`].
+fn style_signature(ui: &Ui) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let visuals = ui.visuals();
+    let spacing = &ui.style().spacing;
+    let mut h = rustc_hash::FxHasher::default();
+    visuals.dark_mode.hash(&mut h);
+    for color in [
+        visuals.panel_fill,
+        visuals.window_fill,
+        visuals.extreme_bg_color,
+        visuals.faint_bg_color,
+        visuals.widgets.noninteractive.fg_stroke.color,
+        visuals.widgets.inactive.bg_fill,
+        visuals.widgets.hovered.bg_fill,
+        visuals.widgets.active.bg_fill,
+        visuals.selection.bg_fill,
+        visuals.hyperlink_color,
+    ] {
+        color.to_array().hash(&mut h);
+    }
+    visuals.override_text_color.map(|c| c.to_array()).hash(&mut h);
+    spacing.item_spacing.x.to_bits().hash(&mut h);
+    spacing.item_spacing.y.to_bits().hash(&mut h);
+    spacing.button_padding.x.to_bits().hash(&mut h);
+    h.finish() as u32
+}
+
+/// Факты кадра для решения о воспроизведении; считаются один раз за проход egui.
+fn frame_facts(world: &mut DockWorld, ctx: &egui::Context) -> FrameFacts {
+    let pass = ctx.cumulative_pass_nr();
+    if let Some((cached_pass, facts)) = world.panel_facts
+        && cached_pass == pass
+    {
+        return facts;
+    }
+    let facts = ctx.input(|i| FrameFacts {
+        pointer: i.pointer.latest_pos(),
+        dragging: false,
+        non_pointer_input: i.events.iter().any(|e| {
+            !matches!(
+                e,
+                egui::Event::PointerMoved(_) | egui::Event::PointerGone
+            )
+        }) || !i.raw.dropped_files.is_empty()
+            || !i.raw.hovered_files.is_empty(),
+        popup_open: false,
+        ..FrameFacts::default()
+    });
+    let facts = FrameFacts {
+        dragging: world.is_dragging() || ctx.dragged_id().is_some(),
+        popup_open: egui::Popup::is_any_open(ctx),
+        ..facts
+    };
+    world.panel_facts = Some((pass, facts));
+    facts
+}
+
+/// Внутри `rect` есть сфокусированный виджет (мигающий курсор `TextEdit` и т.п.).
+fn focus_inside(ctx: &egui::Context, rect: Rect) -> bool {
+    ctx.memory(|m| m.focused())
+        .and_then(|id| ctx.read_response(id))
+        .is_some_and(|r| rect.intersects(r.rect))
+}
+
+/// Тело компонента: кэшированная геометрия или вызов `behavior.ui`.
+fn show_content<S>(
+    ui: &mut Ui,
+    env: &mut Env<'_, S>,
+    behavior: &dyn crate::behavior::ComponentBehavior<S>,
+    component: &mut Component,
+    presentation: Presentation,
+    rect: Rect,
+) {
+    let mode = env.world.panel_mode;
+    let rev = if mode == PanelCacheMode::Off {
+        None
+    } else {
+        behavior.dirty_rev(component, &*env.state)
+    };
+    let Some(rev) = rev else {
+        run_behavior(ui, env, behavior, component, presentation);
+        return;
+    };
+
+    let ctx = ui.ctx().clone();
+    let id = component.id;
+    let facts = frame_facts(env.world, &ctx);
+    let key = NodeKey::new(rect, ctx.pixels_per_point(), style_signature(ui), rev);
+    let node = NodeFacts {
+        rect,
+        focus_inside: focus_inside(&ctx, rect),
+        animating: false,
+    };
+    let decision = env.world.panel_cache.lookup(&id, Some(&key), &facts, &node);
+
+    if decision == Decision::Replay
+        && mode == PanelCacheMode::On
+        && let Some((shapes, hits)) = env.world.panel_cache.replay_parts(&id)
+    {
+        replay(ui, &shapes);
+        // Воспроизведённый узел не регистрирует зоны сам — возвращаем сохранённые.
+        env.world.hits.extend(hits.iter().copied());
+        return;
+    }
+
+    let hit_start = env.world.hits.len();
+    let mark = begin_capture(ui);
+    run_behavior(ui, env, behavior, component, presentation);
+    let mut fresh = std::mem::take(&mut env.world.capture_buf);
+    finish_capture(&ctx, mark, &mut fresh);
+
+    if decision == Decision::Replay
+        && mode == PanelCacheMode::Shadow
+        && let Some((saved, _)) = env.world.panel_cache.replay_parts(&id)
+        && *saved != *fresh
+    {
+        env.world.shadow_mismatches += 1;
+    }
+
+    let hits = env.world.hits[hit_start..].to_vec();
+    env.world
+        .panel_cache
+        .store(id, key, fresh.clone(), hits, pointer_near(&facts, rect));
+    env.world.capture_buf = fresh;
+}
+
+fn run_behavior<S>(
+    ui: &mut Ui,
+    env: &mut Env<'_, S>,
+    behavior: &dyn crate::behavior::ComponentBehavior<S>,
+    component: &mut Component,
+    presentation: Presentation,
+) {
+    let mut cx = ComponentCx {
+        env,
+        host: *component,
+        presentation,
+    };
+    voxy_common::alloc_scope!("dock::behavior_ui");
+    behavior.ui(ui, component, &mut cx);
 }
 
 fn render_leaf<S>(
@@ -284,14 +432,14 @@ fn render_leaf<S>(
         content_ui.set_clip_rect(inner_rect);
         match behavior {
             Some(behavior) => {
-                let mut cx = ComponentCx {
+                show_content(
+                    &mut content_ui,
                     env,
-                    host: *component,
+                    behavior.as_ref(),
+                    component,
                     presentation,
-                };
-
-                voxy_common::alloc_scope!("dock::behavior_ui");
-                behavior.ui(&mut content_ui, component, &mut cx);
+                    inner_rect,
+                );
             }
             None => {
                 content_ui.label(format!("Неизвестный компонент: {}", component.ty().0));
@@ -509,14 +657,14 @@ fn render_stack<S>(
         content_ui.set_clip_rect(content_rect);
         match env.registry.get(active_child.ty()) {
             Some(behavior) => {
-                let mut cx = ComponentCx {
+                show_content(
+                    &mut content_ui,
                     env,
-                    host: *active_child,
+                    behavior.as_ref(),
+                    active_child,
                     presentation,
-                };
-
-                voxy_common::alloc_scope!("dock::behavior_ui");
-                behavior.ui(&mut content_ui, active_child, &mut cx);
+                    content_rect,
+                );
             }
             None => {
                 content_ui.label(format!("Неизвестный компонент: {}", active_child.ty().0));

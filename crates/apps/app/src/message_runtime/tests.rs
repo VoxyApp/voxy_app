@@ -57,7 +57,7 @@ async fn observers_share_references_for_delivery_and_history_only_after_ui_drain
     assert!(Arc::ptr_eq(&a.0, &b.0));
     assert!(
         matches!(&*a.0, Notification::History { request, result: Ok(window) }
-        if *request == history && window.count == page.messages.len())
+        if *request == HistoryRequest::from(history) && window.count == page.messages.len())
     );
 
     let mut conflict = request;
@@ -578,7 +578,7 @@ async fn shutdown_drains_delivery_backpressure_and_history_concurrently() {
 
 // Queue-only fixture isolates Crossfire ownership and shutdown from SQLite.
 fn queue_runtime() -> MessageRuntime {
-    let (requests, receiver) = spsc::bounded_async::<Before>(QUEUE_CAPACITY);
+    let (requests, receiver) = spsc::bounded_async::<HistoryRequest>(QUEUE_CAPACITY);
     let (sender, events) = spsc::bounded_async(1);
     let worker = tokio::spawn(async move {
         while let Ok(request) = receiver.recv().await {
@@ -588,6 +588,7 @@ fn queue_runtime() -> MessageRuntime {
                     result: Ok(Page {
                         messages: Vec::new(),
                         has_older: false,
+                        has_newer: false,
                     }),
                 })
                 .await
@@ -627,7 +628,7 @@ async fn crossfire_full_preserves_request_and_does_not_deduplicate_rejected_work
     };
     assert_eq!(
         runtime.try_request(rejected),
-        Err(SubmitError::Full(rejected))
+        Err(SubmitError::Full(rejected.into()))
     );
     assert!(!runtime.is_pending(rejected.conversation));
     event(&mut runtime).await;
@@ -653,7 +654,7 @@ async fn crossfire_closed_preserves_request_and_surfaces_event_disconnect() {
     };
     assert_eq!(
         runtime.try_request(request),
-        Err(SubmitError::Closed(request))
+        Err(SubmitError::Closed(request.into()))
     );
     assert!(!runtime.is_pending(request.conversation));
     assert_eq!(runtime.try_recv().unwrap_err(), "message runtime closed");
@@ -716,7 +717,7 @@ async fn extreme_cursors_are_rejected_before_cache_or_arithmetic() {
             }),
         };
         assert_eq!(
-            load(&mut client, &mut Offline, request).await.unwrap_err(),
+            load(&mut client, &mut Offline, request.into()).await.unwrap_err(),
             "cursor outside fake server history"
         );
     }
@@ -758,7 +759,7 @@ async fn partial_client_window_requires_server_and_preserves_error() {
         .await
         .unwrap();
     assert_eq!(
-        load(&mut cache, &mut Offline, request).await.unwrap_err(),
+        load(&mut cache, &mut Offline, request.into()).await.unwrap_err(),
         "server offline"
     );
     cache.shutdown().await.unwrap();
@@ -780,22 +781,22 @@ async fn complete_cached_latest_revalidates_but_remains_available_offline() {
         conversation: ConversationId::Chat(5),
         cursor: None,
     };
-    let first = load(&mut client, &mut server, request).await.unwrap();
+    let first = load(&mut client, &mut server, request.into()).await.unwrap();
     assert_eq!(
-        payload(&load(&mut client, &mut Offline, request).await.unwrap()),
+        payload(&load(&mut client, &mut Offline, request.into()).await.unwrap()),
         payload(&first)
     );
     let mut outbound = send_request();
     outbound.conversation = request.conversation;
     let ack = server.send(outbound).await.unwrap();
-    let refreshed = load(&mut client, &mut server, request).await.unwrap();
+    let refreshed = load(&mut client, &mut server, request.into()).await.unwrap();
     assert_eq!(
         refreshed.messages.last().unwrap().message.id,
         ack.message.message.id
     );
     assert_eq!(refreshed.messages.last().unwrap().sequence, 1_000_001);
     assert_eq!(
-        payload(&load(&mut client, &mut Offline, request).await.unwrap()),
+        payload(&load(&mut client, &mut Offline, request.into()).await.unwrap()),
         payload(&refreshed)
     );
     let cursor_request = Before {
@@ -807,7 +808,7 @@ async fn complete_cached_latest_revalidates_but_remains_available_offline() {
     };
     assert_eq!(
         payload(
-            &load(&mut client, &mut Offline, cursor_request)
+            &load(&mut client, &mut Offline, cursor_request.into())
                 .await
                 .unwrap()
         ),

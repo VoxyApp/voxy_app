@@ -14,6 +14,7 @@ use voxy_common::str::SharedStr;
 use crate::caps::*;
 use crate::ids::*;
 use crate::ops::*;
+use crate::panel_cache::{CacheStats, FrameFacts, PanelCache};
 use crate::payload::*;
 use crate::tree::*;
 
@@ -70,6 +71,19 @@ pub struct DragSession {
     pub title: SharedStr,
 }
 
+/// Режим кэша геометрии панелей.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PanelCacheMode {
+    /// Кэш выключен: каждый кадр вызывается `ComponentBehavior::ui`.
+    Off,
+    /// Решения считаются, но `ui` вызывается всегда; при решении «воспроизвести» свежая
+    /// геометрия сравнивается с сохранённой (расхождения — в [`DockWorld::panel_shadow_mismatches`]).
+    Shadow,
+    /// Воспроизведение включено.
+    #[default]
+    On,
+}
+
 pub struct DockWorld {
     pub(crate) spaces: BTreeMap<SpaceId, Space>,
     root: SpaceId,
@@ -92,6 +106,12 @@ pub struct DockWorld {
     pub(crate) preview_hint_cache: VoxyTextCache,
     pub(crate) close_glyph_cache: VoxyTextCache,
     pub(crate) pop_glyph_cache: VoxyTextCache,
+
+    pub(crate) panel_cache: PanelCache<ComponentId, HitRegion>,
+    pub(crate) panel_mode: PanelCacheMode,
+    pub(crate) panel_facts: Option<(u64, FrameFacts)>,
+    pub(crate) capture_buf: Vec<egui::epaint::ClippedShape>,
+    pub(crate) shadow_mismatches: u64,
 }
 
 impl DockWorld {
@@ -144,6 +164,12 @@ impl DockWorld {
                 FontId::proportional(12.0),
                 Color32::PLACEHOLDER,
             ),
+
+            panel_cache: PanelCache::default(),
+            panel_mode: PanelCacheMode::default(),
+            panel_facts: None,
+            capture_buf: Vec::with_capacity(256),
+            shadow_mismatches: 0,
         }
     }
 
@@ -238,6 +264,33 @@ impl DockWorld {
                 .map_or(1, |s| self.depth_of(s).saturating_add(1)),
             _ => 0,
         }
+    }
+
+    /// Режим кэша геометрии панелей (по умолчанию включён, но кэшируются только компоненты,
+    /// которые вернули ревизию из [`ComponentBehavior::dirty_rev`](crate::behavior::ComponentBehavior::dirty_rev)).
+    pub fn set_panel_cache_mode(&mut self, mode: PanelCacheMode) {
+        self.panel_mode = mode;
+        if mode == PanelCacheMode::Off {
+            self.panel_cache.clear();
+        }
+    }
+
+    pub fn panel_cache_mode(&self) -> PanelCacheMode {
+        self.panel_mode
+    }
+
+    pub fn panel_cache_stats(&self) -> CacheStats {
+        self.panel_cache.stats()
+    }
+
+    /// Сколько раз в режиме `Shadow` сохранённая геометрия отличалась от свежей.
+    pub fn panel_shadow_mismatches(&self) -> u64 {
+        self.shadow_mismatches
+    }
+
+    /// Сбросить кэш геометрии (смена шрифтов, языка и прочее, чего нет в ключе узла).
+    pub fn invalidate_panel_cache(&mut self) {
+        self.panel_cache.clear();
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -357,6 +410,7 @@ impl DockWorld {
 
     /// Закрыть всё и вернуться к пустому корню (перед `apply_layout`).
     pub fn clear(&mut self) {
+        self.panel_cache.clear();
         let ids: Vec<_> = self.components().iter().map(|c| c.id).collect();
         for id in ids {
             self.events.push(DockEvent::Closed { id });
@@ -461,6 +515,8 @@ impl DockWorld {
         op: DockOp,
         created: &[Option<ComponentId>],
     ) -> Result<OpOutcome, DropError> {
+        // Любая перестройка дерева (в т.ч. вложенных пространств) — сброс геометрии панелей.
+        self.panel_cache.clear();
         match op {
             DockOp::Tab { space, comp, name } => self.op_tab(space, comp, name),
             DockOp::Split {
@@ -749,6 +805,7 @@ impl DockWorld {
         self.tree_mut(space)?.remove(id);
         self.anchors.retain(|_, v| *v != id);
         self.title_caches.remove(&id);
+        self.panel_cache.remove(&id);
         events.push(DockEvent::Closed { id });
         Ok(OpOutcome {
             created: None,

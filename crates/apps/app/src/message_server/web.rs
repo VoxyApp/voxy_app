@@ -2,7 +2,7 @@
 //! Scope is intentionally demo-only: tenant/account are both [1; 16], not auth.
 use super::storage::{self, MessageStorage};
 use super::{
-    Before, ConversationId, Cursor, LATEST_SEQUENCE, MessageDto, PAGE_SIZE, PAYLOAD_VERSION, Page,
+    After, Before, ConversationId, Cursor, LATEST_SEQUENCE, MessageDto, PAGE_SIZE, PAYLOAD_VERSION, Page,
     PendingMessage, SendAck, SendMessage,
 };
 use lib_protocol::{
@@ -78,10 +78,17 @@ impl Database {
 
     async fn read(&self, request: Before) -> Result<Vec<MessageDto>, String> {
         let (start, end) = bounds(request)?;
-        let rows = self
-            .0
-            .read(&scope(request.conversation), start, end)
-            .await?;
+        self.read_range(request.conversation, start, end).await
+    }
+
+    /// Строки с `sequence` в `[start, end)` по возрастанию, с полной проверкой метаданных.
+    async fn read_range(
+        &self,
+        conversation: ConversationId,
+        start: i64,
+        end: i64,
+    ) -> Result<Vec<MessageDto>, String> {
+        let rows = self.0.read(&scope(conversation), start, end).await?;
         if rows.len() > usize::from(PAGE_SIZE) {
             return Err("IndexedDB page exceeds message limit".into());
         }
@@ -249,6 +256,11 @@ impl super::storage::MessageStorage for Database {
         self.read(request).await
     }
 
+    async fn after(&mut self, request: After) -> Result<Vec<MessageDto>, String> {
+        let (start, end) = after_bounds(request)?;
+        self.read_range(request.conversation, start, end).await
+    }
+
     async fn write(
         &mut self,
         conversation: ConversationId,
@@ -288,6 +300,9 @@ impl crate::message_server::MessageServer for FakeMessageServer {
     async fn before(&mut self, request: Before) -> Result<Page, String> {
         FakeMessageServer::before(self, request).await
     }
+    async fn after(&mut self, request: After) -> Result<Page, String> {
+        FakeMessageServer::after(self, request).await
+    }
 }
 
 pub(crate) fn scope(conversation: ConversationId) -> String {
@@ -306,6 +321,17 @@ fn bounds(request: Before) -> Result<(i64, i64), String> {
         return Err("cursor outside fake server history".into());
     }
     Ok(((end - i64::from(PAGE_SIZE)).max(1), end))
+}
+
+/// Диапазон sequence `[start, end)` страницы строго после курсора.
+fn after_bounds(request: After) -> Result<(i64, i64), String> {
+    let start = request
+        .cursor
+        .sequence
+        .checked_add(1)
+        .filter(|start| (1..=9_007_199_254_740_991 - i64::from(PAGE_SIZE)).contains(start))
+        .ok_or_else(|| "cursor outside fake server history".to_string())?;
+    Ok((start, start + i64::from(PAGE_SIZE)))
 }
 
 fn js_error(error: JsValue) -> String {
@@ -337,6 +363,11 @@ impl FakeMessageServer {
     pub async fn before(&mut self, request: Before) -> Result<Page, String> {
         indexed_db::delay(75).await?;
         storage::history(&mut self.database, request).await
+    }
+
+    pub async fn after(&mut self, request: After) -> Result<Page, String> {
+        indexed_db::delay(75).await?;
+        storage::history_after(&mut self.database, request).await
     }
 }
 
@@ -382,6 +413,10 @@ impl BrowserHistory {
 
     pub async fn before(&mut self, request: Before) -> Result<Page, String> {
         storage::load(&mut self.client, &mut self.server, request).await
+    }
+
+    pub async fn after(&mut self, request: After) -> Result<Page, String> {
+        storage::load_after(&mut self.client, &mut self.server, request).await
     }
 
     pub async fn shutdown(&mut self) -> Result<(), String> {

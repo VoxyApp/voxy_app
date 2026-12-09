@@ -1,7 +1,7 @@
 //! Browser-local actor using Crossfire bounded SPSC try endpoints only.
 //! No channel waits, blocking calls, Send futures, or Tokio runtime are required.
 use crate::message_server::web::{BrowserHistory, StartupOptions};
-use crate::message_server::{Before, ConversationId, SendMessage};
+use crate::message_server::{ConversationId, HistoryRequest, SendMessage};
 use lib_bus::{BusReceiverAsync, LocalBus};
 use lib_protocol::Identity;
 
@@ -21,8 +21,8 @@ const DELIVERY_CAPACITY: usize = 65;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitError {
-    Full(Before),
-    Closed(Before),
+    Full(HistoryRequest),
+    Closed(HistoryRequest),
 }
 impl std::fmt::Display for SubmitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -42,7 +42,7 @@ struct Driver {
     restored: VecDeque<SendMessage>,
     restore_cursor: String,
     restore_done: bool,
-    requests: AsyncRx<spsc::Array<Before>>,
+    requests: AsyncRx<spsc::Array<HistoryRequest>>,
     events: AsyncTx<spsc::Array<RuntimeEvent>>,
 }
 
@@ -58,9 +58,9 @@ pub struct MessageRuntime {
     observers: LocalBus<RuntimeNotification>,
     sends: AsyncTx<spsc::Array<SendMessage>>,
     delivery: AsyncRx<spsc::Array<DeliveryEvent>>,
-    requests: AsyncTx<spsc::Array<Before>>,
+    requests: AsyncTx<spsc::Array<HistoryRequest>>,
     events: AsyncRx<spsc::Array<RuntimeEvent>>,
-    pending: HashSet<Before>,
+    pending: HashSet<HistoryRequest>,
     state: Rc<RefCell<State>>,
     wake: Rc<dyn Fn()>,
 }
@@ -172,10 +172,11 @@ impl MessageRuntime {
     pub fn request_repaint(&self) {
         (self.wake)();
     }
-    pub fn request(&mut self, request: Before) -> Result<(), String> {
+    pub fn request(&mut self, request: impl Into<HistoryRequest>) -> Result<(), String> {
         self.try_request(request).map_err(|error| error.to_string())
     }
-    pub fn try_request(&mut self, request: Before) -> Result<(), SubmitError> {
+    pub fn try_request(&mut self, request: impl Into<HistoryRequest>) -> Result<(), SubmitError> {
+        let request = request.into();
         if self.state.borrow().closed {
             return Err(SubmitError::Closed(request));
         }
@@ -214,7 +215,7 @@ impl MessageRuntime {
         }
     }
     pub fn is_pending(&self, conversation: ConversationId) -> bool {
-        self.pending.iter().any(|r| r.conversation == conversation)
+        self.pending.iter().any(|r| r.conversation() == conversation)
     }
 }
 impl Drop for MessageRuntime {
@@ -328,7 +329,10 @@ async fn run(mut driver: Driver, shared: Rc<RefCell<State>>, wake: Rc<dyn Fn()>)
             }
             Err(TryRecvError::Disconnected) => return,
         };
-        let result = driver.history.before(request).await;
+        let result = match request {
+            HistoryRequest::Before(request) => driver.history.before(request).await,
+            HistoryRequest::After(request) => driver.history.after(request).await,
+        };
         if shared.borrow().closed {
             let _ = driver.history.shutdown().await;
             return;
