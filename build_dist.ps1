@@ -96,7 +96,7 @@ function Invoke-CargoBuild {
                 # Final app crate triggers fat LTO linking
                 $isLinking = ($currentCrate -eq "app")
                 if ($isLinking) {
-                    $currentCrate = "linking app (fat LTO)..."
+                    $currentCrate = "linking app (thin LTO)..."
                 }
                 Write-ProgressLine -CompiledCount $compiled -EstimatedTotal $EstimatedTotal -CurrentCrate $currentCrate -Timer $Timer -IsLinking $isLinking
             }
@@ -138,9 +138,12 @@ try {
     }
 
     # 2. Configure maximum size and speed optimizations
+    #    LTO=thin (не fat): fat-LTO с codegen-units=1 укладывает весь крейрат в один LLVM-модуль и
+    #    роняет rustc по OOM на sqlx-sqlite/windows/naga. thin-LTO даёт почти тот же размер/скорость
+    #    при кратно меньшем пике памяти. codegen-units=8 режет пики на тяжёлых крейтах (sqlx, windows).
     $env:CARGO_PROFILE_RELEASE_OPT_LEVEL     = "z"
-    $env:CARGO_PROFILE_RELEASE_LTO           = "fat"
-    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
+    $env:CARGO_PROFILE_RELEASE_LTO           = "thin"
+    $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "8"
     $env:CARGO_PROFILE_RELEASE_PANIC         = "abort"
     $env:CARGO_PROFILE_RELEASE_STRIP         = "symbols"
 
