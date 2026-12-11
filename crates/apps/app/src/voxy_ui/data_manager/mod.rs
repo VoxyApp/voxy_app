@@ -45,6 +45,8 @@ pub struct DataManager {
     message_view_store: MessageViewStore,
     /// Раскладки текста сообщений: попадание — без сборки `LayoutJob` и без аллокаций.
     text_cache: GalleyCache<MessageId>,
+    /// Готовая геометрия пузырей неизменившихся сообщений.
+    bubble_cache: crate::voxy_ui::data::bubble_cache::BubbleCache,
 }
 
 // --- accessor methods -------------------------------------------------------
@@ -682,6 +684,7 @@ impl Default for DataManager {
             ui_store,
             message_view_store,
             text_cache: GalleyCache::default(),
+            bubble_cache: Default::default(),
         }
     }
 }
@@ -1034,10 +1037,20 @@ impl DataManager {
             .message_view_store
             .begin_message_view(key, frame, now, width);
         // Выгруженные из памяти сообщения больше не нужны и кэшу раскладок текста.
-        for id in self.message_view_store.drain_evicted() {
-            self.text_cache.invalidate(&id);
+        let evicted = self.message_view_store.drain_evicted();
+        if !evicted.is_empty() {
+            let gone: std::collections::HashSet<MessageId> = evicted.iter().copied().collect();
+            for id in &evicted {
+                self.text_cache.invalidate(id);
+            }
+            self.bubble_cache.retain(|(id, _)| !gone.contains(id));
         }
         view
+    }
+
+    /// Кэш геометрии пузырей.
+    pub fn bubble_cache(&mut self) -> &mut crate::voxy_ui::data::bubble_cache::BubbleCache {
+        &mut self.bubble_cache
     }
 
     /// Раскладка текста сообщения из кэша. `theme_sig` — подпись цветов темы; к ключу стиля
@@ -1063,6 +1076,11 @@ impl DataManager {
         text_cache.get_or_layout(ctx, msg.id, msg.rev, style_gen, wrap_width, |wrap| {
             build(wrap, &auth_store.profile.username)
         })
+    }
+
+    /// Измеренная высота строки сообщения (для отсечения невидимых пузырей).
+    pub fn known_height(&self, key: ViewKey, id: MessageId) -> Option<f32> {
+        self.message_view_store.known_height(key, id)
     }
 
     pub fn is_height_known(&self, key: ViewKey, id: MessageId) -> bool {

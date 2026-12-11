@@ -8,22 +8,104 @@ use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Pos2,
     Rect, Response, RichText, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2, WidgetText,
 };
+use crate::voxy_ui::components::{PointerSnapshot, Triggers};
+use crate::voxy_ui::data::bubble_cache::BubblePlacement;
+use voxy_dock::panel_cache::{
+    Decision, FrameFacts, NodeFacts, NodeKey, begin_capture, finish_capture, fully_visible,
+    pointer_near, replay_translated,
+};
 use std::sync::Arc;
 use voxy_common::components::text::mention::{self, MentionStyle};
 
+/// Что лента сообщает пузырю о кадре: ввод, чьё окно реакций и проход egui. В невидимом
+/// измерительном проходе `None` — пузырь только рисуется, окно не открывается.
+pub struct FeedInput {
+    pub snap: PointerSnapshot,
+    pub owner: egui::Id,
+    pub pass: u64,
+    /// Факты кадра для кэша геометрии (указатель, ввод).
+    pub facts: FrameFacts,
+    /// Подпись всего, что красит пузырь, кроме самого сообщения: тема, имя пользователя.
+    pub style_sig: u32,
+}
+
+/// Подпись внешнего вида пузыря: цвета темы и имя пользователя (от него зависит, какие
+/// упоминания «мои»). Считается раз за кадр ленты.
+pub fn bubble_style_sig(theme: &VoxyTheme, username: &str) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    for color in [
+        theme.accent,
+        theme.accent_light,
+        theme.accent_muted,
+        theme.bg_card,
+        theme.bg_element,
+        theme.bg_hover,
+        theme.border_subtle,
+        theme.status_online,
+        theme.text_highlight,
+        theme.text_muted,
+        theme.text_primary,
+    ] {
+        color.to_array().hash(&mut hasher);
+    }
+    username.hash(&mut hasher);
+    hasher.finish() as u32
+}
+
+/// Пузырь сообщения. Реакции выбираются в окне, которое лента показывает один раз за кадр
+/// (`ChatsScreenState::reactions`): здесь пузырь лишь сообщает, что по нему кликнули ПКМ/тапом.
 pub fn draw_message_bubble(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
     dm: &mut DataManager,
     msg: &ChatMessageItem,
     theme: &VoxyTheme,
+    feed: Option<&FeedInput>,
 ) -> Option<ReactionKind> {
     voxy_common::alloc_scope!("feed::bubble");
+    let outcome = match feed {
+        Some(feed) if is_cacheable(msg) => draw_bubble_cached(ui, state, dm, msg, theme, feed),
+        _ => draw_bubble_body(ui, state, dm, msg, theme),
+    };
+    if let Some(feed) = feed {
+        state.reactions.trigger(
+            &feed.snap,
+            &Triggers::default(),
+            msg.id,
+            feed.owner,
+            outcome.rect,
+            outcome.pill_hit,
+            feed.pass,
+        );
+    }
+    outcome.toggled
+}
+
+/// Итог отрисовки пузыря.
+struct BubbleOutcome {
+    /// Прямоугольник пузыря: хитбокс для ПКМ/тапа.
+    rect: Rect,
+    /// Строка сообщения целиком: сколько места она занимает.
+    row: Rect,
+    toggled: Option<ReactionKind>,
+    /// Клик попал по плашке реакции внутри пузыря — окно реакций не переключаем.
+    pill_hit: bool,
+}
+
+fn draw_bubble_body(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    msg: &ChatMessageItem,
+    theme: &VoxyTheme,
+) -> BubbleOutcome {
     let mut toggled_kind = None;
+    let mut pill_hit = false;
     let max_bubble_w = (ui.available_width() * 0.72).clamp(200.0, 480.0);
     let align = if msg.is_own { Align::Max } else { Align::Min };
 
-    ui.with_layout(Layout::top_down(align), |ui| {
+    let laid_out = ui.with_layout(Layout::top_down(align), |ui| {
         let fill = if msg.is_own {
             Color32::from_rgb(0x1e, 0x33, 0x28)
         } else {
@@ -50,27 +132,9 @@ pub fn draw_message_bubble(
             }
         };
 
-        // Reaction picker strip
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for kind in ReactionKind::ALL {
-                let (r_rect, r_resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                if r_resp.hovered() {
-                    ui.painter()
-                        .rect_filled(r_rect, CornerRadius::same(10), theme.bg_hover);
-                }
-                let visual = kind.visual(theme);
-                paint_icon(ui.painter(), r_rect.shrink(4.0), visual.icon, visual.accent);
-                if r_resp.clicked() {
-                    toggled_kind = Some(kind);
-                }
-            }
-        });
-        ui.add_space(2.0);
-
         let mut open_file_pair: Option<(String, String)> = None;
 
-        Frame::new()
+        let frame = Frame::new()
             .fill(fill)
             .stroke(stroke)
             .corner_radius(rounding)
@@ -213,6 +277,7 @@ pub fn draw_message_bubble(
                         .clicked()
                         {
                             toggled_kind = Some(kind);
+                            pill_hit = true;
                         }
                     }
 
@@ -240,9 +305,90 @@ pub fn draw_message_bubble(
                 _p.context_rect = Some(_pr);
             }
         }
+        frame.response.rect
     });
 
-    toggled_kind
+    BubbleOutcome {
+        rect: laid_out.inner,
+        row: laid_out.response.rect,
+        toggled: toggled_kind,
+        pill_hit,
+    }
+}
+
+/// Кэшировать можно не всё: файлы показывают прогресс передачи и зависят от видимости.
+fn is_cacheable(msg: &ChatMessageItem) -> bool {
+    !matches!(
+        msg.attachment,
+        Some(crate::voxy_ui::data::types::MessageAttachment::File { .. })
+    )
+}
+
+/// Пузырь с кэшем геометрии: если сообщение не менялось, ширина и тема те же, а указатель
+/// далеко и ввода нет — фигуры воспроизводятся со сдвигом, без раскладки и виджетов.
+fn draw_bubble_cached(
+    ui: &mut Ui,
+    state: &mut ChatsScreenState,
+    dm: &mut DataManager,
+    msg: &ChatMessageItem,
+    theme: &VoxyTheme,
+    feed: &FeedInput,
+) -> BubbleOutcome {
+    let width = ui.available_width();
+    let is_playing = state.playing_voice_msg_id == Some(msg.id);
+    let origin = ui.cursor().min;
+    let id = (msg.id, width.round() as u32);
+    let rev = u64::from(msg.rev) | (u64::from(is_playing) << 32);
+    let key = NodeKey::new(
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 0.0)),
+        ui.ctx().pixels_per_point(),
+        feed.style_sig,
+        rev,
+    );
+    let placement = dm.bubble_cache().extra(&id);
+    let node = NodeFacts {
+        rect: Rect::from_min_size(origin, Vec2::new(width, placement.map_or(0.0, |p| p.used.y))),
+        focus_inside: false,
+        // Проигрываемая голосовая волна анимируется.
+        animating: is_playing,
+    };
+    let decision = dm.bubble_cache().lookup(&id, Some(&key), &feed.facts, &node);
+
+    if decision == Decision::Replay
+        && let Some(place) = placement
+        && let Some((shapes, _)) = dm.bubble_cache().replay_parts(&id)
+    {
+        replay_translated(ui, &shapes, origin - place.origin, place.clip);
+        ui.allocate_space(place.used);
+        return BubbleOutcome {
+            rect: place.rel_rect.translate(origin.to_vec2()),
+            row: Rect::from_min_size(origin, place.used),
+            toggled: None,
+            pill_hit: false,
+        };
+    }
+
+    let mark = begin_capture(ui);
+    let outcome = draw_bubble_body(ui, state, dm, msg, theme);
+    // Частично невидимое не пишем: egui не рисует то, что вне области просмотра.
+    if fully_visible(ui, outcome.row) {
+        let mut shapes = Vec::new();
+        finish_capture(ui.ctx(), mark, &mut shapes);
+        dm.bubble_cache().store_with(
+            id,
+            key,
+            shapes,
+            Vec::new(),
+            pointer_near(&feed.facts, outcome.row),
+            BubblePlacement {
+                origin,
+                rel_rect: outcome.rect.translate(-origin.to_vec2()),
+                used: outcome.row.size(),
+                clip: mark.clip,
+            },
+        );
+    }
+    outcome
 }
 
 pub fn draw_delivery_status(
@@ -379,3 +525,349 @@ fn span_center(galley: &egui::Galley, span: &mention::MentionSpan, origin: Vec2)
     let center = rects.first().map_or(Pos2::ZERO, |r| r.center());
     center + origin
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Event, Id, PointerButton, RawInput, pos2, vec2};
+    use lib_protocol::identifiers::{IdUuid, MessageId};
+
+    fn message(text: &str) -> ChatMessageItem {
+        ChatMessageItem {
+            id: MessageId::from_u128(77),
+            author: "тест".into(),
+            is_own: false,
+            text: text.into(),
+            timestamp: "сейчас".into(),
+            attachment: None,
+            reactions: Vec::new(),
+            rev: 1,
+        }
+    }
+
+    struct Harness {
+        ctx: Context,
+        state: ChatsScreenState,
+        dm: DataManager,
+        theme: VoxyTheme,
+        msg: ChatMessageItem,
+        /// Отступ сверху: имитирует прокрутку ленты.
+        offset: f32,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            Self {
+                ctx: Context::default(),
+                state: ChatsScreenState::default(),
+                dm: DataManager::default(),
+                theme: VoxyTheme::espresso(),
+                msg: message("привет, это сообщение"),
+                offset: 0.0,
+            }
+        }
+
+        /// Кадр: (прямоугольник пузыря, число фигур).
+        fn frame(&mut self, events: Vec<Event>) -> (Rect, usize) {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let Self {
+                ctx,
+                state,
+                dm,
+                theme,
+                msg,
+                offset,
+            } = self;
+            let mut rect = Rect::NOTHING;
+            let out = ctx.run_ui(raw, |ui| {
+                let feed = FeedInput {
+                    snap: PointerSnapshot::read(ui.ctx()),
+                    owner: Id::new("feed"),
+                    pass: ui.ctx().cumulative_pass_nr(),
+                    facts: voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false),
+                    style_sig: bubble_style_sig(theme, ""),
+                };
+                ui.set_max_width(500.0);
+                ui.add_space(*offset);
+                draw_message_bubble(ui, state, dm, msg, theme, Some(&feed));
+                rect = ui.min_rect();
+            });
+            let shapes = out.shapes.len();
+            out.drop_without_applying_deltas();
+            (rect, shapes)
+        }
+
+        fn warm(&mut self) -> Rect {
+            self.frame(Vec::new());
+            self.frame(Vec::new()).0
+        }
+    }
+
+    fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn secondary_click(pos: Pos2) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            button(pos, PointerButton::Secondary, true),
+            button(pos, PointerButton::Secondary, false),
+        ]
+    }
+
+    fn tap(pos: Pos2) -> Vec<Event> {
+        let touch = |phase| Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        };
+        vec![
+            touch(egui::TouchPhase::Start),
+            Event::PointerMoved(pos),
+            button(pos, PointerButton::Primary, true),
+            touch(egui::TouchPhase::End),
+            button(pos, PointerButton::Primary, false),
+        ]
+    }
+
+    #[test]
+    fn right_click_on_a_bubble_opens_the_reactions_window_for_that_message() {
+        let mut h = Harness::new();
+        let rect = h.warm();
+        assert!(!h.state.reactions.is_open());
+        h.frame(secondary_click(rect.center()));
+        assert!(h.state.reactions.is_open_for(&h.msg.id));
+    }
+
+    #[test]
+    fn a_touch_tap_opens_it_and_a_second_tap_closes_it() {
+        let mut h = Harness::new();
+        let rect = h.warm();
+        h.frame(tap(rect.center()));
+        assert!(h.state.reactions.is_open_for(&h.msg.id), "тап открывает");
+        h.frame(tap(rect.center()));
+        assert!(!h.state.reactions.is_open(), "повторный тап по пузырю закрывает");
+    }
+
+    #[test]
+    fn a_plain_mouse_click_on_a_bubble_does_not_open_it() {
+        let mut h = Harness::new();
+        let rect = h.warm();
+        let pos = rect.center();
+        h.frame(vec![
+            Event::PointerMoved(pos),
+            button(pos, PointerButton::Primary, true),
+            button(pos, PointerButton::Primary, false),
+        ]);
+        assert!(!h.state.reactions.is_open());
+    }
+
+    #[test]
+    fn a_right_click_beside_the_bubble_does_nothing() {
+        let mut h = Harness::new();
+        let rect = h.warm();
+        h.frame(secondary_click(pos2(rect.min.x - 20.0, rect.center().y + 300.0)));
+        assert!(!h.state.reactions.is_open());
+    }
+
+    /// Раньше под каждым пузырём рисовалась полоска из пяти иконок реакций: теперь её нет.
+    #[test]
+    fn a_bubble_without_reactions_draws_no_reaction_strip() {
+        let mut h = Harness::new();
+        h.warm();
+        let (_, plain) = h.frame(Vec::new());
+        // Только фон, текст и, возможно, обводка — заведомо меньше прежних 5 иконок + плашек.
+        assert!(plain <= 4, "лишние фигуры в пузыре: {plain}");
+    }
+
+    #[test]
+    fn the_measure_pass_never_opens_a_window() {
+        let mut h = Harness::new();
+        let rect = h.warm();
+        let pos = rect.center();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            events: secondary_click(pos),
+            ..Default::default()
+        };
+        let Harness {
+            ctx,
+            state,
+            dm,
+            theme,
+            msg,
+            ..
+        } = &mut h;
+        let out = ctx.run_ui(raw, |ui| {
+            draw_message_bubble(ui, state, dm, msg, theme, None);
+        });
+        out.drop_without_applying_deltas();
+        assert!(!h.state.reactions.is_open());
+    }
+
+    // -- кэш геометрии пузыря -----------------------------------------------------------------
+
+    fn far() -> Event {
+        Event::PointerMoved(pos2(790.0, 590.0))
+    }
+
+    fn stats(h: &mut Harness) -> voxy_dock::panel_cache::CacheStats {
+        h.dm.bubble_cache().stats()
+    }
+
+    /// Выходные фигуры кадра (без размеров экрана и прочего) — для сравнения кадров.
+    fn shapes_of(h: &mut Harness, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let Harness {
+            ctx,
+            state,
+            dm,
+            theme,
+            msg,
+            offset,
+        } = h;
+        let out = ctx.run_ui(raw, |ui| {
+            let feed = FeedInput {
+                snap: PointerSnapshot::read(ui.ctx()),
+                owner: Id::new("feed"),
+                pass: ui.ctx().cumulative_pass_nr(),
+                facts: voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false),
+                style_sig: bubble_style_sig(theme, ""),
+            };
+            ui.set_max_width(500.0);
+            ui.add_space(*offset);
+            draw_message_bubble(ui, state, dm, msg, theme, Some(&feed));
+        });
+        let shapes = out.shapes.clone();
+        out.drop_without_applying_deltas();
+        shapes
+    }
+
+    #[test]
+    fn an_untouched_bubble_is_replayed_with_identical_geometry() {
+        let mut h = Harness::new();
+        shapes_of(&mut h, vec![far()]);
+        let fresh = shapes_of(&mut h, vec![far()]);
+        let before = stats(&mut h);
+        let replayed = shapes_of(&mut h, vec![far()]);
+        let after = stats(&mut h);
+        assert!(after.replays > before.replays, "кадр воспроизведён из кэша");
+        assert!(replayed == fresh, "геометрия воспроизведения совпадает с отрисовкой");
+    }
+
+    #[test]
+    fn a_replayed_bubble_moves_with_the_feed_like_a_freshly_drawn_one() {
+        let mut h = Harness::new();
+        shapes_of(&mut h, vec![far()]);
+        shapes_of(&mut h, vec![far()]);
+        h.offset = 57.0;
+        let replayed = shapes_of(&mut h, vec![far()]);
+        assert!(h.dm.bubble_cache().stats().replays > 0);
+        // Эталон: тот же пузырь на той же позиции без кэша (другой контекст, свежий кэш).
+        let mut reference = Harness::new();
+        reference.offset = 57.0;
+        let fresh = shapes_of(&mut reference, vec![far()]);
+        assert!(replayed == fresh, "сдвинутая копия совпадает с честной отрисовкой");
+    }
+
+    #[test]
+    fn editing_the_message_or_changing_the_theme_redraws() {
+        let mut h = Harness::new();
+        shapes_of(&mut h, vec![far()]);
+        shapes_of(&mut h, vec![far()]);
+        let replays = stats(&mut h).replays;
+        h.msg.text = "другой текст".into();
+        h.msg.rev += 1;
+        let edited = shapes_of(&mut h, vec![far()]);
+        assert_eq!(stats(&mut h).replays, replays, "новая ревизия — перерисовка");
+        let again = shapes_of(&mut h, vec![far()]);
+        assert!(again == edited, "новая версия воспроизводится дальше");
+        assert!(stats(&mut h).replays > replays);
+
+        let replays = stats(&mut h).replays;
+        h.theme = VoxyTheme::warm_linen();
+        shapes_of(&mut h, vec![far()]);
+        assert_eq!(stats(&mut h).replays, replays, "смена темы — перерисовка");
+    }
+
+    #[test]
+    fn pointer_over_the_bubble_and_clicks_redraw_it() {
+        let mut h = Harness::new();
+        let rect = h.warm();
+        shapes_of(&mut h, vec![far()]);
+        shapes_of(&mut h, vec![far()]);
+        let replays = stats(&mut h).replays;
+        shapes_of(&mut h, vec![Event::PointerMoved(rect.center())]);
+        assert_eq!(stats(&mut h).replays, replays, "указатель над пузырём — перерисовка");
+        // Ушёл: один раз перерисовать, затем снова из кэша.
+        shapes_of(&mut h, vec![far()]);
+        assert_eq!(stats(&mut h).replays, replays);
+        shapes_of(&mut h, vec![far()]);
+        assert_eq!(stats(&mut h).replays, replays + 1);
+        // ПКМ по пузырю открывает окно и в замороженном кадре, и после: ввод будит всех.
+        h.frame(secondary_click(rect.center()));
+        assert!(h.state.reactions.is_open_for(&h.msg.id));
+    }
+
+    #[test]
+    fn a_partly_clipped_bubble_is_never_stored() {
+        let mut h = Harness::new();
+        let raw = || RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let Harness {
+                ctx,
+                state,
+                dm,
+                theme,
+                msg,
+                ..
+            } = &mut h;
+            let out = ctx.run_ui(raw(), |ui| {
+                // Область просмотра режет пузырь: часть виджетов не нарисуется.
+                ui.set_clip_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 12.0)));
+                let feed = FeedInput {
+                    snap: PointerSnapshot::read(ui.ctx()),
+                    owner: Id::new("feed"),
+                    pass: ui.ctx().cumulative_pass_nr(),
+                    facts: voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false),
+                    style_sig: bubble_style_sig(theme, ""),
+                };
+                draw_message_bubble(ui, state, dm, msg, theme, Some(&feed));
+            });
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(h.dm.bubble_cache().stats().stores, 0);
+    }
+
+    #[test]
+    fn file_messages_are_not_cached() {
+        let mut h = Harness::new();
+        h.msg.attachment = Some(crate::voxy_ui::data::types::MessageAttachment::File {
+            name: "doc.pdf".into(),
+            size_label: "1 МБ".into(),
+        });
+        for _ in 0..3 {
+            shapes_of(&mut h, vec![far()]);
+        }
+        assert_eq!(stats(&mut h).stores, 0);
+    }
+}
+

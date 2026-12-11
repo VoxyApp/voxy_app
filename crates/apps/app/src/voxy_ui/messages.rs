@@ -341,6 +341,12 @@ impl<Id: Hash + Eq + Copy> HeightCache<Id> {
         }
     }
 
+    /// Измеренная высота строки или `None`, если сообщение ещё не измерено (в отличие от
+    /// [`height_of`](Self::height_of), без подстановки средней).
+    pub fn known_height(&self, id: &Id) -> Option<f32> {
+        self.known.get(id).copied()
+    }
+
     pub fn is_known(&self, id: &Id) -> bool {
         self.known.contains_key(id)
     }

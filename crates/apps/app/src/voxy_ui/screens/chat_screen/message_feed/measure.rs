@@ -35,7 +35,11 @@ pub fn measure_unseen_messages(
             continue;
         }
         let top = probe.cursor().min.y;
-        super::bubble::draw_message_bubble(&mut probe, state, dm, msg, theme);
+        super::bubble::draw_message_bubble(&mut probe, state, dm, msg, theme, None);
+        if msg.is_own {
+            // Как в настоящей ленте: статус доставки входит в высоту строки.
+            super::bubble::draw_delivery_status(&mut probe, dm, key.0, msg.id, theme);
+        }
         probe.add_space(6.0);
         measured.push((msg.id, probe.cursor().min.y - top));
     }

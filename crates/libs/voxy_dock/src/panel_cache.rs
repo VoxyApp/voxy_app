@@ -198,23 +198,26 @@ pub struct CacheStats {
     pub bytes: usize,
 }
 
-struct Entry<H> {
+struct Entry<H, X> {
     meta: EntryMeta,
     shapes: Arc<[ClippedShape]>,
     hits: Arc<[H]>,
+    /// Данные вызывающего, нужные для воспроизведения (например, размер и начало узла).
+    extra: X,
     bytes: usize,
     last_used: u64,
 }
 
-/// Кэш геометрии узлов. `K` — ключ узла (например, `ComponentId`), `H` — зона попадания.
-pub struct PanelCache<K, H> {
-    entries: FxHashMap<K, Entry<H>>,
+/// Кэш геометрии узлов. `K` — ключ узла (например, `ComponentId`), `H` — зона попадания,
+/// `X` — произвольные данные записи (по умолчанию нет).
+pub struct PanelCache<K, H, X = ()> {
+    entries: FxHashMap<K, Entry<H, X>>,
     max_bytes: usize,
     tick: u64,
     stats: CacheStats,
 }
 
-impl<K: Hash + Eq + Copy, H> PanelCache<K, H> {
+impl<K: Hash + Eq + Copy, H, X: Copy> PanelCache<K, H, X> {
     /// Бюджет по умолчанию: 8 МиБ геометрии.
     pub const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -272,6 +275,11 @@ impl<K: Hash + Eq + Copy, H> PanelCache<K, H> {
         Some((Arc::clone(&e.shapes), Arc::clone(&e.hits)))
     }
 
+    /// Данные записи, сохранённые вместе с геометрией.
+    pub fn extra(&self, id: &K) -> Option<X> {
+        self.entries.get(id).map(|e| e.extra)
+    }
+
     /// Записать результат отрисовки узла.
     pub fn store(
         &mut self,
@@ -280,6 +288,21 @@ impl<K: Hash + Eq + Copy, H> PanelCache<K, H> {
         shapes: Vec<ClippedShape>,
         hits: Vec<H>,
         pointer_near: bool,
+    ) where
+        X: Default,
+    {
+        self.store_with(id, key, shapes, hits, pointer_near, X::default());
+    }
+
+    /// То же, с данными вызывающего.
+    pub fn store_with(
+        &mut self,
+        id: K,
+        key: NodeKey,
+        shapes: Vec<ClippedShape>,
+        hits: Vec<H>,
+        pointer_near: bool,
+        extra: X,
     ) {
         self.tick += 1;
         let bytes = shapes.len() * size_of::<ClippedShape>() + hits.len() * size_of::<H>();
@@ -290,6 +313,7 @@ impl<K: Hash + Eq + Copy, H> PanelCache<K, H> {
             },
             shapes: shapes.into(),
             hits: hits.into(),
+            extra,
             bytes,
             last_used: self.tick,
         };
@@ -299,6 +323,19 @@ impl<K: Hash + Eq + Copy, H> PanelCache<K, H> {
         self.stats.bytes += bytes;
         self.stats.stores += 1;
         self.enforce_budget(&id);
+    }
+
+    /// Оставить только записи, для которых `keep` истинно (после выгрузки сообщений).
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        let mut freed = 0usize;
+        self.entries.retain(|k, e| {
+            let keep = keep(k);
+            if !keep {
+                freed += e.bytes;
+            }
+            keep
+        });
+        self.stats.bytes -= freed;
     }
 
     /// Выгрузить самые давно использованные записи, пока не уложимся в бюджет.
@@ -331,7 +368,7 @@ impl<K: Hash + Eq + Copy, H> PanelCache<K, H> {
     }
 }
 
-impl<K: Hash + Eq + Copy, H> Default for PanelCache<K, H> {
+impl<K: Hash + Eq + Copy, H, X: Copy> Default for PanelCache<K, H, X> {
     fn default() -> Self {
         Self::new(Self::DEFAULT_MAX_BYTES)
     }
@@ -346,6 +383,8 @@ impl<K: Hash + Eq + Copy, H> Default for PanelCache<K, H> {
 pub struct PaintMark {
     layer: LayerId,
     start: usize,
+    /// `clip_rect` слоя на момент начала записи (нужен для воспроизведения со сдвигом).
+    pub clip: Rect,
 }
 
 /// Начать запись шейпов, которые узел нарисует в слой `ui`.
@@ -354,7 +393,11 @@ pub fn begin_capture(ui: &Ui) -> PaintMark {
     let start = ui
         .ctx()
         .graphics(|g| g.get(layer).map_or(0, |list| list.next_idx().0));
-    PaintMark { layer, start }
+    PaintMark {
+        layer,
+        start,
+        clip: ui.clip_rect(),
+    }
 }
 
 /// Забрать всё, что нарисовано с момента [`begin_capture`]. `out` переиспользуется.
@@ -366,6 +409,65 @@ pub fn finish_capture(ctx: &Context, mark: PaintMark, out: &mut Vec<ClippedShape
             out.extend(list.all_entries().skip(mark.start).cloned());
         }
     });
+}
+
+/// Воспроизвести сохранённые шейпы со сдвигом `delta` (узел переехал, например, при прокрутке
+/// ленты, а содержимое то же). `captured_clip` — `PaintMark::clip` записи: фигуры, нарисованные
+/// под областью просмотра, остаются под *текущей* областью просмотра; собственные, более узкие
+/// отсечения узла переезжают вместе с ним.
+pub fn replay_translated(ui: &Ui, shapes: &[ClippedShape], delta: egui::Vec2, captured_clip: Rect) {
+    if delta == egui::Vec2::ZERO && ui.clip_rect() == captured_clip {
+        return replay(ui, shapes);
+    }
+    let layer = ui.layer_id();
+    let viewport = ui.clip_rect();
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        for s in shapes {
+            let mut shape = s.shape.clone();
+            shape.translate(delta);
+            let clip = if s.clip_rect == captured_clip {
+                viewport
+            } else {
+                s.clip_rect.translate(delta).intersect(viewport)
+            };
+            list.add(clip, shape);
+        }
+    });
+}
+
+/// Узел можно записывать в кэш, только если он целиком внутри видимой области: виджеты egui не
+/// рисуют то, что вне `clip_rect` (`is_rect_visible`), и запись частично видимого узла
+/// потеряла бы эти фигуры при воспроизведении на другой позиции.
+pub fn fully_visible(ui: &Ui, rect: Rect) -> bool {
+    ui.clip_rect().contains_rect(rect)
+}
+
+/// Факты кадра, общие для всех узлов: указатель, ввод, попапы. `dragging_extra` — перетаскивание,
+/// о котором знает вызывающий (например, dock).
+///
+/// Колесо и касания не считаются «вводом, будящим всё»: они меняют только то, что под
+/// указателем, а узлы под указателем и так перерисовываются.
+pub fn read_frame_facts(ctx: &Context, dragging_extra: bool) -> FrameFacts {
+    // Эти вызовы берут собственные блокировки контекста — вне `ctx.input`.
+    let dragging = dragging_extra || ctx.dragged_id().is_some();
+    let popup_open = egui::Popup::is_any_open(ctx);
+    ctx.input(|i| FrameFacts {
+        pointer: i.pointer.latest_pos(),
+        dragging,
+        non_pointer_input: i.events.iter().any(|e| {
+            !matches!(
+                e,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::PointerGone
+                    | egui::Event::MouseWheel { .. }
+                    | egui::Event::Touch { .. }
+            )
+        }) || !i.raw.dropped_files.is_empty()
+            || !i.raw.hovered_files.is_empty(),
+        popup_open,
+        ..FrameFacts::default()
+    })
 }
 
 /// Воспроизвести сохранённые шейпы в слой `ui`.
@@ -382,7 +484,7 @@ pub fn replay(ui: &Ui, shapes: &[ClippedShape]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Color32, Shape, Vec2, pos2, vec2};
+    use egui::{Color32, Event, Shape, Vec2, pos2, vec2};
 
     fn rect() -> Rect {
         Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 100.0))
@@ -591,6 +693,21 @@ mod tests {
         assert_eq!(cache.stats().bytes, once);
     }
 
+    #[test]
+    fn extra_data_travels_with_the_entry_and_retain_releases_bytes() {
+        let mut cache: PanelCache<u32, (), (f32, f32)> = PanelCache::default();
+        cache.store_with(1, key(1), vec![clipped(0.0)], Vec::new(), false, (3.0, 4.0));
+        cache.store_with(2, key(1), vec![clipped(1.0)], Vec::new(), false, (5.0, 6.0));
+        assert_eq!(cache.extra(&1), Some((3.0, 4.0)));
+        assert_eq!(cache.extra(&9), None);
+        let both = cache.stats().bytes;
+        cache.retain(|k| *k != 1);
+        assert!(!cache.contains(&1) && cache.contains(&2));
+        assert!(cache.stats().bytes < both && cache.stats().bytes > 0);
+        cache.retain(|_| false);
+        assert_eq!((cache.len(), cache.stats().bytes), (0, 0));
+    }
+
     // -- захват и воспроизведение: настоящий egui-проход -------------------------------------
 
     fn run_pass(
@@ -607,7 +724,8 @@ mod tests {
     fn draw_content(ui: &mut Ui) {
         ui.label("заголовок");
         ui.add(egui::Button::new("кнопка"));
-        let r = ui.available_rect_before_wrap();
+        // Размер фиксирован: содержимое, зависящее от остатка места, не переносимо по позиции.
+        let r = Rect::from_min_size(ui.cursor().min, vec2(100.0, 30.0));
         ui.painter().rect_filled(r.shrink(2.0), 3.0, Color32::BLUE);
     }
 
@@ -665,5 +783,102 @@ mod tests {
             finish_capture(ui.ctx(), mark, &mut buf);
         });
         assert_eq!(buf.capacity(), cap, "буфер записи не должен пересоздаваться");
+    }
+
+    /// Воспроизведение со сдвигом равно честной отрисовке на новой позиции.
+    #[test]
+    fn translated_replay_equals_a_fresh_draw_at_the_new_offset() {
+        let ctx = Context::default();
+        let mut captured: Vec<ClippedShape> = Vec::new();
+        let mut clip = Rect::NOTHING;
+        run_pass(&ctx, |ui| {
+            let mark = begin_capture(ui);
+            clip = mark.clip;
+            draw_content(ui);
+            finish_capture(ui.ctx(), mark, &mut captured);
+        });
+        let delta = vec2(0.0, 40.0);
+        let fresh_shifted = run_pass(&ctx, |ui| {
+            ui.add_space(40.0);
+            draw_content(ui);
+        });
+        let replayed = run_pass(&ctx, |ui| replay_translated(ui, &captured, delta, clip));
+        let n = captured.len();
+        assert!(
+            replayed[replayed.len() - n..] == fresh_shifted[fresh_shifted.len() - n..],
+            "сдвинутое воспроизведение расходится с честной отрисовкой"
+        );
+    }
+
+    /// Область просмотра на момент воспроизведения может отличаться от записанной.
+    #[test]
+    fn replay_uses_the_current_viewport_for_shapes_drawn_under_the_old_one() {
+        let ctx = Context::default();
+        let mut captured: Vec<ClippedShape> = Vec::new();
+        let mut clip = Rect::NOTHING;
+        run_pass(&ctx, |ui| {
+            let mark = begin_capture(ui);
+            clip = mark.clip;
+            draw_content(ui);
+            finish_capture(ui.ctx(), mark, &mut captured);
+        });
+        let new_viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0));
+        let replayed = run_pass(&ctx, |ui| {
+            ui.set_clip_rect(new_viewport);
+            replay_translated(ui, &captured, vec2(0.0, 25.0), clip)
+        });
+        let n = captured.len();
+        assert!(replayed[replayed.len() - n..].iter().all(|s| s.clip_rect == new_viewport));
+    }
+
+    #[test]
+    fn only_nodes_fully_inside_the_clip_rect_are_recordable() {
+        let ctx = Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_clip_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0)));
+            assert!(fully_visible(ui, Rect::from_min_size(pos2(10.0, 10.0), vec2(50.0, 50.0))));
+            assert!(!fully_visible(ui, Rect::from_min_size(pos2(60.0, 60.0), vec2(80.0, 80.0))));
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn frame_facts_ignore_wheel_and_touch_but_not_keys_or_clicks() {
+        let facts = |events: Vec<Event>| {
+            let ctx = Context::default();
+            let mut f = None;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| f = Some(read_frame_facts(ui.ctx(), false)),
+            );
+            out.drop_without_applying_deltas();
+            f.unwrap()
+        };
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -10.0),
+            modifiers: Default::default(),
+            phase: egui::TouchPhase::Move,
+        };
+        assert!(!facts(vec![Event::PointerMoved(pos2(1.0, 1.0)), wheel]).non_pointer_input);
+        let key = Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        assert!(facts(vec![key]).non_pointer_input);
+        let click = Event::PointerButton {
+            pos: pos2(1.0, 1.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        assert!(facts(vec![click]).non_pointer_input);
+        assert!(facts(vec![Event::PointerMoved(pos2(3.0, 4.0))]).pointer == Some(pos2(3.0, 4.0)));
     }
 }

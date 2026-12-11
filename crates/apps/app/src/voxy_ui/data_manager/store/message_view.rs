@@ -708,6 +708,13 @@ impl MessageViewStore {
         out
     }
 
+    /// Измеренная высота строки сообщения во вью (вместе с интервалом после неё).
+    pub fn known_height(&self, key: ViewKey, id: MessageId) -> Option<f32> {
+        self.message_views
+            .get(&key)
+            .and_then(|v| v.heights.known_height(&id))
+    }
+
     pub fn is_height_known(&self, key: ViewKey, id: MessageId) -> bool {
         self.message_views
             .get(&key)

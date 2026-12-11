@@ -5,6 +5,7 @@
 //! `data_manager.rs` as a facade during migration, but it re-exports from
 //! `data::` rather than defining types inline.
 
+pub mod bubble_cache;
 pub mod message_view;
 pub mod mock;
 pub mod types;

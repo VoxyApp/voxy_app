@@ -14,7 +14,8 @@ use crate::geometry::{drag_divider, split_sizes};
 use crate::ids::{Component, SpaceId};
 use crate::ops::{DockOp, MoveTo, Target};
 use crate::panel_cache::{
-    Decision, FrameFacts, NodeFacts, NodeKey, begin_capture, finish_capture, pointer_near, replay,
+    Decision, FrameFacts, NodeFacts, NodeKey, begin_capture, finish_capture, fully_visible,
+    pointer_near, read_frame_facts, replay,
 };
 use crate::payload::{DockEvent, DragPayload, DropIntent, DropPreview, Edge};
 use crate::tree::Node;
@@ -140,24 +141,7 @@ fn frame_facts(world: &mut DockWorld, ctx: &egui::Context) -> FrameFacts {
     {
         return facts;
     }
-    let facts = ctx.input(|i| FrameFacts {
-        pointer: i.pointer.latest_pos(),
-        dragging: false,
-        non_pointer_input: i.events.iter().any(|e| {
-            !matches!(
-                e,
-                egui::Event::PointerMoved(_) | egui::Event::PointerGone
-            )
-        }) || !i.raw.dropped_files.is_empty()
-            || !i.raw.hovered_files.is_empty(),
-        popup_open: false,
-        ..FrameFacts::default()
-    });
-    let facts = FrameFacts {
-        dragging: world.is_dragging() || ctx.dragged_id().is_some(),
-        popup_open: egui::Popup::is_any_open(ctx),
-        ..facts
-    };
+    let facts = read_frame_facts(ctx, world.is_dragging());
     world.panel_facts = Some((pass, facts));
     facts
 }
@@ -224,10 +208,13 @@ fn show_content<S>(
         env.world.shadow_mismatches += 1;
     }
 
-    let hits = env.world.hits[hit_start..].to_vec();
-    env.world
-        .panel_cache
-        .store(id, key, fresh.clone(), hits, pointer_near(&facts, rect));
+    // Частично невидимый узел в кэш не пишем: egui не рисует то, что вне `clip_rect`.
+    if fully_visible(ui, rect) {
+        let hits = env.world.hits[hit_start..].to_vec();
+        env.world
+            .panel_cache
+            .store(id, key, fresh.clone(), hits, pointer_near(&facts, rect));
+    }
     env.world.capture_buf = fresh;
 }
 

@@ -116,6 +116,11 @@ pub struct ChatsScreenState {
     pub open_call_screen_requested: bool,
     pub open_chat_from_mention: Option<u64>,
     pub reset_call_requested: bool,
+    /// Всплывающая панель реакций: для какого сообщения открыта и где.
+    pub reactions: crate::voxy_ui::components::PopupHost<MessageId>,
+    pub reactions_panel: message_feed::reactions::ReactionsPanel,
+    /// Не раскладывать сообщения вне экрана (по измеренной высоте). Выключается в тестах.
+    pub cull_offscreen: bool,
 }
 
 impl Default for ChatsScreenState {
@@ -139,6 +144,9 @@ impl Default for ChatsScreenState {
             open_call_screen_requested: false,
             open_chat_from_mention: None,
             reset_call_requested: false,
+            reactions: Default::default(),
+            reactions_panel: Default::default(),
+            cull_offscreen: true,
         }
     }
 }

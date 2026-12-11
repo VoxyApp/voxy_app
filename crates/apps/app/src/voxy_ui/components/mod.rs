@@ -6,6 +6,7 @@ pub(crate) mod media_telemetry;
 pub(crate) mod other;
 pub(crate) mod panels;
 pub(crate) mod player;
+pub(crate) mod popup;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod screen_share;
 pub(crate) mod slider;
@@ -29,4 +30,5 @@ pub(crate) use panels::{
     CallBannerAction, ToastKind, voxy_call_banner, voxy_empty_state, voxy_toast,
 };
 pub(crate) use player::{PlayerUiState, show_player_ui};
+pub(crate) use popup::{PointerKind, PointerSnapshot, PopupHost, PopupShown, Triggers};
 pub(crate) use slider::VoxyPillSlider;
