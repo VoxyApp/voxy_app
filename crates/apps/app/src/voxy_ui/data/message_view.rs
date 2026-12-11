@@ -10,6 +10,27 @@ use crate::voxy_ui::data::types::{ChatMessageItem, ConvKey};
 use crate::voxy_ui::messages::{HeightCache, Master, MessageWindow, ScrollTracker, WindowView};
 use lib_protocol::identifiers::MessageId;
 
+/// Snapshot of the layout inputs and its results. Lets
+/// [`MessageViewStore::layout_message_view`] skip `heights.range_height(...)` when the viewport
+/// did not change between frames.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedViewLayout {
+    // Viewport inputs compared at the start of layout:
+    pub seg: Option<(crate::voxy_ui::message_store::SegmentKey, u64)>,
+    pub width_bits: u32,
+    pub span: (usize, usize),
+    pub anchor_model_y: Option<(MessageId, f32)>,
+    pub offset_eff_bits: Option<u32>,
+    pub residual_scroll_bits: Option<u32>,
+    // Layout results restored on a hit:
+    pub fake_above_px: f32,
+    pub fake_below_px: f32,
+    pub applied_shift: f32,
+    pub above_px: f32,
+    pub below_px: f32,
+    pub scroll_to: Option<f32>,
+}
+
 pub type MessageMaster = crate::voxy_ui::message_store::SegmentedMaster<MessageId, ChatMessageItem>;
 
 /// Per-pane ribbon state. Lives while the pane is drawn; dropped after two
@@ -33,6 +54,9 @@ pub struct MessageView {
     pub applied_shift: f32,
     pub positions: Vec<(MessageId, f32, f32)>,
     pub last_frame: u64,
+    /// Last layout cache; `None` until the viewport is recomputed, dropped when heights
+    /// or content width change.
+    pub cached_layout: Option<CachedViewLayout>,
 }
 
 impl MessageView {
@@ -53,6 +77,7 @@ impl MessageView {
             applied_shift: 0.0,
             positions: Vec::new(),
             last_frame: 0,
+            cached_layout: None,
         }
     }
 }

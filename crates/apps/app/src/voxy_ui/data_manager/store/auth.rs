@@ -5,11 +5,19 @@
 
 pub use crate::voxy_ui::data::types::{AuthState, UserProfile};
 
+use std::cell::Cell;
+use std::hash::{Hash, Hasher};
+
+use rustc_hash::FxHasher;
+
 /// Auth sub-store — owns `auth` and `profile` slices of the former god-object.
 #[derive(Clone, Debug, Default)]
 pub struct AuthStore {
     pub auth: AuthState,
     pub profile: UserProfile,
+    /// Ленивый кэш подписи имени пользователя: `(len, as_ptr, hash)`.
+    /// Инвалидируется при смене строки `profile.username`.
+    pub cached_username_sig: Cell<(usize, usize, u32)>,
 }
 
 impl AuthStore {
@@ -25,6 +33,22 @@ impl AuthStore {
         self.auth.login_error = None;
         self.auth.totp_error = None;
         true
+    }
+
+    /// Лениво вычисляет `FxHasher` от `profile.username`; кэш инвалидируется при
+    /// изменении `(len, as_ptr)` строки (см. [`Self::cached_username_sig`]).
+    pub fn username_hash(&self) -> u32 {
+        let username = &self.profile.username;
+        let sig = (username.len(), username.as_ptr() as usize);
+        let cached = self.cached_username_sig.get();
+        if cached.0 == sig.0 && cached.1 == sig.1 {
+            return cached.2;
+        }
+        let mut hasher = FxHasher::default();
+        username.hash(&mut hasher);
+        let hash = (hasher.finish() as u32).rotate_left(11);
+        self.cached_username_sig.set((sig.0, sig.1, hash));
+        hash
     }
 
     pub fn try_verify_totp(&mut self) -> bool {
@@ -66,6 +90,7 @@ impl AuthStore {
         } else {
             format!("@{uname}")
         };
+        self.cached_username_sig.set((0, 0, 0));
         self.profile.initials = self
             .profile
             .full_name

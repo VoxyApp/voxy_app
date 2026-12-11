@@ -12,9 +12,10 @@ pub use events::{
 };
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::rc::Rc;
+
+use rustc_hash::FxHashSet;
 
 const QUEUE_CAPACITY: usize = 32;
 const DELIVERY_CAPACITY: usize = 65;
@@ -60,7 +61,7 @@ pub struct MessageRuntime {
     delivery: AsyncRx<spsc::Array<DeliveryEvent>>,
     requests: AsyncTx<spsc::Array<HistoryRequest>>,
     events: AsyncRx<spsc::Array<RuntimeEvent>>,
-    pending: HashSet<HistoryRequest>,
+    pending: FxHashSet<HistoryRequest>,
     state: Rc<RefCell<State>>,
     wake: Rc<dyn Fn()>,
 }
@@ -96,7 +97,7 @@ impl MessageRuntime {
             delivery,
             requests,
             events,
-            pending: HashSet::new(),
+            pending: FxHashSet::default(),
             state: Rc::new(RefCell::new(State {
                 idle: Some(Driver {
                     history,
@@ -215,7 +216,9 @@ impl MessageRuntime {
         }
     }
     pub fn is_pending(&self, conversation: ConversationId) -> bool {
-        self.pending.iter().any(|r| r.conversation() == conversation)
+        self.pending
+            .iter()
+            .any(|r| r.conversation() == conversation)
     }
 }
 impl Drop for MessageRuntime {

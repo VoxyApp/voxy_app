@@ -8,9 +8,7 @@
 pub mod store;
 pub use store::message_view::DeliveryState;
 
-use std::collections::HashSet;
-
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use voxy_common::components::text::GalleyCache;
 
 use lib_protocol::identifiers::{IdUuid, MessageId};
@@ -126,7 +124,30 @@ impl DataManager {
         self.auth_store.auth.logged_in = logged;
     }
 
+    pub fn ensure_remote_registered(&mut self, conv: ConvKey) {
+        match conv {
+            ConvKey::Chat(id) => self
+                .message_view_store
+                .register_remote(conv, crate::message_server::ConversationId::Chat(id)),
+            ConvKey::Channel {
+                server_idx,
+                channel_id,
+            } => {
+                if let Some(server) = self.server_store.servers.get(server_idx) {
+                    self.message_view_store.register_remote(
+                        conv,
+                        crate::message_server::ConversationId::Channel {
+                            server_id: server.id,
+                            channel_id,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
     pub fn select_chat(&mut self, chat_id: u64) {
+        self.ensure_remote_registered(ConvKey::Chat(chat_id));
         self.chat_store.selected_chat_id = Some(chat_id);
     }
 
@@ -274,6 +295,7 @@ impl Default for DataManager {
                 hw_accel: true,
                 notifications_enabled: true,
             },
+            cached_username_sig: std::cell::Cell::new((0, 0, 0)),
         };
 
         let chat_store = ChatStore {
@@ -454,7 +476,7 @@ impl Default for DataManager {
             ],
             chat_drafts: FxHashMap::default(),
             chat_staged_files: FxHashMap::default(),
-            search_selected_chat_ids: HashSet::new(),
+            search_selected_chat_ids: FxHashSet::default(),
         };
 
         let call_store = CallStore {
@@ -942,6 +964,7 @@ impl DataManager {
                     reactions: vec![(ReactionKind::Heart, 1, true)],
                     rev: 0,
                 }));
+            self.ensure_remote_registered(ConvKey::Chat(fav_id));
             self.chat_store.next_msg_id += 1;
             self.chat_store.selected_chat_id = Some(fav_id);
             return fav_id;
@@ -1018,6 +1041,7 @@ impl DataManager {
         });
         self.message_view_store
             .ensure_conversation(ConvKey::Chat(new_id), None);
+        self.ensure_remote_registered(ConvKey::Chat(new_id));
         self.chat_store.selected_chat_id = Some(new_id);
         new_id
     }
@@ -1029,25 +1053,6 @@ impl DataManager {
         now: f64,
         width: f32,
     ) -> ViewFrame {
-        match key.0 {
-            ConvKey::Chat(id) => self
-                .message_view_store
-                .register_remote(key.0, crate::message_server::ConversationId::Chat(id)),
-            ConvKey::Channel {
-                server_idx,
-                channel_id,
-            } => {
-                if let Some(server) = self.server_store.servers.get(server_idx) {
-                    self.message_view_store.register_remote(
-                        key.0,
-                        crate::message_server::ConversationId::Channel {
-                            server_id: server.id,
-                            channel_id,
-                        },
-                    );
-                }
-            }
-        }
         self.text_cache.end_frame();
         let view = self
             .message_view_store
@@ -1055,7 +1060,7 @@ impl DataManager {
         // Выгруженные из памяти сообщения больше не нужны и кэшу раскладок текста.
         let evicted = self.message_view_store.drain_evicted();
         if !evicted.is_empty() {
-            let gone: std::collections::HashSet<MessageId> = evicted.iter().copied().collect();
+            let gone: FxHashSet<MessageId> = evicted.iter().copied().collect();
             for id in &evicted {
                 self.text_cache.invalidate(id);
             }
@@ -1080,10 +1085,7 @@ impl DataManager {
         wrap_width: f32,
         build: impl FnOnce(f32, &str) -> egui::text::LayoutJob,
     ) -> std::sync::Arc<egui::Galley> {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = rustc_hash::FxHasher::default();
-        self.auth_store.profile.username.hash(&mut hasher);
-        let style_gen = theme_sig ^ (hasher.finish() as u32).rotate_left(11);
+        let style_gen = theme_sig ^ self.auth_store.username_hash();
         let Self {
             text_cache,
             auth_store,

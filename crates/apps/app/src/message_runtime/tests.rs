@@ -3,6 +3,7 @@ use crate::message_server::Cursor;
 use crate::message_server::native::FakeMessageServer;
 use crate::storage::{CacheScope, DatabaseLocation};
 use lib_protocol::identifiers::{IdUuid, MessageId};
+use rustc_hash::FxHashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -604,7 +605,7 @@ fn queue_runtime() -> MessageRuntime {
         delivery,
         requests: Some(requests),
         events,
-        pending: HashSet::new(),
+        pending: FxHashSet::default(),
         worker,
         wake: Wake(Arc::new(|| {})),
     }
@@ -717,7 +718,9 @@ async fn extreme_cursors_are_rejected_before_cache_or_arithmetic() {
             }),
         };
         assert_eq!(
-            load(&mut client, &mut Offline, request.into()).await.unwrap_err(),
+            load(&mut client, &mut Offline, request.into())
+                .await
+                .unwrap_err(),
             "cursor outside fake server history"
         );
     }
@@ -759,7 +762,9 @@ async fn partial_client_window_requires_server_and_preserves_error() {
         .await
         .unwrap();
     assert_eq!(
-        load(&mut cache, &mut Offline, request.into()).await.unwrap_err(),
+        load(&mut cache, &mut Offline, request.into())
+            .await
+            .unwrap_err(),
         "server offline"
     );
     cache.shutdown().await.unwrap();
@@ -781,22 +786,34 @@ async fn complete_cached_latest_revalidates_but_remains_available_offline() {
         conversation: ConversationId::Chat(5),
         cursor: None,
     };
-    let first = load(&mut client, &mut server, request.into()).await.unwrap();
+    let first = load(&mut client, &mut server, request.into())
+        .await
+        .unwrap();
     assert_eq!(
-        payload(&load(&mut client, &mut Offline, request.into()).await.unwrap()),
+        payload(
+            &load(&mut client, &mut Offline, request.into())
+                .await
+                .unwrap()
+        ),
         payload(&first)
     );
     let mut outbound = send_request();
     outbound.conversation = request.conversation;
     let ack = server.send(outbound).await.unwrap();
-    let refreshed = load(&mut client, &mut server, request.into()).await.unwrap();
+    let refreshed = load(&mut client, &mut server, request.into())
+        .await
+        .unwrap();
     assert_eq!(
         refreshed.messages.last().unwrap().message.id,
         ack.message.message.id
     );
     assert_eq!(refreshed.messages.last().unwrap().sequence, 1_000_001);
     assert_eq!(
-        payload(&load(&mut client, &mut Offline, request.into()).await.unwrap()),
+        payload(
+            &load(&mut client, &mut Offline, request.into())
+                .await
+                .unwrap()
+        ),
         payload(&refreshed)
     );
     let cursor_request = Before {

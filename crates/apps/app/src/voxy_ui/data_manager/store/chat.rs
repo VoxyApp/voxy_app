@@ -1,8 +1,6 @@
 //! Chat-related state: chat list, messages, selected chat, drafts.
 
-use std::collections::HashSet;
-
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub use crate::voxy_ui::data::types::{
     ChatMessageItem, ChatPreview, ChatTab, ContactItem, GroupMember, ReadReceipt,
@@ -20,5 +18,5 @@ pub struct ChatStore {
     pub contacts: Vec<ContactItem>,
     pub chat_drafts: FxHashMap<u64, String>,
     pub chat_staged_files: FxHashMap<u64, Vec<(String, String)>>,
-    pub search_selected_chat_ids: HashSet<u64>,
+    pub search_selected_chat_ids: FxHashSet<u64>,
 }

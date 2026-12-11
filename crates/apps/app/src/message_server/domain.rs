@@ -119,15 +119,26 @@ pub struct ChatMessageItem {
 #[cfg(test)]
 mod reaction_tests {
     use super::ReactionKind;
-    use std::collections::HashSet;
+    use rustc_hash::FxHashSet;
 
     #[test]
     fn palette_is_a_full_grid_of_unique_emoji() {
-        assert_eq!(ReactionKind::ALL.len() % 7, 0, "панель — целое число рядов по 7");
-        assert!(ReactionKind::ALL.len() >= 7 * 5, "больше четырёх рядов: есть что прокручивать");
-        let emoji: HashSet<_> = ReactionKind::ALL.iter().map(|k| k.emoji()).collect();
-        assert_eq!(emoji.len(), ReactionKind::ALL.len(), "эмодзи не повторяются");
-        let names: HashSet<_> = ReactionKind::ALL.iter().map(|k| k.name()).collect();
+        assert_eq!(
+            ReactionKind::ALL.len() % 7,
+            0,
+            "панель — целое число рядов по 7"
+        );
+        assert!(
+            ReactionKind::ALL.len() >= 7 * 5,
+            "больше четырёх рядов: есть что прокручивать"
+        );
+        let emoji: FxHashSet<_> = ReactionKind::ALL.iter().map(|k| k.emoji()).collect();
+        assert_eq!(
+            emoji.len(),
+            ReactionKind::ALL.len(),
+            "эмодзи не повторяются"
+        );
+        let names: FxHashSet<_> = ReactionKind::ALL.iter().map(|k| k.name()).collect();
         assert_eq!(names.len(), ReactionKind::ALL.len(), "имена не повторяются");
     }
 

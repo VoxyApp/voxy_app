@@ -12,7 +12,7 @@ use crossfire::{AsyncRx, AsyncTx, TryRecvError, TrySendError, spsc};
 use lib_bus::{BusReceiverAsync, LocalBus};
 use lib_protocol::Identity;
 use lib_protocol::identifiers::IdUuid;
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
 mod events;
@@ -48,7 +48,7 @@ pub struct MessageRuntime {
     delivery: AsyncRx<spsc::Array<DeliveryEvent>>,
     requests: Option<AsyncTx<spsc::Array<HistoryRequest>>>,
     events: AsyncRx<spsc::Array<RuntimeEvent>>,
-    pending: HashSet<HistoryRequest>,
+    pending: FxHashSet<HistoryRequest>,
     worker: tokio::task::JoinHandle<Result<(), String>>,
     wake: Wake,
 }
@@ -109,7 +109,7 @@ impl MessageRuntime {
             delivery,
             requests: Some(requests),
             events,
-            pending: HashSet::new(),
+            pending: FxHashSet::default(),
             worker,
             wake,
         })
@@ -173,7 +173,9 @@ impl MessageRuntime {
     }
 
     pub fn is_pending(&self, conversation: ConversationId) -> bool {
-        self.pending.iter().any(|r| r.conversation() == conversation)
+        self.pending
+            .iter()
+            .any(|r| r.conversation() == conversation)
     }
 
     /// Drain completions while joining so result backpressure cannot deadlock close.

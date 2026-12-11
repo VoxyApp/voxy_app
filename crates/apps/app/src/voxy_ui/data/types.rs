@@ -3,8 +3,6 @@
 //! These types are used by `data_manager.rs` (the `DataManager` facade),
 //! `data/mock.rs`, `data/message_view.rs`, `dock/`, `screens/`, and `store/`.
 
-use std::collections::HashSet;
-
 use crate::voxy_ui::data::message_view;
 
 use egui::Color32;

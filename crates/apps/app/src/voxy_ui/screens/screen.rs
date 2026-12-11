@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use egui::{Rect, RichText, Sense, Stroke, Ui};
 
@@ -31,7 +31,7 @@ pub struct ScreenUiState {
     dialog: ScreenShareDialogExp,
     audio: ScreenAudioSettings,
     audio_draft: ScreenAudioSettings,
-    previews: HashMap<String, VideoView>,
+    previews: FxHashMap<String, VideoView>,
     live: Vec<LiveShare>,
     dragging_live_idx: Option<usize>,
 }
@@ -94,7 +94,7 @@ impl ScreenUiState {
             dialog: ScreenShareDialogExp::new(),
             audio,
             audio_draft,
-            previews: HashMap::new(),
+            previews: FxHashMap::default(),
             live: Vec::new(),
             dragging_live_idx: None,
         }

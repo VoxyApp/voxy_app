@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use egui::{AsIdSalt, Color32, RichText};
 
@@ -60,7 +60,7 @@ impl ScreenShareDialogExp {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        previews: &HashMap<String, VideoView>,
+        previews: &FxHashMap<String, VideoView>,
         audio_draft: &mut ScreenAudioSettings,
     ) -> Option<DialogAction> {
         if !self.open {
@@ -103,7 +103,7 @@ impl ScreenShareDialogExp {
     fn draw_video_section(
         &mut self,
         ui: &mut egui::Ui,
-        previews: &HashMap<String, VideoView>,
+        previews: &FxHashMap<String, VideoView>,
         action: &mut Option<DialogAction>,
     ) {
         ui.heading("Видео");
@@ -217,7 +217,7 @@ fn draw_video_tile(
     ui: &mut egui::Ui,
     source: &mut VideoSourceEntry,
     is_selected: bool,
-    previews: &HashMap<String, VideoView>,
+    previews: &FxHashMap<String, VideoView>,
     toggled: &mut Option<(String, bool)>,
 ) {
     let tile_size = egui::vec2(TILE_W, TILE_H);

@@ -21,6 +21,11 @@ pub enum DeliveryState {
     Accepted,
 }
 
+/// Shared `Accepted` singleton returned by [`MessageViewStore::delivery_state`] for
+/// messages confirmed through the master (own messages that were acked and removed from
+/// `sends`).
+const ACCEPTED: DeliveryState = DeliveryState::Accepted;
+
 #[derive(Debug)]
 struct LocalSend {
     message: Arc<ChatMessageItem>,
@@ -44,7 +49,9 @@ struct RemoteRevision {
     nonce: Option<MessageId>,
 }
 
-use crate::voxy_ui::data::message_view::{MessageMaster, MessageView, ViewFrame, ViewReport};
+use crate::voxy_ui::data::message_view::{
+    CachedViewLayout, MessageMaster, MessageView, ViewFrame, ViewReport,
+};
 use crate::voxy_ui::data::mock::{
     FAKE_HISTORY_MESSAGES, MOCK_FIRST_PAGE, MOCK_LATENCY_SECS, MOCK_OLDER_PAGE, MockHistory,
     SimpleRng, mock_message, mock_message_id,
@@ -217,6 +224,13 @@ impl MessageViewStore {
                 })
             })
             .map(|send| &send.state)
+            .or_else(|| {
+                self.masters
+                    .get(&conv)
+                    .and_then(|m| m.get(&id))
+                    .is_some_and(|msg| msg.is_own)
+                    .then_some(&ACCEPTED)
+            })
     }
 
     pub fn retry_message(&mut self, conv: ConvKey, id: MessageId) {
@@ -293,7 +307,12 @@ impl MessageViewStore {
                         send.state = DeliveryState::Failed(error.clone());
                     }
                     for view in self.message_views.values_mut() {
-                        for (&id, _) in self.masters.get(&view.conv).into_iter().flat_map(|m| m.iter()) {
+                        for (&id, _) in self
+                            .masters
+                            .get(&view.conv)
+                            .into_iter()
+                            .flat_map(|m| m.iter())
+                        {
                             view.heights.invalidate(&id);
                         }
                     }
@@ -364,9 +383,7 @@ impl MessageViewStore {
             DeliveryEvent::Accepted(ack) => {
                 let id = ack.message.message.id;
                 self.merge_remote(conv, ack.message);
-                if let Some(send) = self.sends.get_mut(&(conv, nonce)) {
-                    send.state = DeliveryState::Accepted;
-                }
+                self.sends.remove(&(conv, nonce));
                 self.invalidate_delivery(conv, id);
                 self.invalidate_views(conv);
             }
@@ -726,6 +743,7 @@ impl MessageViewStore {
             for &(id, h) in heights {
                 view.heights.record(id, h);
             }
+            view.cached_layout = None;
         }
     }
 
@@ -745,9 +763,31 @@ impl MessageViewStore {
         let segment = view.seg.and_then(|(k, _)| master.segment(k));
         let items = segment.map_or(&none, |s| s.items());
         let len = items.len();
-        let (older, newer) = segment.map_or((Edge::Closed, Edge::Closed), |s| (s.older(), s.newer()));
+        let (older, newer) =
+            segment.map_or((Edge::Closed, Edge::Closed), |s| (s.older(), s.newer()));
 
         let (span_start, span_end) = view.view.span().unwrap_or((len, len));
+        let cached = view.cached_layout.take();
+        let hit = cached.as_ref().is_some_and(|c| {
+            c.seg == view.seg
+                && c.width_bits == view.content_width.to_bits()
+                && c.span == (span_start, span_end)
+                && c.anchor_model_y == view.anchor_model_y
+                && c.offset_eff_bits == view.offset_eff.map(f32::to_bits)
+                && c.residual_scroll_bits == frame.residual_scroll.map(f32::to_bits)
+        });
+        if hit {
+            let c = cached.unwrap();
+            view.fake_above_px = c.fake_above_px;
+            view.fake_below_px = c.fake_below_px;
+            view.applied_shift = c.applied_shift;
+            view.cached_layout = Some(c.clone());
+            frame.above_px = c.above_px;
+            frame.below_px = c.below_px;
+            frame.scroll_to = c.scroll_to;
+            return;
+        }
+
         let fake = FAKE_HISTORY_MESSAGES * view.heights.avg();
         view.fake_above_px = if older == Edge::Open { fake } else { 0.0 };
         view.fake_below_px = if newer == Edge::Open { fake } else { 0.0 };
@@ -768,6 +808,20 @@ impl MessageViewStore {
 
         frame.above_px = view.fake_above_px + view.heights.range_height(items, 0, span_start);
         frame.below_px = view.heights.range_height(items, span_end, len) + view.fake_below_px;
+        view.cached_layout = Some(CachedViewLayout {
+            seg: view.seg,
+            width_bits: view.content_width.to_bits(),
+            span: (span_start, span_end),
+            anchor_model_y: view.anchor_model_y,
+            offset_eff_bits: view.offset_eff.map(f32::to_bits),
+            residual_scroll_bits: frame.residual_scroll.map(f32::to_bits),
+            fake_above_px: view.fake_above_px,
+            fake_below_px: view.fake_below_px,
+            applied_shift: view.applied_shift,
+            above_px: frame.above_px,
+            below_px: frame.below_px,
+            scroll_to: frame.scroll_to,
+        });
     }
 
     pub fn end_message_view(&mut self, key: ViewKey, report: ViewReport) -> bool {
@@ -785,8 +839,19 @@ impl MessageViewStore {
         };
         // Пока ниже загруженного есть ещё сообщения, «низ» ленты — не настоящий низ беседы.
         let at_bottom = view.fake_below_px == 0.0 && offset + viewport_h >= content_h - 1.0;
+        let mut heights_changed = false;
         for &(id, top, bottom) in &positions {
-            view.heights.record(id, bottom - top);
+            let h = bottom - top;
+            if !view.heights.is_known(&id)
+                || (view.heights.known_height(&id).unwrap_or(h) - h).abs() > 0.01
+            {
+                view.heights.record(id, h);
+                heights_changed = true;
+            }
+        }
+        let content_width_changed = (content_w - view.content_width).abs() > 0.01;
+        if heights_changed || content_width_changed {
+            view.cached_layout = None;
         }
         let outcome = view
             .tracker
@@ -865,7 +930,8 @@ impl MessageViewStore {
             history.remaining = 0;
             history.ready_at = None;
         }
-        if let (Pushed::Appended { key: seg_key, idx }, Some(master)) = (pushed, self.masters.get(&conv))
+        if let (Pushed::Appended { key: seg_key, idx }, Some(master)) =
+            (pushed, self.masters.get(&conv))
             && let Some(segment) = master.segment(seg_key)
         {
             for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
@@ -1129,7 +1195,10 @@ impl MessageViewStore {
 fn view_segment(
     master: &MessageMaster,
     anchor: Option<MessageId>,
-) -> Option<(SegmentKey, &crate::voxy_ui::message_store::Segment<MessageId, ChatMessageItem>)> {
+) -> Option<(
+    SegmentKey,
+    &crate::voxy_ui::message_store::Segment<MessageId, ChatMessageItem>,
+)> {
     let key = anchor
         .and_then(|id| master.segment_of(&id))
         .or_else(|| master.tail())
@@ -1380,7 +1449,9 @@ mod history_tests {
         tokio::time::sleep(std::time::Duration::from_millis(4)).await;
     }
 
-    fn view_segment_edges(store: &MessageViewStore) -> Option<(Position<MessageId>, Position<MessageId>)> {
+    fn view_segment_edges(
+        store: &MessageViewStore,
+    ) -> Option<(Position<MessageId>, Position<MessageId>)> {
         let master = store.masters.get(&CONV)?;
         let view = store.message_views.get(&KEY)?;
         let (key, _) = view.seg?;
@@ -1466,9 +1537,14 @@ mod history_tests {
 
         // Содержимое сегмента, в котором оказалась панель, — непрерывный отрезок истории.
         let master = store.masters.get(&CONV).unwrap();
-        let seg = master.segment(store.message_views[&KEY].seg.unwrap().0).unwrap();
+        let seg = master
+            .segment(store.message_views[&KEY].seg.unwrap().0)
+            .unwrap();
         let seqs: Vec<i64> = (0..seg.len()).filter_map(|i| seg.sequence_at(i)).collect();
-        assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "дыра в загруженном сегменте");
+        assert!(
+            seqs.windows(2).all(|w| w[1] == w[0] + 1),
+            "дыра в загруженном сегменте"
+        );
         assert_eq!(seg.newer(), Edge::Closed, "панель вернулась к хвосту");
     }
 
