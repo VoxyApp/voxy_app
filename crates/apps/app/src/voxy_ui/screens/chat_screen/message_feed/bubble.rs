@@ -1,5 +1,7 @@
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
+use crate::voxy_ui::components::{PointerSnapshot, Triggers};
 use crate::voxy_ui::components::{WaveformStyle, voxy_audio_waveform};
+use crate::voxy_ui::data::bubble_cache::BubblePlacement;
 use crate::voxy_ui::theme::VoxyTheme;
 use crate::voxy_ui::{
     ChatMessageItem, ChatsScreenState, DataManager, MessageAttachment, ReactionKind,
@@ -8,14 +10,12 @@ use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Pos2,
     Rect, Response, RichText, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2, WidgetText,
 };
-use crate::voxy_ui::components::{PointerSnapshot, Triggers};
-use crate::voxy_ui::data::bubble_cache::BubblePlacement;
+use std::sync::Arc;
+use voxy_common::components::text::mention::{self, MentionStyle};
 use voxy_dock::panel_cache::{
     Decision, FrameFacts, NodeFacts, NodeKey, begin_capture, finish_capture, fully_visible,
     pointer_near, replay_translated,
 };
-use std::sync::Arc;
-use voxy_common::components::text::mention::{self, MentionStyle};
 
 /// Что лента сообщает пузырю о кадре: ввод, чьё окно реакций и проход egui. В невидимом
 /// измерительном проходе `None` — пузырь только рисуется, окно не открывается.
@@ -29,9 +29,9 @@ pub struct FeedInput {
     pub style_sig: u32,
 }
 
-/// Подпись внешнего вида пузыря: цвета темы и имя пользователя (от него зависит, какие
+/// Подпись внешнего вида пузыря: цвета темы и хэш имени пользователя (от него зависит, какие
 /// упоминания «мои»). Считается раз за кадр ленты.
-pub fn bubble_style_sig(theme: &VoxyTheme, username: &str) -> u32 {
+pub fn bubble_style_sig(theme: &VoxyTheme, username_hash: u32) -> u32 {
     use std::hash::{Hash, Hasher};
     let mut hasher = rustc_hash::FxHasher::default();
     for color in [
@@ -49,7 +49,7 @@ pub fn bubble_style_sig(theme: &VoxyTheme, username: &str) -> u32 {
     ] {
         color.to_array().hash(&mut hasher);
     }
-    username.hash(&mut hasher);
+    username_hash.hash(&mut hasher);
     hasher.finish() as u32
 }
 
@@ -205,8 +205,13 @@ fn draw_bubble_body(
                                             },
                                         );
 
+                                        let mut dur_label = voxy_common::str::StackStr::<16>::new();
+                                        let _ = std::fmt::Write::write_fmt(
+                                            &mut dur_label,
+                                            format_args!("0:{duration_secs:02}"),
+                                        );
                                         ui.label(
-                                            RichText::new(format!("0:{duration_secs:02}"))
+                                            RichText::new(dur_label.as_str())
                                                 .monospace()
                                                 .size(10.5)
                                                 .color(theme.text_muted),
@@ -347,12 +352,17 @@ fn draw_bubble_cached(
     );
     let placement = dm.bubble_cache().extra(&id);
     let node = NodeFacts {
-        rect: Rect::from_min_size(origin, Vec2::new(width, placement.map_or(0.0, |p| p.used.y))),
+        rect: Rect::from_min_size(
+            origin,
+            Vec2::new(width, placement.map_or(0.0, |p| p.used.y)),
+        ),
         focus_inside: false,
         // Проигрываемая голосовая волна анимируется.
         animating: is_playing,
     };
-    let decision = dm.bubble_cache().lookup(&id, Some(&key), &feed.facts, &node);
+    let decision = dm
+        .bubble_cache()
+        .lookup(&id, Some(&key), &feed.facts, &node);
 
     if decision == Decision::Replay
         && let Some(place) = placement
@@ -435,11 +445,7 @@ pub fn draw_delivery_status(
 fn text_theme_sig(theme: &VoxyTheme) -> u32 {
     use std::hash::{Hash, Hasher};
     let mut hasher = rustc_hash::FxHasher::default();
-    for color in [
-        theme.text_primary,
-        theme.status_online,
-        theme.accent_light,
-    ] {
+    for color in [theme.text_primary, theme.status_online, theme.accent_light] {
         color.to_array().hash(&mut hasher);
     }
     hasher.finish() as u32
@@ -466,20 +472,27 @@ pub fn render_rich_message_text(
     let text = msg.text.as_str();
     let has_mention = mention::has_mention(text);
 
-    let galley = dm.message_galley(
+    let (galley, cached_spans) = dm.message_galley_with_mentions(
         ui.ctx(),
         msg,
         text_theme_sig(theme),
         ui.available_width(),
-        |wrap, username| {
+        || {
+            if has_mention {
+                Some(mention::find_mentions(text).into())
+            } else {
+                None
+            }
+        },
+        |wrap, username, spans| {
             let my_handle = username.trim().trim_start_matches('@').to_lowercase();
             let style = MentionStyle {
                 plain: message_text_format(theme.text_primary),
                 me: message_text_format(theme.status_online),
                 other: message_text_format(theme.accent_light),
             };
-            let spans = mention::find_mentions(text);
-            mention::build_job(text, &spans, &style, &my_handle, wrap)
+            let spans = spans.unwrap_or(&[]);
+            mention::build_job(text, spans, &style, &my_handle, wrap)
         },
     );
 
@@ -492,10 +505,9 @@ pub fn render_rich_message_text(
     let Some(pointer) = resp.hover_pos() else {
         return;
     };
-    // Разбор упоминаний нужен только пока указатель над сообщением с упоминанием.
-    let spans = mention::find_mentions(text);
+    let spans = cached_spans.as_deref().unwrap_or(&[]);
     let origin = (resp.rect.min - galley.rect.min.to_vec2()).to_vec2();
-    let Some(hit) = mention::span_at(&galley, &spans, pointer.to_vec2() - origin) else {
+    let Some(hit) = mention::span_at(&galley, spans, pointer.to_vec2() - origin) else {
         return;
     };
     let span = &spans[hit];
@@ -510,13 +522,15 @@ pub fn render_rich_message_text(
     }
     if resp.clicked() {
         let handle = span.handle_str(text);
-        let target = if mention::is_literal_me(handle) {
-            dm.auth().profile.username.clone()
-        } else {
-            handle.to_string()
-        };
         let center = span_center(&galley, span, origin);
-        dm.inspect_user_at(&target, Some([center.x, center.y]));
+        if mention::is_literal_me(handle) {
+            let mut own_username = voxy_common::str::StackStr::<64>::new();
+            let _ =
+                std::fmt::Write::write_str(&mut own_username, dm.auth().profile.username.as_str());
+            dm.inspect_user_at(own_username.as_str(), Some([center.x, center.y]));
+        } else {
+            dm.inspect_user_at(handle, Some([center.x, center.y]));
+        }
     }
 }
 
@@ -589,7 +603,7 @@ mod tests {
                     owner: Id::new("feed"),
                     pass: ui.ctx().cumulative_pass_nr(),
                     facts: voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false),
-                    style_sig: bubble_style_sig(theme, ""),
+                    style_sig: bubble_style_sig(theme, 0),
                 };
                 ui.set_max_width(500.0);
                 ui.add_space(*offset);
@@ -657,7 +671,10 @@ mod tests {
         h.frame(tap(rect.center()));
         assert!(h.state.reactions.is_open_for(&h.msg.id), "тап открывает");
         h.frame(tap(rect.center()));
-        assert!(!h.state.reactions.is_open(), "повторный тап по пузырю закрывает");
+        assert!(
+            !h.state.reactions.is_open(),
+            "повторный тап по пузырю закрывает"
+        );
     }
 
     #[test]
@@ -677,7 +694,10 @@ mod tests {
     fn a_right_click_beside_the_bubble_does_nothing() {
         let mut h = Harness::new();
         let rect = h.warm();
-        h.frame(secondary_click(pos2(rect.min.x - 20.0, rect.center().y + 300.0)));
+        h.frame(secondary_click(pos2(
+            rect.min.x - 20.0,
+            rect.center().y + 300.0,
+        )));
         assert!(!h.state.reactions.is_open());
     }
 
@@ -747,7 +767,7 @@ mod tests {
                 owner: Id::new("feed"),
                 pass: ui.ctx().cumulative_pass_nr(),
                 facts: voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false),
-                style_sig: bubble_style_sig(theme, ""),
+                style_sig: bubble_style_sig(theme, 0),
             };
             ui.set_max_width(500.0);
             ui.add_space(*offset);
@@ -767,7 +787,10 @@ mod tests {
         let replayed = shapes_of(&mut h, vec![far()]);
         let after = stats(&mut h);
         assert!(after.replays > before.replays, "кадр воспроизведён из кэша");
-        assert!(replayed == fresh, "геометрия воспроизведения совпадает с отрисовкой");
+        assert!(
+            replayed == fresh,
+            "геометрия воспроизведения совпадает с отрисовкой"
+        );
     }
 
     #[test]
@@ -782,7 +805,10 @@ mod tests {
         let mut reference = Harness::new();
         reference.offset = 57.0;
         let fresh = shapes_of(&mut reference, vec![far()]);
-        assert!(replayed == fresh, "сдвинутая копия совпадает с честной отрисовкой");
+        assert!(
+            replayed == fresh,
+            "сдвинутая копия совпадает с честной отрисовкой"
+        );
     }
 
     #[test]
@@ -794,7 +820,11 @@ mod tests {
         h.msg.text = "другой текст".into();
         h.msg.rev += 1;
         let edited = shapes_of(&mut h, vec![far()]);
-        assert_eq!(stats(&mut h).replays, replays, "новая ревизия — перерисовка");
+        assert_eq!(
+            stats(&mut h).replays,
+            replays,
+            "новая ревизия — перерисовка"
+        );
         let again = shapes_of(&mut h, vec![far()]);
         assert!(again == edited, "новая версия воспроизводится дальше");
         assert!(stats(&mut h).replays > replays);
@@ -813,7 +843,11 @@ mod tests {
         shapes_of(&mut h, vec![far()]);
         let replays = stats(&mut h).replays;
         shapes_of(&mut h, vec![Event::PointerMoved(rect.center())]);
-        assert_eq!(stats(&mut h).replays, replays, "указатель над пузырём — перерисовка");
+        assert_eq!(
+            stats(&mut h).replays,
+            replays,
+            "указатель над пузырём — перерисовка"
+        );
         // Ушёл: один раз перерисовать, затем снова из кэша.
         shapes_of(&mut h, vec![far()]);
         assert_eq!(stats(&mut h).replays, replays);
@@ -848,7 +882,7 @@ mod tests {
                     owner: Id::new("feed"),
                     pass: ui.ctx().cumulative_pass_nr(),
                     facts: voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false),
-                    style_sig: bubble_style_sig(theme, ""),
+                    style_sig: bubble_style_sig(theme, 0),
                 };
                 draw_message_bubble(ui, state, dm, msg, theme, Some(&feed));
             });
@@ -870,4 +904,3 @@ mod tests {
         assert_eq!(stats(&mut h).stores, 0);
     }
 }
-

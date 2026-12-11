@@ -61,7 +61,7 @@ pub fn draw_message_feed(
         owner: ui.id().with(("reactions_owner", ctx_num_id)),
         pass: ui.ctx().cumulative_pass_nr(),
         facts: voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false),
-        style_sig: bubble::bubble_style_sig(theme, &dm.auth().profile.username),
+        style_sig: bubble::bubble_style_sig(theme, dm.auth().username_hash()),
     };
     let mut positions = std::mem::take(&mut frame.positions);
     let mut toggle: Option<(MessageId, ReactionKind)> = None;
@@ -97,9 +97,9 @@ pub fn draw_message_feed(
         for msg in frame.messages() {
             let top_screen = ui.cursor().min.y;
             let top = top_screen - origin;
-            let offscreen = dm
-                .known_height(key, msg.id)
-                .filter(|h| cull && (top_screen + h < viewport.min.y || top_screen > viewport.max.y));
+            let offscreen = dm.known_height(key, msg.id).filter(|h| {
+                cull && (top_screen + h < viewport.min.y || top_screen > viewport.max.y)
+            });
             if let Some(h) = offscreen {
                 ui.allocate_space(Vec2::new(width, (h - item_spacing).max(0.0)));
                 // Как `add_space` в настоящей ленте: занятая область доходит до курсора.
@@ -329,8 +329,12 @@ mod tests {
             .0
         };
         let (full, culled) = (allocs(false), allocs(true));
-        eprintln!("кадр ленты, 60 сообщений: без отсечения {full} аллокаций, с отсечением {culled}");
-        assert!(culled < full, "отсечение не должно увеличивать аллокации: {culled} против {full}");
+        eprintln!(
+            "кадр ленты, 60 сообщений: без отсечения {full} аллокаций, с отсечением {culled}"
+        );
+        assert!(
+            culled < full,
+            "отсечение не должно увеличивать аллокации: {culled} против {full}"
+        );
     }
-
 }

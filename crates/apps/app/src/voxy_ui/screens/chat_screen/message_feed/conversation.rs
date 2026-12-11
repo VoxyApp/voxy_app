@@ -68,14 +68,24 @@ pub fn draw_chat_conversation_pane(
                                 state.narrow_dialog_open = false;
                             }
                         }
+                        let mut ch_header = voxy_common::str::StackStr::<96>::new();
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut ch_header,
+                            format_args!("# {ch_title}"),
+                        );
                         ui.label(
-                            RichText::new(format!("# {ch_title}"))
+                            RichText::new(ch_header.as_str())
                                 .strong()
                                 .size(15.0)
                                 .color(theme.text_highlight),
                         );
+                        let mut srv_header = voxy_common::str::StackStr::<96>::new();
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut srv_header,
+                            format_args!("• {srv_name}"),
+                        );
                         ui.label(
-                            RichText::new(format!("• {srv_name}"))
+                            RichText::new(srv_header.as_str())
                                 .size(12.0)
                                 .color(theme.text_muted),
                         );
@@ -531,15 +541,24 @@ pub fn draw_chat_conversation_pane(
                     let send_btn_w = 86.0;
                     let input_w = (ui.available_width() - send_btn_w - 10.0).max(40.0);
 
+                    let mut placeholder_buf = voxy_common::str::StackStr::<96>::new();
                     let placeholder = if is_server_channel {
-                        format!("Написать в #{ch_title}...")
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut placeholder_buf,
+                            format_args!("Написать в #{ch_title}..."),
+                        );
+                        placeholder_buf.as_str()
                     } else {
-                        "Сообщение или @user для упоминания...".to_string()
+                        "Сообщение или @user для упоминания..."
                     };
 
+                    let mut ch_key_buf = voxy_common::str::StackStr::<32>::new();
                     let draft_ref = if is_server_channel {
-                        let key = format!("channel_{ch_id}");
-                        &mut dm.ui().pane_context_mut(&key).draft
+                        let _ = std::fmt::Write::write_fmt(
+                            &mut ch_key_buf,
+                            format_args!("channel_{ch_id}"),
+                        );
+                        &mut dm.ui().pane_context_mut(ch_key_buf.as_str()).draft
                     } else {
                         dm.chats().chat_drafts.entry(chat_id).or_default()
                     };

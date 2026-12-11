@@ -14,6 +14,9 @@
 //! Ширина переноса округляется до пикселя (egui делает так же), на ключ хранится несколько
 //! ширин (панели разной ширины делят одно сообщение). Память ограничена бюджетом по числу
 //! вершин ([`Galley::num_vertices`]) с вытеснением давно не использованных раскладок.
+//!
+//! Метаданные `M` (например найденные `@mention`-спаны) кэшируются на ревизию ключа и
+//! возвращаются вместе с раскладкой, чтобы их не приходилось пересчитывать на каждом кадре.
 
 use std::hash::Hash;
 use std::sync::Arc;
@@ -40,15 +43,16 @@ struct WidthEntry {
     last_used: u64,
 }
 
-struct Slot {
+struct Slot<M> {
     rev: u32,
     style_gen: u32,
     ppp_bits: u32,
+    meta: M,
     widths: Vec<WidthEntry>,
 }
 
-pub struct GalleyCache<K> {
-    slots: FxHashMap<K, Slot>,
+pub struct GalleyCache<K, M = ()> {
+    slots: FxHashMap<K, Slot<M>>,
     /// Номер кадра: растёт в [`end_frame`](Self::end_frame), служит «часами» для LRU.
     frame: u64,
     budget_vertices: usize,
@@ -59,13 +63,13 @@ pub struct GalleyCache<K> {
 #[inline]
 pub fn quantize_width(width: f32) -> u32 {
     if width.is_finite() {
-        width.round().clamp(0.0, (u32::MAX - 1) as f32) as u32
+        width.round().clamp(0.0, (u32::MAX - 1) as  f32) as u32
     } else {
         u32::MAX
     }
 }
 
-impl<K: Hash + Eq + Copy> GalleyCache<K> {
+impl<K: Hash + Eq + Copy, M> GalleyCache<K, M> {
     /// Бюджет по умолчанию: ~600 тыс. вершин (порядка нескольких МиБ).
     pub const DEFAULT_BUDGET_VERTICES: usize = 600_000;
 
@@ -91,67 +95,6 @@ impl<K: Hash + Eq + Copy> GalleyCache<K> {
         self.slots.is_empty()
     }
 
-    /// Раскладка сообщения. `build(wrap_px)` вызывается только при промахе и должна собрать
-    /// `LayoutJob` с переносом на `wrap_px` (для бесконечной ширины придёт `f32::INFINITY`).
-    pub fn get_or_layout(
-        &mut self,
-        ctx: &Context,
-        key: K,
-        rev: u32,
-        style_gen: u32,
-        wrap_width: f32,
-        build: impl FnOnce(f32) -> LayoutJob,
-    ) -> Arc<Galley> {
-        let ppp_bits = ctx.pixels_per_point().to_bits();
-        let px = quantize_width(wrap_width);
-
-        let slot = self.slots.entry(key).or_insert_with(|| Slot {
-            rev,
-            style_gen,
-            ppp_bits,
-            widths: Vec::new(),
-        });
-
-        if slot.rev != rev || slot.style_gen != style_gen || slot.ppp_bits != ppp_bits {
-            for w in slot.widths.drain(..) {
-                self.stats.vertices = self.stats.vertices.saturating_sub(w.galley.num_vertices);
-            }
-            slot.rev = rev;
-            slot.style_gen = style_gen;
-            slot.ppp_bits = ppp_bits;
-        }
-
-        if let Some(w) = slot.widths.iter_mut().find(|w| w.px == px) {
-            w.last_used = self.frame;
-            self.stats.hits += 1;
-            return Arc::clone(&w.galley);
-        }
-
-        let wrap = if px == u32::MAX { f32::INFINITY } else { px as f32 };
-        let galley = ctx.fonts_mut(|f| f.layout_job(build(wrap)));
-        self.stats.misses += 1;
-
-        if slot.widths.len() >= MAX_WIDTHS_PER_KEY
-            && let Some(oldest) = slot
-                .widths
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, w)| w.last_used)
-                .map(|(i, _)| i)
-        {
-            let gone = slot.widths.swap_remove(oldest);
-            self.stats.vertices = self.stats.vertices.saturating_sub(gone.galley.num_vertices);
-            self.stats.evictions += 1;
-        }
-        self.stats.vertices += galley.num_vertices;
-        slot.widths.push(WidthEntry {
-            px,
-            galley: Arc::clone(&galley),
-            last_used: self.frame,
-        });
-        galley
-    }
-
     /// Сообщение изменилось или выгружено из памяти: забыть все его раскладки.
     pub fn invalidate(&mut self, key: &K) {
         if let Some(slot) = self.slots.remove(key) {
@@ -167,7 +110,11 @@ impl<K: Hash + Eq + Copy> GalleyCache<K> {
         self.slots.retain(|k, slot| {
             let keep = keep(k);
             if !keep {
-                freed += slot.widths.iter().map(|w| w.galley.num_vertices).sum::<usize>();
+                freed += slot
+                    .widths
+                    .iter()
+                    .map(|w| w.galley.num_vertices)
+                    .sum::<usize>();
             }
             keep
         });
@@ -213,7 +160,110 @@ impl<K: Hash + Eq + Copy> GalleyCache<K> {
     }
 }
 
-impl<K: Hash + Eq + Copy> Default for GalleyCache<K> {
+impl<K: Hash + Eq + Copy> GalleyCache<K, ()> {
+    /// Раскладка сообщения. `build(wrap_px)` вызывается только при промахе и должна собрать
+    /// `LayoutJob` с переносом на `wrap_px` (для бесконечной ширины придёт `f32::INFINITY`).
+    pub fn get_or_layout(
+        &mut self,
+        ctx: &Context,
+        key: K,
+        rev: u32,
+        style_gen: u32,
+        wrap_width: f32,
+        build: impl FnOnce(f32) -> LayoutJob,
+    ) -> Arc<Galley> {
+        let (galley, ()) = self.get_or_layout_with_meta(
+            ctx,
+            key,
+            rev,
+            style_gen,
+            wrap_width,
+            || (),
+            |wrap, ()| build(wrap),
+        );
+        galley
+    }
+}
+
+impl<K: Hash + Eq + Copy, M: Clone + Default> GalleyCache<K, M> {
+    /// Раскладка сообщения вместе с кэшированными метаданными (например, `Option<Arc<[MentionSpan]>>`),
+    /// которые пересчитываются только при новой ревизии `rev` или первом обращении к ключу.
+    pub fn get_or_layout_with_meta(
+        &mut self,
+        ctx: &Context,
+        key: K,
+        rev: u32,
+        style_gen: u32,
+        wrap_width: f32,
+        build_meta: impl FnOnce() -> M,
+        build_job: impl FnOnce(f32, &M) -> LayoutJob,
+    ) -> (Arc<Galley>, M) {
+        let ppp_bits = ctx.pixels_per_point().to_bits();
+        let px = quantize_width(wrap_width);
+
+        let mut is_new = false;
+        let slot = self.slots.entry(key).or_insert_with(|| {
+            is_new = true;
+            Slot {
+                rev,
+                style_gen,
+                ppp_bits,
+                meta: M::default(),
+                widths: Vec::new(),
+            }
+        });
+
+        let rev_changed = is_new || slot.rev != rev;
+        if rev_changed {
+            slot.meta = build_meta();
+        }
+
+        if rev_changed || slot.style_gen != style_gen || slot.ppp_bits != ppp_bits {
+            for w in slot.widths.drain(..) {
+                self.stats.vertices = self.stats.vertices.saturating_sub(w.galley.num_vertices);
+            }
+            slot.rev = rev;
+            slot.style_gen = style_gen;
+            slot.ppp_bits = ppp_bits;
+        }
+
+        if let Some(w) = slot.widths.iter_mut().find(|w| w.px == px) {
+            w.last_used = self.frame;
+            self.stats.hits += 1;
+            return (Arc::clone(&w.galley), slot.meta.clone());
+        }
+
+        let wrap = if px == u32::MAX {
+            f32::INFINITY
+        } else {
+            px as f32
+        };
+        let galley = ctx.fonts_mut(|f| f.layout_job(build_job(wrap, &slot.meta)));
+        self.stats.misses += 1;
+
+        if slot.widths.len() >= MAX_WIDTHS_PER_KEY
+            && let Some(oldest) = slot
+                .widths
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, w)| w.last_used)
+                .map(|(i, _)| i)
+        {
+            let gone = slot.widths.swap_remove(oldest);
+            self.stats.vertices = self.stats.vertices.saturating_sub(gone.galley.num_vertices);
+            self.stats.evictions += 1;
+        }
+        self.stats.vertices += galley.num_vertices;
+        slot.widths.push(WidthEntry {
+            px,
+            galley: Arc::clone(&galley),
+            last_used: self.frame,
+        });
+        (galley, slot.meta.clone())
+    }
+}
+
+impl<K: Hash + Eq + Copy, M> Default for GalleyCache<K, M> {
     fn default() -> Self {
         Self::new(Self::DEFAULT_BUDGET_VERTICES)
     }
@@ -255,7 +305,9 @@ mod tests {
             std::hint::black_box(Box::new(1u64));
         });
         if probe.0 == 0 {
-            eprintln!("счётчик аллокаций не подключён в этом тестовом бинарнике — проверка пропущена");
+            eprintln!(
+                "счётчик аллокаций не подключён в этом тестовом бинарнике — проверка пропущена"
+            );
             f();
             return None;
         }
@@ -408,7 +460,11 @@ mod tests {
                 std::hint::black_box(g);
             });
             if let Some((allocs, bytes)) = result {
-                assert_eq!((allocs, bytes), (0, 0), "попадание в кэш не должно аллоцировать");
+                assert_eq!(
+                    (allocs, bytes),
+                    (0, 0),
+                    "попадание в кэш не должно аллоцировать"
+                );
             }
         });
     }

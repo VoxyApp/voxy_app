@@ -42,7 +42,10 @@ pub struct DataManager {
     ui_store: UiStore,
     message_view_store: MessageViewStore,
     /// Раскладки текста сообщений: попадание — без сборки `LayoutJob` и без аллокаций.
-    text_cache: GalleyCache<MessageId>,
+    text_cache: GalleyCache<
+        MessageId,
+        Option<std::sync::Arc<[voxy_common::components::text::mention::MentionSpan]>>,
+    >,
     /// Готовая геометрия пузырей неизменившихся сообщений.
     bubble_cache: crate::voxy_ui::data::bubble_cache::BubbleCache,
 }
@@ -1074,9 +1077,44 @@ impl DataManager {
         &mut self.bubble_cache
     }
 
-    /// Раскладка текста сообщения из кэша. `theme_sig` — подпись цветов темы; к ключу стиля
-    /// добавляется имя пользователя (от него зависит, какие упоминания «мои»). `build` вызывается
-    /// только при промахе и получает ширину переноса и имя пользователя.
+    /// Раскладка текста сообщения из кэша вместе со срезом найденных `@mention` (если есть).
+    /// `build_mentions` вызывается только при новой ревизии `msg.rev`, `build` — только при промахе по ширине/стилю.
+    pub fn message_galley_with_mentions(
+        &mut self,
+        ctx: &egui::Context,
+        msg: &ChatMessageItem,
+        theme_sig: u32,
+        wrap_width: f32,
+        build_mentions: impl FnOnce() -> Option<
+            std::sync::Arc<[voxy_common::components::text::mention::MentionSpan]>,
+        >,
+        build: impl FnOnce(
+            f32,
+            &str,
+            Option<&[voxy_common::components::text::mention::MentionSpan]>,
+        ) -> egui::text::LayoutJob,
+    ) -> (
+        std::sync::Arc<egui::Galley>,
+        Option<std::sync::Arc<[voxy_common::components::text::mention::MentionSpan]>>,
+    ) {
+        let style_gen = theme_sig ^ self.auth_store.username_hash();
+        let Self {
+            text_cache,
+            auth_store,
+            ..
+        } = self;
+        text_cache.get_or_layout_with_meta(
+            ctx,
+            msg.id,
+            msg.rev,
+            style_gen,
+            wrap_width,
+            build_mentions,
+            |wrap, spans| build(wrap, &auth_store.profile.username, spans.as_deref()),
+        )
+    }
+
+    /// Раскладка текста сообщения из кэша (совместимость со старым вызовом без возврата spans).
     pub fn message_galley(
         &mut self,
         ctx: &egui::Context,
@@ -1085,15 +1123,15 @@ impl DataManager {
         wrap_width: f32,
         build: impl FnOnce(f32, &str) -> egui::text::LayoutJob,
     ) -> std::sync::Arc<egui::Galley> {
-        let style_gen = theme_sig ^ self.auth_store.username_hash();
-        let Self {
-            text_cache,
-            auth_store,
-            ..
-        } = self;
-        text_cache.get_or_layout(ctx, msg.id, msg.rev, style_gen, wrap_width, |wrap| {
-            build(wrap, &auth_store.profile.username)
-        })
+        let (galley, _) = self.message_galley_with_mentions(
+            ctx,
+            msg,
+            theme_sig,
+            wrap_width,
+            || None,
+            |wrap, username, _| build(wrap, username),
+        );
+        galley
     }
 
     /// Измеренная высота строки сообщения (для отсечения невидимых пузырей).
