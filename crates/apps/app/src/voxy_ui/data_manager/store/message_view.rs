@@ -869,13 +869,37 @@ impl MessageViewStore {
         }
         view.scroll_to = scroll_to;
         view.content_width = content_w;
-        view.offset_eff = Some(scroll_to.unwrap_or(offset));
-        view.anchor = outcome.anchor;
+        let eff_offset = scroll_to.unwrap_or(offset);
+        view.offset_eff = Some(eff_offset);
+
         let items = view
             .seg
             .and_then(|(k, _)| master.and_then(|m| m.segment(k)))
             .map(|s| s.items());
-        view.anchor_model_y = match (outcome.anchor, items) {
+
+        // Если ни одно сообщение из текущих 3 окон не попало в видимую область
+        // [eff_offset, eff_offset + viewport_h] (резкий прыжок скроллбаром в пустой спейсер),
+        // сразу перенацеливаем якорь по `eff_offset` во всём загруженном сегменте.
+        let any_window_visible = positions
+            .iter()
+            .any(|&(_, top, bottom)| bottom >= eff_offset && top <= eff_offset + viewport_h);
+        let mut jumped_window = false;
+        let resolved_anchor = if !any_window_visible && let Some(items) = items {
+            let local_y = (eff_offset + viewport_h * 0.5 - view.fake_above_px).max(0.0);
+            item_index_at_y(items, &view.heights, local_y)
+                .and_then(|idx| items.get_index(idx).map(|(&id, _)| id))
+                .inspect(|_| {
+                    view.view.invalidate();
+                    view.cached_layout = None;
+                    jumped_window = true;
+                })
+                .or(outcome.anchor)
+        } else {
+            outcome.anchor
+        };
+
+        view.anchor = resolved_anchor;
+        view.anchor_model_y = match (resolved_anchor, items) {
             (Some(id), Some(items)) if !at_bottom => items.get_index_of(&id).map(|idx| {
                 (
                     id,
@@ -886,7 +910,7 @@ impl MessageViewStore {
         };
         positions.clear();
         view.positions = positions;
-        scroll_to.is_some()
+        scroll_to.is_some() || jumped_window
     }
 
     pub fn push_message(
@@ -1189,6 +1213,26 @@ impl MessageViewStore {
         });
         self.invalidate_views(conv);
     }
+}
+
+fn item_index_at_y(
+    items: &indexmap::IndexMap<MessageId, Arc<ChatMessageItem>>,
+    heights: &crate::voxy_ui::messages::HeightCache<MessageId>,
+    local_y: f32,
+) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let target = local_y.max(0.0);
+    let mut acc = 0.0;
+    for (idx, (id, _)) in items.iter().enumerate() {
+        let h = heights.known_height(id).unwrap_or_else(|| heights.avg());
+        if acc + h >= target {
+            return Some(idx);
+        }
+        acc += h;
+    }
+    Some(items.len() - 1)
 }
 
 /// Сегмент, в котором вью рисует ленту: с её якорем, иначе хвост беседы, иначе любой.

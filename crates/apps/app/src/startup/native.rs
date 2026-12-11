@@ -7,8 +7,11 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) fn run() -> app::Result<()> {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("debug,sqlx::query=warn"));
+
     tracing_subscriber::fmt()
-        .with_env_filter("debug")
+        .with_env_filter(filter)
         .without_time()
         .try_init()
         .map_err(|error| io::Error::other(error.to_string()))?;
