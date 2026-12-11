@@ -3,7 +3,6 @@ use super::cache::Cache;
 use super::{After, Before, MessageServer, Page, SendAck, SendMessage};
 use crate::storage::MessageCache;
 
-
 #[derive(Debug)]
 pub struct FakeMessageServer {
     cache: Cache,
@@ -37,12 +36,18 @@ impl MessageServer for FakeMessageServer {
     }
 
     async fn before(&mut self, request: Before) -> Result<Page, String> {
-        tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(
+            super::storage::network_latency_ms(),
+        ))
+        .await;
         super::storage::history(&mut self.cache, request).await
     }
 
     async fn after(&mut self, request: After) -> Result<Page, String> {
-        tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(
+            super::storage::network_latency_ms(),
+        ))
+        .await;
         super::storage::history_after(&mut self.cache, request).await
     }
 }

@@ -7,6 +7,18 @@ use lib_protocol::identifiers::IdUuid;
 use lib_utils::runtime::MaybeSend;
 use std::future::Future;
 
+/// Эмуляция сетевой задержки fake-сервера (мс): `VOXY_MESSAGE_SERVER_LATENCY_MS`, иначе 150.
+/// Читается один раз на запуск; hit-путь истории её не платит.
+pub(crate) fn network_latency_ms() -> u64 {
+    static LATENCY: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        std::env::var("SERVER_LATENCY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(150)
+    });
+    *LATENCY
+}
+
 pub(crate) trait MessageStorage: MaybeSend {
     type RecoveryCursor: Default + MaybeSend;
 
@@ -186,6 +198,18 @@ pub(crate) async fn history<C: MessageStorage>(
             .ok_or("sequence exhausted")?,
     };
     let start = (end - i64::from(PAGE_SIZE)).max(1);
+    let complete = existing.len() == (end - start) as usize
+        && existing
+            .iter()
+            .enumerate()
+            .all(|(i, m)| m.sequence == start + i as i64);
+    if complete && request.cursor.is_some() {
+        return Ok(Page {
+            messages: existing,
+            has_older: start > 1,
+            has_newer: true,
+        });
+    }
     let mut generated = Vec::new();
     let mut rng = SimpleRng::new();
     for sequence in start..end {
@@ -269,9 +293,10 @@ pub(crate) async fn load_after<C: MessageStorage, S: MessageServer>(
 pub(crate) fn validate_after_page(request: After, page: &Page) -> Result<(), String> {
     let floor = request.cursor.sequence;
     if page.messages.len() > PAGE_SIZE as usize
-        || page.messages.iter().any(|m| {
-            m.sequence <= floor || m.version != PAYLOAD_VERSION || m.revision <= 0
-        })
+        || page
+            .messages
+            .iter()
+            .any(|m| m.sequence <= floor || m.version != PAYLOAD_VERSION || m.revision <= 0)
         || page
             .messages
             .windows(2)
@@ -288,8 +313,8 @@ pub(crate) async fn history_after<C: MessageStorage>(
     cache: &mut C,
     request: After,
 ) -> Result<Page, String> {
-    use super::generator::{SimpleRng, mock_message};
     use super::LATEST_SEQUENCE;
+    use super::generator::{SimpleRng, mock_message};
     use lib_protocol::identifiers::MessageId;
     if request.cursor.sequence <= 0 {
         return Err("invalid history cursor".into());
@@ -313,6 +338,18 @@ pub(crate) async fn history_after<C: MessageStorage>(
     }
     let end = (start + i64::from(PAGE_SIZE)).min(latest + 1);
     let existing = cache.after(request).await?;
+    let complete = existing.len() == (end - start) as usize
+        && existing
+            .iter()
+            .enumerate()
+            .all(|(i, m)| m.sequence == start + i as i64);
+    if complete {
+        return Ok(Page {
+            messages: existing,
+            has_older: true,
+            has_newer: end <= latest,
+        });
+    }
     let mut generated = Vec::new();
     let mut rng = SimpleRng::new();
     for sequence in start..end {

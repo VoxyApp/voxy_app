@@ -2,8 +2,8 @@
 //! Scope is intentionally demo-only: tenant/account are both [1; 16], not auth.
 use super::storage::{self, MessageStorage};
 use super::{
-    After, Before, ConversationId, Cursor, LATEST_SEQUENCE, MessageDto, PAGE_SIZE, PAYLOAD_VERSION, Page,
-    PendingMessage, SendAck, SendMessage,
+    After, Before, ConversationId, Cursor, LATEST_SEQUENCE, MessageDto, PAGE_SIZE, PAYLOAD_VERSION,
+    Page, PendingMessage, SendAck, SendMessage,
 };
 use lib_protocol::{
     codec,
@@ -361,12 +361,18 @@ impl FakeMessageServer {
     }
 
     pub async fn before(&mut self, request: Before) -> Result<Page, String> {
-        indexed_db::delay(75).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(
+            crate::message_server::storage::network_latency_ms(),
+        ))
+        .await;
         storage::history(&mut self.database, request).await
     }
 
     pub async fn after(&mut self, request: After) -> Result<Page, String> {
-        indexed_db::delay(75).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(
+            crate::message_server::storage::network_latency_ms(),
+        ))
+        .await;
         storage::history_after(&mut self.database, request).await
     }
 }
