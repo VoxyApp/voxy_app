@@ -45,7 +45,7 @@ impl VideoView {
 
     /// `true` — уже есть `VideoStream` (writer запущен).
     /// `false` — виджет ещё не подключён к шине.
-    pub fn is_attached(&self) -> bool {
+    pub const fn is_attached(&self) -> bool {
         self._writer.is_some()
     }
 

@@ -36,6 +36,12 @@ pub struct ScreenUiState {
     dragging_live_idx: Option<usize>,
 }
 
+impl ScreenUiState {
+    pub fn is_active(&self) -> bool {
+        !matches!(self.phase, Phase::Idle) || !self.previews.is_empty() || !self.live.is_empty()
+    }
+}
+
 enum Phase {
     Idle,
     /// Wayland: портал открыт, ждём `take_screen_stream`.

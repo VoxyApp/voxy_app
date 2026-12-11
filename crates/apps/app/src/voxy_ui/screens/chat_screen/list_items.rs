@@ -281,14 +281,14 @@ pub fn show_chat_row(
             );
         }
 
-        if chat.is_typing {
-            let t = ui.input(|i| i.time) as f32;
-            let dot_count = ((t * 2.5) as usize % 3) + 1;
-            let animated_label = format!("печатает{}", ".".repeat(dot_count));
+        let now = ui.input(|i| i.time);
+        if chat.is_typing_at(now) {
+            const TYPING_FRAMES: [&str; 3] = ["печатает.", "печатает..", "печатает..."];
+            let idx = ((now * 2.5) as usize) % TYPING_FRAMES.len();
             painter.text(
                 Pos2::new(text_x, bot_y - 3.0),
                 Align2::LEFT_CENTER,
-                animated_label,
+                TYPING_FRAMES[idx],
                 FontId::proportional(13.0),
                 theme.accent_muted,
             );

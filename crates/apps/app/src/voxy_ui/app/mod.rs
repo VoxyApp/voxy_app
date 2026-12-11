@@ -330,21 +330,26 @@ impl VoxyApp {
 
         self.media.poll();
 
-        // РўРёРє РїР»РµРµСЂР° (Р°РІС‚РѕРїСЂРѕРіСЂРµСЃСЃ РїСЂРё playing)
+        // Тик плеера (автопрогресс при playing)
         let dt = ctx.input(|i| i.stable_dt).max(0.0).min(0.1) as f64;
         self.state.player.tick(dt);
 
         #[cfg(not(target_arch = "wasm32"))]
-        self.state.camera.tick(ctx);
+        if self.media.camera_is_connected() || self.state.camera.is_active() {
+            self.state.camera.tick(ctx);
+        }
         #[cfg(target_os = "linux")]
-        self.state.screen.tick(ctx, &mut self.media);
+        if self.media.screen_is_connected() || self.state.screen.is_active() {
+            self.state.screen.tick(ctx, &mut self.media);
+        }
 
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(stream) = self.media.take_camera_stream() {
             self.state.camera.attach(ctx, stream);
         }
 
-        let has_typing = self.state.data.chats().chats.iter().any(|c| c.is_typing);
+        let now_s = ctx.input(|i| i.time);
+        let earliest_typing_deadline = self.state.data.sweep_typing_deadlines(now_s);
         let has_loading =
             !self.state.data.is_logged_in() && self.state.auth_screen == AppScreen::Loading;
         let has_voice_play = self.state.chats.playing_voice_msg_id.is_some();
@@ -357,27 +362,35 @@ impl VoxyApp {
             .map(|p| matches!(p.kind, crate::voxy_ui::PreviewMediaKind::Video) && p.video_playing)
             .unwrap_or(false);
         let has_call = self.state.data.call_active();
-        let now_s = ctx.input(|i| i.time);
-        let top_bar_timer = now_s <= self.state.top_bar_visible_until;
+        let top_bar_rem = self.state.top_bar_visible_until - now_s;
 
-        if has_typing
-            || has_loading
-            || has_voice_play
-            || has_video_play
-            || has_call
-            || top_bar_timer
-        {
+        if has_loading || has_voice_play || has_video_play || has_call {
             ctx.request_repaint();
+        } else {
+            let mut next_wake: Option<f64> = None;
+            if self.state.chats.has_visible_typing {
+                // Анимации точек «печатает...» достаточно 4 FPS вместо полного рендера на 60+ FPS.
+                next_wake = Some(0.25);
+            }
+            if let Some(deadline) = earliest_typing_deadline {
+                let rem = (deadline - now_s).max(0.0);
+                next_wake = Some(next_wake.map_or(rem, |w| w.min(rem)));
+            }
+            if top_bar_rem > 0.0 {
+                next_wake = Some(next_wake.map_or(top_bar_rem, |w| w.min(top_bar_rem)));
+            }
+            if let Some(delay_secs) = next_wake {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay_secs));
+            }
         }
     }
 
     pub fn draw_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let (screen_w, now_secs, hover_top_y) = ui.input(|i| {
+        let (screen_w, now_secs) = ui.input(|i| {
             let w = i.raw.screen_rect.map(|r| r.width()).unwrap_or(1280.0);
             let t = i.time;
-            let hy = i.pointer.hover_pos().map(|p| p.y).unwrap_or(9999.0);
-            (w, t, hy)
+            (w, t)
         });
 
         if !self.state.data.is_logged_in() {
@@ -438,7 +451,7 @@ impl VoxyApp {
         self.process_pending_nav(screen_w, now_secs);
 
         {
-            let _ = (hover_top_y, now_secs);
+            let _ = now_secs;
             egui::Panel::top("top_menu").show(ui, |ui| {
                 ui.add_enabled_ui(!has_modal, |ui| {
                     egui::MenuBar::new().ui(ui, |ui| {
@@ -615,6 +628,8 @@ impl VoxyApp {
                     self.state.ui_kit.ui(ui);
                     return;
                 }
+
+                self.state.chats.has_visible_typing = false;
 
                 voxy_common::alloc_scope!("dock::show_dock");
                 let mut env_state = registry::AppEnvState {

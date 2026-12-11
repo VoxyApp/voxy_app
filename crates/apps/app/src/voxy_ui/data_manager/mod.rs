@@ -284,7 +284,7 @@ impl Default for DataManager {
                     initials: None,
                     sender_prefix: None,
                     preview_text: "Приложила демо-запись интерфейса".into(),
-                    is_typing: false,
+                    typing_until: None,
                     timestamp: "14:34".into(),
                     online: true,
                     pinned: true,
@@ -302,7 +302,7 @@ impl Default for DataManager {
                     initials: Some("КД".into()),
                     sender_prefix: Some("Кирилл:".into()),
                     preview_text: "Обновил дизайн-токены и сетку".into(),
-                    is_typing: false,
+                    typing_until: None,
                     timestamp: "11:20".into(),
                     online: true,
                     pinned: true,
@@ -351,7 +351,7 @@ impl Default for DataManager {
                     initials: Some("#".into()),
                     sender_prefix: None,
                     preview_text: "Вы: Собрали билд 0.2.4, тестируем звук".into(),
-                    is_typing: false,
+                    typing_until: None,
                     timestamp: "Вчера".into(),
                     online: false,
                     pinned: false,
@@ -383,8 +383,8 @@ impl Default for DataManager {
                     title: "Макс Ковалёв".into(),
                     initials: None,
                     sender_prefix: None,
-                    preview_text: "печатает".into(),
-                    is_typing: true,
+                    preview_text: "Созвонимся после обеда?".into(),
+                    typing_until: None,
                     timestamp: "12:05".into(),
                     online: true,
                     pinned: false,
@@ -788,6 +788,22 @@ impl DataManager {
         self.inspect_user_at(handle_or_name, None);
     }
 
+    /// Сбрасывает истёкшие дедлайны `typing_until` и возвращает ближайшее время истечения
+    /// среди оставшихся активных индикаторов (если они есть).
+    pub fn sweep_typing_deadlines(&mut self, now: f64) -> Option<f64> {
+        let mut earliest: Option<f64> = None;
+        for chat in &mut self.chat_store.chats {
+            if let Some(until) = chat.typing_until {
+                if now >= until {
+                    chat.typing_until = None;
+                } else {
+                    earliest = Some(earliest.map_or(until, |e| e.min(until)));
+                }
+            }
+        }
+        earliest
+    }
+
     pub fn inspect_user_at(&mut self, handle_or_name: &str, anchor: Option<[f32; 2]>) {
         let clean = handle_or_name.trim().trim_start_matches('@').to_lowercase();
         let is_self_user = clean == "me"
@@ -897,7 +913,7 @@ impl DataManager {
                 initials: Some("ИЗ".into()),
                 sender_prefix: None,
                 preview_text: "Личные заметки, черновики и важные ссылки".into(),
-                is_typing: false,
+                typing_until: None,
                 timestamp: "Сейчас".into(),
                 online: true,
                 pinned: true,
@@ -966,7 +982,7 @@ impl DataManager {
             initials: Some(init_str.clone()),
             sender_prefix: None,
             preview_text: "Новый личный диалог".into(),
-            is_typing: false,
+            typing_until: None,
             timestamp: "Сейчас".into(),
             online: true,
             pinned: false,

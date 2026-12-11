@@ -600,8 +600,9 @@ pub fn draw_chat_conversation_pane(
                 }
 
                 if !is_server_channel {
+                    let now = ui.input(|i| i.time);
                     if let Some(chat) = dm.chats().chats.iter_mut().find(|c| c.id == chat_id) {
-                        if !chat.is_typing {
+                        if !chat.is_typing_at(now) {
                             // Preview and the immutable send record independently own this text.
                             chat.preview_text = text.clone();
                         }

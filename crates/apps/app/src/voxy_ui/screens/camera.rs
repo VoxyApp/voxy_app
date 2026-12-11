@@ -16,6 +16,10 @@ impl CameraUiState {
         }
     }
 
+    pub fn is_active(&self) -> bool {
+        self.view.is_attached() || self.view.has_texture()
+    }
+
     pub fn attach(&mut self, ctx: &egui::Context, stream: VideoStream) {
         self.view.attach(ctx, stream);
     }

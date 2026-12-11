@@ -109,6 +109,8 @@ pub struct ChatsScreenState {
     pub draft_message: String,
     pub playing_voice_msg_id: Option<MessageId>,
     pub open_settings_requested: bool,
+    /// Выставляется при отрисовке видимых карточек/шапок чатов, если индикатор набора активен.
+    pub has_visible_typing: bool,
     pub requested_search_context: Option<SearchContext>,
     pub open_group_profile_id: Option<u64>,
     pub start_call_for_chat: Option<(u64, String)>,
@@ -142,6 +144,7 @@ impl Default for ChatsScreenState {
             start_call_for_chat: None,
             start_server_call: None,
             open_call_screen_requested: false,
+            has_visible_typing: false,
             open_chat_from_mention: None,
             reset_call_requested: false,
             reactions: Default::default(),

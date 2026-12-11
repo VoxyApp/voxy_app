@@ -278,7 +278,8 @@ pub struct ChatPreview {
     pub initials: Option<String>,
     pub sender_prefix: Option<String>,
     pub preview_text: String,
-    pub is_typing: bool,
+    /// Момент времени (`ctx.input(|i| i.time)`), до которого активен индикатор набора.
+    pub typing_until: Option<f64>,
     pub timestamp: String,
     pub online: bool,
     pub pinned: bool,
@@ -289,6 +290,26 @@ pub struct ChatPreview {
     pub is_group: bool,
     pub description: String,
     pub members: Vec<GroupMember>,
+}
+
+impl ChatPreview {
+    #[inline]
+    pub const fn is_typing_at(&self, now: f64) -> bool {
+        match self.typing_until {
+            Some(until) if now < until => true,
+            _ => false,
+        }
+    }
+
+    #[inline]
+    pub const fn set_typing_for(&mut self, now: f64, duration_secs: f64) {
+        self.typing_until = Some(now + duration_secs.max(0.0));
+    }
+
+    #[inline]
+    pub const fn clear_typing(&mut self) {
+        self.typing_until = None;
+    }
 }
 
 #[derive(Clone, Debug, Default)]

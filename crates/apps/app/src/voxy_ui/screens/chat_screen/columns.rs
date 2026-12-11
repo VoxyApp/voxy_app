@@ -85,6 +85,7 @@ pub fn show_chat_list_column(
                 let mut clicked_id = None;
 
                 let active_filter = state.active_filter;
+                let selected_id = state.selected_chat_id;
                 let chats = &dm.chats().chats;
                 let matches_filter = |c: &&ChatPreview| match active_filter {
                     ChatTab::All => true,
@@ -98,16 +99,15 @@ pub fn show_chat_list_column(
                     .peekable();
                 let mut had_pinned = false;
 
+                let now = ui.input(|i| i.time);
                 for chat in pinned {
                     had_pinned = true;
-                    if super::list_items::show_chat_row(
-                        ui,
-                        chat,
-                        state.selected_chat_id == Some(chat.id),
-                        theme,
-                    )
-                    .clicked()
-                    {
+                    let selected = selected_id == Some(chat.id);
+                    let resp = super::list_items::show_chat_row(ui, chat, selected, theme);
+                    if chat.is_typing_at(now) && ui.is_rect_visible(resp.rect) {
+                        state.has_visible_typing = true;
+                    }
+                    if resp.clicked() {
                         clicked_id = Some(chat.id);
                     }
                 }
@@ -121,14 +121,12 @@ pub fn show_chat_list_column(
                 }
 
                 for chat in regular {
-                    if super::list_items::show_chat_row(
-                        ui,
-                        chat,
-                        state.selected_chat_id == Some(chat.id),
-                        theme,
-                    )
-                    .clicked()
-                    {
+                    let selected = selected_id == Some(chat.id);
+                    let resp = super::list_items::show_chat_row(ui, chat, selected, theme);
+                    if chat.is_typing_at(now) && ui.is_rect_visible(resp.rect) {
+                        state.has_visible_typing = true;
+                    }
+                    if resp.clicked() {
                         clicked_id = Some(chat.id);
                     }
                 }
@@ -695,6 +693,7 @@ pub fn show_active_dialog_column(
         return;
     };
 
+    let now = ui.input(|i| i.time);
     let active_chat_info = dm.chats().chats.iter().find(|c| c.id == chat_id).cloned();
     let title = active_chat_info
         .as_ref()
@@ -703,8 +702,11 @@ pub fn show_active_dialog_column(
     let is_online = active_chat_info.as_ref().map(|c| c.online).unwrap_or(false);
     let is_typing = active_chat_info
         .as_ref()
-        .map(|c| c.is_typing)
+        .map(|c| c.is_typing_at(now))
         .unwrap_or(false);
+    if is_typing {
+        state.has_visible_typing = true;
+    }
     let is_group = active_chat_info
         .as_ref()
         .map(|c| c.is_group)
