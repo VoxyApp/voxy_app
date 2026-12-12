@@ -229,13 +229,29 @@ struct Panel {
 /// Карточка панели: фон и тонкая обводка. Одинакова для всех панелей и вкладок.
 fn paint_card(ui: &Ui, rect: Rect, radius: u8) {
     let widgets = &ui.style().visuals.widgets.noninteractive;
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(radius), widgets.bg_fill);
+    let round = CornerRadius::same(radius);
+    ui.painter().rect_filled(rect, round, widgets.bg_fill);
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(radius),
+        round,
         Stroke::new(1.0, widgets.bg_stroke.color),
         StrokeKind::Inside,
+    );
+    // Блик по верхней кромке и тень по нижней: карточка «приподнята» над фоном.
+    let r = f32::from(radius);
+    ui.painter().line_segment(
+        [
+            rect.left_top() + Vec2::new(r, 1.5),
+            rect.right_top() + Vec2::new(-r, 1.5),
+        ],
+        Stroke::new(1.0, Color32::from_white_alpha(20)),
+    );
+    ui.painter().line_segment(
+        [
+            rect.left_bottom() + Vec2::new(r, -1.5),
+            rect.right_bottom() + Vec2::new(-r, -1.5),
+        ],
+        Stroke::new(1.0, Color32::from_black_alpha(70)),
     );
 }
 

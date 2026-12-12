@@ -38,7 +38,6 @@ pub fn draw_chat_conversation_pane(
     let sep_h: f32 = 8.0;
     let input_h: f32 = 34.0;
     let bottom_gap: f32 = 4.0;
-    let content_h = (usable_h - header_h - sep_h - input_h - bottom_gap).max(40.0);
 
     let pane_full_rect = ui.max_rect();
     dm.ui().active_dialog_rect = Some([
@@ -63,6 +62,11 @@ pub fn draw_chat_conversation_pane(
             ui.set_width(inner_w);
             ui.set_min_height(usable_h);
             ui.set_max_height(usable_h);
+            // Высоты блоков считаются точно: вертикальных зазоров между ними нет, иначе их сумма
+            // выходила за панель и срезала поле ввода. Горизонтальный зазор строк (кнопки шапки,
+            // «+» и поле) задаём сами: от родителя он приходит нулевым.
+            let feed_spacing = ui.spacing().item_spacing;
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
 
             // 1. Header
             {
@@ -74,6 +78,7 @@ pub fn draw_chat_conversation_pane(
                     ui.id().with("dialog_header_handle"),
                     Sense::drag(),
                 );
+                voxy_dock::paint_grip(ui, rect, handle.hovered() || handle.dragged());
                 if is_narrow {
                     state.list_header_handle = Some(handle);
                 } else {
@@ -306,7 +311,10 @@ pub fn draw_chat_conversation_pane(
                 0.0
             };
 
-            let scroll_h = (content_h - staged_total_h - picker_total_h).max(20.0);
+            // Сначала резервируем всё, что рисуется под сообщениями (поле ввода, вложения, зазор), и
+            // только остаток отдаём ленте: поле ввода больше не обрезается снизу.
+            let reserved_below = staged_total_h + picker_total_h + bottom_gap + input_h;
+            let scroll_h = (ui.available_height() - reserved_below).max(20.0);
 
             let mut submitted_text: Option<String> = None;
 
@@ -315,6 +323,7 @@ pub fn draw_chat_conversation_pane(
                 Vec2::new(inner_w, scroll_h),
                 Layout::top_down(Align::Min),
                 |ui| {
+                    ui.spacing_mut().item_spacing = feed_spacing;
                     let conv = if is_server_channel {
                         ConvKey::Channel {
                             server_idx: srv_idx,
@@ -544,6 +553,7 @@ pub fn draw_chat_conversation_pane(
                 Vec2::new(inner_w, input_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     let plus_btn = if is_picker_here {
                         VoxyButton::new("+").primary().icon()
                     } else {
@@ -559,9 +569,8 @@ pub fn draw_chat_conversation_pane(
                         }
                     }
 
-                    ui.spacing_mut().item_spacing.x = 6.0;
                     let send_btn_w = 86.0;
-                    let input_w = (ui.available_width() - send_btn_w - 10.0).max(40.0);
+                    let input_w = (ui.available_width() - send_btn_w - ui.spacing().item_spacing.x).max(40.0);
 
                     let mut placeholder_buf = voxy_common::str::StackStr::<96>::new();
                     let placeholder = if is_server_channel {

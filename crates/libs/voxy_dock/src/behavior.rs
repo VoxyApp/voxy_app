@@ -63,6 +63,78 @@ pub struct HeaderActions {
 
 const HEADER_BTN: f32 = 22.0;
 
+/// Отступ содержимого слота от края «выемки».
+const INSET_PAD: f32 = 3.0;
+
+/// Выпуклая «ручка» по центру верха шапки: показывает, что за шапку можно тянуть.
+pub fn paint_grip(ui: &Ui, header: Rect, active: bool) {
+    let rect = Rect::from_center_size(
+        egui::pos2(header.center().x, header.min.y + 5.0),
+        Vec2::new(24.0, 6.0),
+    );
+    let visuals = ui.visuals();
+    let base = if active {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    }
+    .lerp_to_gamma(egui::Color32::WHITE, if active { 0.35 } else { 0.22 });
+    let painter = ui.painter();
+    let round = CornerRadius::same(3);
+    // Тень снизу, тело, блик сверху: «выпуклость».
+    painter.rect_filled(
+        rect.translate(Vec2::new(0.0, 1.5)),
+        round,
+        egui::Color32::from_black_alpha(110),
+    );
+    painter.rect_filled(rect, round, base);
+    painter.line_segment(
+        [
+            rect.left_top() + Vec2::new(3.0, 0.5),
+            rect.right_top() + Vec2::new(-3.0, 0.5),
+        ],
+        Stroke::new(1.0, egui::Color32::from_white_alpha(90)),
+    );
+}
+
+/// «Углубление»: тёмное дно с тенью сверху/слева и бликом снизу/справа.
+pub fn paint_inset(ui: &Ui, rect: Rect, radius: u8) {
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    let round = CornerRadius::same(radius);
+    painter.rect_filled(rect, round, visuals.extreme_bg_color);
+    let r = f32::from(radius);
+    let shadow = Stroke::new(2.0, egui::Color32::from_black_alpha(110));
+    let light = Stroke::new(1.0, egui::Color32::from_white_alpha(22));
+    painter.line_segment(
+        [
+            rect.left_top() + Vec2::new(r, 1.0),
+            rect.right_top() + Vec2::new(-r, 1.0),
+        ],
+        shadow,
+    );
+    painter.line_segment(
+        [
+            rect.left_top() + Vec2::new(1.0, r),
+            rect.left_bottom() + Vec2::new(1.0, -r),
+        ],
+        shadow,
+    );
+    painter.line_segment(
+        [
+            rect.left_bottom() + Vec2::new(r, -0.5),
+            rect.right_bottom() + Vec2::new(-r, -0.5),
+        ],
+        light,
+    );
+    painter.rect_stroke(
+        rect,
+        round,
+        Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        StrokeKind::Inside,
+    );
+}
+
 impl HeaderActions {
     fn button(ui: &mut Ui, glyph: &str, tip: &str) -> bool {
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(HEADER_BTN), Sense::click());
@@ -170,6 +242,9 @@ impl<S> ComponentCx<'_, '_, S> {
             Sense::drag(),
         );
         self.drag_handle(&handle);
+        if self.presentation != Presentation::Tab {
+            paint_grip(ui, rect, handle.hovered() || handle.dragged());
+        }
 
         let mut child = ui.new_child(
             UiBuilder::new()
@@ -205,6 +280,10 @@ impl<S> ComponentCx<'_, '_, S> {
             },
         });
 
+        // Слот выглядит «углублённым»: то, что в него встроено, будто вставлено в выемку.
+        let radius = self.env.world.config.style.radius;
+        paint_inset(ui, rect, radius);
+
         let space = self.env.world.ensure_embed_space(host_id, slot);
         let children = self
             .env
@@ -224,28 +303,29 @@ impl<S> ComponentCx<'_, '_, S> {
                     ..
                 } = spec.kind
             {
-                let visuals = ui.visuals();
-                ui.painter().rect_stroke(
-                    rect.shrink(4.0),
-                    CornerRadius::same(6),
-                    Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
-                    StrokeKind::Inside,
-                );
                 ui.painter().text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     text,
                     FontId::proportional(12.5),
-                    visuals.weak_text_color(),
+                    ui.visuals().weak_text_color(),
                 );
             }
             ui.allocate_rect(rect, Sense::hover());
             return EmbedResponse { children: 0 };
         }
 
+        let inner_rect = rect.shrink(INSET_PAD);
+        let mut inner = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        inner.set_clip_rect(inner_rect.intersect(ui.clip_rect()));
         self.env.depth = self.env.depth.saturating_add(1);
-        render_space(ui, space, self.env);
+        render_space(&mut inner, space, self.env);
         self.env.depth = self.env.depth.saturating_sub(1);
+        ui.allocate_rect(rect, Sense::hover());
         EmbedResponse { children }
     }
 

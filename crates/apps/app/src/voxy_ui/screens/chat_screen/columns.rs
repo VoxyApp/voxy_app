@@ -54,11 +54,14 @@ fn list_header_handle(ui: &mut Ui, state: &mut ChatsScreenState, host_id: u32) {
         ui.cursor().min,
         Vec2::new(ui.available_width(), LIST_HEADER_H),
     );
-    state.list_header_handle = Some(ui.interact(
+    let handle = ui.interact(
         rect,
         ui.id().with(("list_header_handle", host_id)),
         Sense::drag(),
-    ));
+    );
+    // Выпуклая «ручка»: за эту шапку можно тянуть весь компонент.
+    voxy_dock::paint_grip(ui, rect, handle.hovered() || handle.dragged());
+    state.list_header_handle = Some(handle);
 }
 
 pub fn show_chat_list_column(

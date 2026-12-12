@@ -92,7 +92,9 @@ impl DockWorld {
                 .embed_space(host, slot)
                 .is_some_and(|sp| self.space_of(id) == Some(sp))
         {
-            return Verdict::Skip;
+            // Компонент и так лежит в этом слоте: отпускание здесь отменяет перетаскивание.
+            // `Skip` проваливал бы указатель на панель хозяина и делал split всей панели.
+            return Verdict::Stop;
         }
 
         let res = match (spec.kind, spec.policy, drag.payload, dragged_ref) {

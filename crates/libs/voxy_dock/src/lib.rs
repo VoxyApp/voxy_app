@@ -19,7 +19,7 @@ pub mod world;
 
 pub use behavior::{
     ComponentBehavior, ComponentCx, ComponentRegistry, EmbedResponse, Env, HeaderActions,
-    HeaderResponse, Outbox, drag_source,
+    HeaderResponse, Outbox, drag_source, paint_grip, paint_inset,
 };
 pub use caps::*;
 pub use geometry::{EDGE_FRACTION, MIN_EDGE_ZONE, drag_divider, edge_for_pointer, ghost_rect, split_sizes};

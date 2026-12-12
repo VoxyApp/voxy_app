@@ -111,6 +111,22 @@ fn chat_slot_occupant(
         .map(|c| (c.id, c.r#ref.arg))
 }
 
+/// Тащат ли сейчас компонент, который слот `slot` этого хозяина может принять. Слот-приёмник
+/// показывается только под такой drag, а не под любой (в том числе под сам хозяин).
+fn drag_fits_slot(cx: &ComponentCx<'_, '_, AppEnvState<'_>>, slot: SlotName) -> bool {
+    let world = &cx.env.world;
+    let Some(DragPayload::Component(id)) = world.drag_session().map(|s| &s.payload) else {
+        return false;
+    };
+    let Some(dragged) = world.component(*id) else {
+        return false;
+    };
+    dragged.id != cx.host.id
+        && world
+            .check_embed(dragged.r#ref, Some(dragged.id), &cx.host, slot)
+            .is_ok()
+}
+
 /// Что `Chats` делает со слотом открытого чата в этом кадре.
 #[derive(Debug, PartialEq, Eq)]
 enum ChatSlotStep {
@@ -205,7 +221,7 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
             .is_some_and(|tree| !tree.is_empty());
         let slot_height = if has_embedded {
             172.0
-        } else if cx.env.world.is_dragging() {
+        } else if drag_fits_slot(cx, SLOT_DOCK) {
             68.0
         } else {
             0.0
@@ -302,7 +318,7 @@ impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
             .embed_space(host_id, SLOT_SIDE)
             .and_then(|sp| cx.env.world.tree(sp))
             .is_some_and(|t| !t.is_empty());
-        if has_embedded || cx.env.world.is_dragging() {
+        if has_embedded || drag_fits_slot(cx, SLOT_SIDE) {
             egui::Panel::bottom(egui::Id::new(("thread_side_slot", host_id)))
                 .resizable(true)
                 .default_size(120.0)

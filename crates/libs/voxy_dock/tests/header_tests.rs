@@ -7,6 +7,41 @@ use voxy_common::str::SharedStr;
 use voxy_dock::{Layout as DockLayout, *};
 
 const CARD: ComponentType = ComponentType("card");
+const HOST: ComponentType = ComponentType("host");
+const SLOT: SlotName = SlotName("main");
+
+static HOST_SLOTS: [SlotSpec; 1] = [SlotSpec {
+    name: SLOT,
+    kind: SlotKind::Embed {
+        min_size: egui::vec2(100.0, 100.0),
+        empty: EmptyBehavior::Placeholder("пусто"),
+    },
+    accepts: AcceptRule::Types(&[CARD]),
+    policy: DropPolicy::Embed,
+    on_reject: OnReject::FallThrough,
+    max_children: None,
+    hint: |_| Hint::allowed("сюда"),
+}];
+
+/// Хозяин, у которого весь прямоугольник — слот для карточек.
+struct HostB;
+impl ComponentBehavior<App> for HostB {
+    fn ty(&self) -> ComponentType {
+        HOST
+    }
+    fn caps(&self) -> Caps {
+        Caps {
+            slots: &HOST_SLOTS,
+            ..Caps::default()
+        }
+    }
+    fn title(&self, _: &Component, _: &App) -> SharedStr {
+        SharedStr::from_static("Хозяин")
+    }
+    fn ui(&self, ui: &mut egui::Ui, _c: &mut Component, cx: &mut ComponentCx<'_, '_, App>) {
+        cx.embed(ui, SLOT);
+    }
+}
 const HEADER_H: f32 = 24.0;
 
 fn r(arg: u64) -> ComponentRef {
@@ -27,6 +62,7 @@ impl ComponentBehavior<App> for CardB {
     fn caps(&self) -> Caps {
         Caps {
             header: HeaderMode::Custom,
+            embeddable: Embeddable::Anywhere,
             ..Caps::default()
         }
     }
@@ -65,6 +101,7 @@ impl Rig {
     fn new(layout: &DockLayout) -> Self {
         let mut reg = ComponentRegistry::default();
         reg.register(Rc::new(CardB));
+        reg.register(Rc::new(HostB));
         let mut world = DockWorld::new(DockConfig::default(), reg.caps_table());
         let report = world.apply_layout(layout);
         assert!(report.is_clean(), "{:?}", report.skipped);
@@ -242,4 +279,41 @@ fn pressing_further_inside_the_panel_does_not_resize() {
     let x = b.min.x + (style.resize_hit - style.gap) / 2.0 + 6.0;
     rig.press_and_move(pos2(x, b.max.y - 40.0));
     assert!((ratio(&rig) - 0.5).abs() < 0.001, "{}", ratio(&rig));
+}
+
+// ---------------------------------------------------------------- отмена drag-а в своём слоте
+
+#[test]
+fn releasing_an_embedded_component_over_its_own_slot_cancels_instead_of_splitting_the_host() {
+    let mut rig = Rig::new(&DockLayout::leaf(ComponentRef::new(HOST, 0)));
+    let host = rig.world.find(ComponentRef::new(HOST, 0)).expect("хозяин есть");
+    rig.world
+        .apply(DockOp::Embed {
+            host: Target::Id(host),
+            slot: SLOT,
+            comp: r(1),
+            name: None,
+        })
+        .expect("встроили");
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    let before = format!("{:?}", rig.world.snapshot());
+
+    // Берём карточку за пустое место её шапки (во встроенном слоте без отступа) и двигаем
+    // внутри того же слота.
+    let panel = rig.panel(r(1));
+    let from = pos2(panel.center().x, panel.min.y + HEADER_H / 2.0);
+    rig.press_and_move(from);
+    assert!(rig.world.is_dragging(), "drag начался");
+    assert!(
+        rig.world.preview().is_none(),
+        "над своим слотом ничего не предлагается: ни split хозяина, ни embed"
+    );
+
+    let to = from + vec2(24.0, 6.0);
+    rig.frame(vec![Rig::button(to, false)]);
+    rig.frame(vec![]);
+    assert!(!rig.world.is_dragging());
+    assert_eq!(before, format!("{:?}", rig.world.snapshot()), "раскладка не изменилась");
 }
