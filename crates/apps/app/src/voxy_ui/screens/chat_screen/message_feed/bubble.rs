@@ -93,6 +93,58 @@ struct BubbleOutcome {
     pill_hit: bool,
 }
 
+/// Допустимые ширины переноса текста пузыря, px (по возрастанию). Всего 4 уровня: при ресайзе
+/// панели текст перекладывается лишь на трёх порогах, поэтому кэши высот и галли не
+/// инвалидируются постоянно, а при двух открытых чатах ресайз не вызывает лавину раскладок.
+pub const BUBBLE_WIDTH_LEVELS: [f32; 4] = [200.0, 300.0, 400.0, 480.0];
+const BUBBLE_WIDTH_FACTOR: f32 = 0.72;
+
+/// Ширина пузыря для доступной ширины ленты: наибольший уровень, не превышающий
+/// `available * 0.72`; не меньше первого уровня. Панели шире ~667 px всегда дают 480.
+pub fn snap_bubble_width(available: f32) -> f32 {
+    let raw = available * BUBBLE_WIDTH_FACTOR;
+    BUBBLE_WIDTH_LEVELS
+        .iter()
+        .rev()
+        .copied()
+        .find(|&level| level <= raw)
+        .unwrap_or(BUBBLE_WIDTH_LEVELS[0])
+}
+
+/// Порог гистерезиса, px от «сырой» ширины (`available * 0.72`): вернуться на больший уровень
+/// можно, лишь пройдя его порог с запасом — колебания у границы не дают мерцания.
+const BUBBLE_HYSTERESIS: f32 = 16.0;
+
+/// Ширина пузыря для ленты с учётом предыдущего уровня.
+/// - Панель сузилась — уровень уменьшается сразу (иначе пузырь шире панели).
+/// - Панель выросла — уровень растёт только с запасом `BUBBLE_HYSTERESIS` и не во время
+///   перетаскивания: пока тянут разделитель, текст не перекладывается вверх, единственный
+///   перескок происходит после отпускания.
+pub fn settle_bubble_width(prev: Option<f32>, available: f32, dragging: bool) -> f32 {
+    let target = snap_bubble_width(available);
+    let Some(prev) = prev else {
+        return target;
+    };
+    if target <= prev {
+        return target;
+    }
+    let raw = available * BUBBLE_WIDTH_FACTOR;
+    if dragging || raw < target + BUBBLE_HYSTERESIS {
+        prev
+    } else {
+        target
+    }
+}
+
+/// Ширина пузыря текущей ленты: выставлена лентой (`settle_bubble_width`), иначе по доступной.
+fn frame_bubble_width(state: &ChatsScreenState, ui: &Ui) -> f32 {
+    if state.feed_bubble_w > 0.0 {
+        state.feed_bubble_w
+    } else {
+        snap_bubble_width(ui.available_width())
+    }
+}
+
 fn draw_bubble_body(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
@@ -102,7 +154,7 @@ fn draw_bubble_body(
 ) -> BubbleOutcome {
     let mut toggled_kind = None;
     let mut pill_hit = false;
-    let max_bubble_w = (ui.available_width() * 0.72).clamp(200.0, 480.0);
+    let max_bubble_w = frame_bubble_width(state, ui);
     let align = if msg.is_own { Align::Max } else { Align::Min };
 
     let laid_out = ui.with_layout(Layout::top_down(align), |ui| {
@@ -275,6 +327,7 @@ fn draw_bubble_body(
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.set_min_height(super::reactions::reaction_row_height(ui));
                     for &(kind, count, mine) in &msg.reactions {
                         if super::reactions::draw_reaction_pill(
                             ui, kind, count, mine, msg.is_own, theme,
@@ -342,7 +395,12 @@ fn draw_bubble_cached(
     let width = ui.available_width();
     let is_playing = state.playing_voice_msg_id == Some(msg.id);
     let origin = ui.cursor().min;
-    let id = (msg.id, width.round() as u32);
+    // Ширина пузыря — часть ключа: при той же ширине ленты она может отличаться (отложенный рост).
+    let bubble_w = frame_bubble_width(state, ui);
+    let id = (
+        msg.id,
+        (width.round() as u32 & 0xFFFF) | ((bubble_w as u32) << 16),
+    );
     let rev = u64::from(msg.rev) | (u64::from(is_playing) << 32);
     let key = NodeKey::new(
         Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 0.0)),
@@ -411,33 +469,53 @@ pub fn draw_delivery_status(
     use crate::voxy_ui::data_manager::DeliveryState;
     let mut retry = false;
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
+        // Статус всегда занимает одну и ту же высоту: смена состояния не двигает ленту.
         match dm.delivery_state(conv, id) {
-            Some(DeliveryState::Saving) => {
-                ui.label(RichText::new("Сохранение…").small().color(theme.text_muted));
-            }
-            Some(DeliveryState::Pending) => {
-                ui.label(
-                    RichText::new("Ожидает принятия сервером…")
-                        .small()
-                        .color(theme.text_muted),
-                );
-            }
             Some(DeliveryState::Failed(error)) => {
                 ui.label(RichText::new(&**error).small().color(theme.text_muted));
                 retry = ui.small_button("Повторить отправку").clicked();
             }
-            Some(DeliveryState::Accepted) => {
-                ui.label(
-                    RichText::new("Принято сервером")
-                        .small()
-                        .color(theme.text_muted),
-                );
+            // Сохраняется / ждёт сервер: галочек ещё нет.
+            Some(DeliveryState::Saving | DeliveryState::Pending) | None => {
+                paint_ticks(ui, 0, false, theme);
             }
-            None => {}
+            // Одна галочка — получено сервером.
+            Some(DeliveryState::Accepted) => paint_ticks(ui, 1, false, theme),
+            // Две галочки — получено адресатом.
+            Some(DeliveryState::Delivered) => paint_ticks(ui, 2, false, theme),
+            // Две закрашенные — прочитано адресатом.
+            Some(DeliveryState::Read) => paint_ticks(ui, 2, true, theme),
         }
     });
     if retry {
         dm.retry_message(conv, id);
+    }
+}
+
+const TICK_ROW_H: f32 = 12.0;
+const TICK_STEP_X: f32 = 6.0;
+
+/// Рисует `count` галочек фиксированного размера; `filled` — цветные (прочитано).
+fn paint_ticks(ui: &mut Ui, count: usize, filled: bool, theme: &VoxyTheme) {
+    let width = 12.0 + TICK_STEP_X;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TICK_ROW_H), Sense::hover());
+    if count == 0 || !ui.is_rect_visible(rect) {
+        return;
+    }
+    let (color, stroke_w) = if filled {
+        (theme.accent_light, 1.8)
+    } else {
+        (theme.text_muted, 1.4)
+    };
+    let stroke = Stroke::new(stroke_w, color);
+    let painter = ui.painter();
+    for i in 0..count {
+        let x = rect.left() + i as f32 * TICK_STEP_X;
+        let a = Pos2::new(x + 1.0, rect.top() + 6.5);
+        let b = Pos2::new(x + 4.5, rect.top() + 10.0);
+        let c = Pos2::new(x + 11.0, rect.top() + 2.5);
+        painter.line_segment([a, b], stroke);
+        painter.line_segment([b, c], stroke);
     }
 }
 
@@ -902,5 +980,65 @@ mod tests {
             shapes_of(&mut h, vec![far()]);
         }
         assert_eq!(stats(&mut h).stores, 0);
+    }
+}
+
+#[cfg(test)]
+mod width_snap_tests {
+    use super::*;
+
+    #[test]
+    fn wide_panes_always_use_the_max_width() {
+        for w in [667.0, 700.0, 1200.0, 4000.0] {
+            assert_eq!(snap_bubble_width(w), 480.0, "w={w}");
+        }
+    }
+
+    #[test]
+    fn resize_sweep_produces_at_most_four_widths() {
+        let mut distinct = std::collections::BTreeSet::new();
+        for px in 100..1400 {
+            distinct.insert(snap_bubble_width(px as f32).to_bits());
+        }
+        assert_eq!(distinct.len(), BUBBLE_WIDTH_LEVELS.len());
+    }
+
+    #[test]
+    fn width_is_monotonic_and_changes_only_at_three_thresholds() {
+        let mut prev = snap_bubble_width(100.0);
+        let mut changes = 0;
+        for px in 101..1400 {
+            let w = snap_bubble_width(px as f32);
+            assert!(w >= prev);
+            if w != prev {
+                changes += 1;
+            }
+            prev = w;
+        }
+        assert_eq!(changes, 3);
+    }
+
+    #[test]
+    fn never_below_the_minimum() {
+        assert_eq!(snap_bubble_width(10.0), 200.0);
+    }
+
+    #[test]
+    fn growth_waits_for_the_end_of_a_drag_but_shrinking_does_not() {
+        // 300 → панель выросла до уровня 400, но тянут разделитель: остаёмся на 300.
+        assert_eq!(settle_bubble_width(Some(300.0), 600.0, true), 300.0);
+        // Отпустили — один перескок.
+        assert_eq!(settle_bubble_width(Some(300.0), 600.0, false), 400.0);
+        // Сужение применяется сразу, даже во время перетаскивания.
+        assert_eq!(settle_bubble_width(Some(400.0), 500.0, true), 300.0);
+    }
+
+    #[test]
+    fn hysteresis_prevents_flipping_around_a_threshold() {
+        // Порог 400 ↔ available 555.6. Чуть выше порога роста ещё нет, с запасом — есть.
+        assert_eq!(settle_bubble_width(Some(300.0), 560.0, false), 300.0);
+        assert_eq!(settle_bubble_width(Some(300.0), 580.0, false), 400.0);
+        // А с уровня 400 вниз — сразу под порогом.
+        assert_eq!(settle_bubble_width(Some(400.0), 550.0, false), 300.0);
     }
 }

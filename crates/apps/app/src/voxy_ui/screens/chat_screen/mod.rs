@@ -97,6 +97,14 @@ impl<'a> ChatDockAdapter<'a> {
     }
 }
 
+/// Ширина левого списка: одна для чатов и серверов, без ступенчатых скачков при ресайзе окна.
+pub const LIST_DEFAULT_W: f32 = 300.0;
+const LIST_MIN_W: f32 = 220.0;
+const LIST_MAX_W: f32 = 480.0;
+const LIST_MIN_DIALOG_W: f32 = 240.0;
+/// Ширина разделителя между списком и диалогом (заменяет прежний зазор в 10 px).
+const LIST_HANDLE_W: f32 = 10.0;
+
 pub struct ChatsScreenState {
     pub active_filter: ChatTab,
     pub active_nav: BottomNavTab,
@@ -117,12 +125,22 @@ pub struct ChatsScreenState {
     pub start_server_call: Option<(u64, String)>,
     pub open_call_screen_requested: bool,
     pub open_chat_from_mention: Option<u64>,
+    /// Shift + клик по чату в списке: открыть его в новой вкладке/панели.
+    pub open_chat_in_tab: Option<u64>,
     pub reset_call_requested: bool,
     /// Всплывающая панель реакций: для какого сообщения открыта и где.
     pub reactions: crate::voxy_ui::components::PopupHost<MessageId>,
     pub reactions_panel: message_feed::reactions::ReactionsPanel,
     /// Не раскладывать сообщения вне экрана (по измеренной высоте). Выключается в тестах.
     pub cull_offscreen: bool,
+    /// Ширина переноса пузыря для ленты, которая рисуется сейчас (ставит `draw_message_feed`);
+    /// 0 — не задана, берётся по доступной ширине.
+    pub feed_bubble_w: f32,
+    /// Ширина левого списка (чаты/серверы), px; меняется перетаскиванием разделителя.
+    pub list_width: f32,
+    /// Прошлый кадр был в узком режиме (< 480 px): по переходу «широкий → узкий» открываем
+    /// уже выбранный чат вместо списка.
+    pub was_narrow: bool,
 }
 
 impl Default for ChatsScreenState {
@@ -146,10 +164,14 @@ impl Default for ChatsScreenState {
             open_call_screen_requested: false,
             has_visible_typing: false,
             open_chat_from_mention: None,
+            open_chat_in_tab: None,
             reset_call_requested: false,
             reactions: Default::default(),
             reactions_panel: Default::default(),
             cull_offscreen: true,
+            feed_bubble_w: 0.0,
+            list_width: LIST_DEFAULT_W,
+            was_narrow: false,
         }
     }
 }
@@ -160,9 +182,26 @@ pub fn show_chats_screen(ui: &mut Ui, dock: &mut ChatDockAdapter<'_>) {
     let mut servers = false;
     let mut collapsed = false;
     let mut narrow_dialog = false;
+    let mut list_pref = LIST_DEFAULT_W;
+    // Ширина содержимого после внутренних полей рамки (`Margin::same(8)` с обеих сторон).
+    let is_narrow = ui.available_width() - 16.0 < 480.0;
     dock.with_state(ui, None, |_, state, dm| {
+        list_pref = state.list_width;
         state.selected_chat_id = state.main_chats_selected_id;
         servers = state.active_nav == BottomNavTab::Servers;
+        if is_narrow && !state.was_narrow {
+            // Окно сузилось: если чат (канал) уже выбран, показываем его, а не просим выбрать
+            // заново. «Назад» по-прежнему возвращает к списку.
+            let has_selection = if servers {
+                dm.server().selected_server_channel_id.is_some()
+            } else {
+                state.main_chats_selected_id.is_some()
+            };
+            if has_selection {
+                state.narrow_dialog_open = true;
+            }
+        }
+        state.was_narrow = is_narrow;
         collapsed = dm.server().server_list_collapsed;
         narrow_dialog = state.narrow_dialog_open;
     });
@@ -184,25 +223,44 @@ pub fn show_chats_screen(ui: &mut Ui, dock: &mut ChatDockAdapter<'_>) {
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
                             if total_w >= 480.0 {
-                                let list_w = if servers {
-                                    if collapsed {
-                                        230.0
-                                    } else if total_w < 860.0 {
-                                        250.0
-                                    } else {
-                                        310.0
-                                    }
-                                } else if total_w < 820.0 {
-                                    270.0
-                                } else {
-                                    320.0
-                                };
-                                let dialog_w = (total_w - list_w - 10.0).max(240.0);
+                                let max_list = (total_w - LIST_MIN_DIALOG_W - LIST_HANDLE_W)
+                                    .clamp(LIST_MIN_W, LIST_MAX_W);
+                                let list_w = list_pref.clamp(LIST_MIN_W, max_list);
+                                let dialog_w =
+                                    (total_w - list_w - LIST_HANDLE_W).max(LIST_MIN_DIALOG_W);
+                                ui.spacing_mut().item_spacing.x = 0.0;
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(list_w, avail_h),
                                     Layout::top_down(Align::Min),
                                     |ui| dock.show_list(ui, &theme, servers, false),
                                 );
+                                let (handle, resp) = ui.allocate_exact_size(
+                                    Vec2::new(LIST_HANDLE_W, avail_h),
+                                    Sense::drag(),
+                                );
+                                if resp.hovered() || resp.dragged() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                                }
+                                if resp.dragged() {
+                                    let w = (list_w + resp.drag_delta().x)
+                                        .clamp(LIST_MIN_W, max_list);
+                                    dock.with_state(ui, None, |_, state, _| state.list_width = w);
+                                }
+                                if resp.hovered() || resp.dragged() {
+                                    let color = if resp.dragged() {
+                                        theme.accent
+                                    } else {
+                                        theme.border_subtle
+                                    };
+                                    ui.painter().rect_filled(
+                                        Rect::from_center_size(
+                                            handle.center(),
+                                            Vec2::new(2.0, (avail_h * 0.5).min(160.0)),
+                                        ),
+                                        egui::CornerRadius::same(1),
+                                        color,
+                                    );
+                                }
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(dialog_w, avail_h),
                                     Layout::top_down(Align::Min),

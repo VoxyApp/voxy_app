@@ -586,6 +586,9 @@ pub fn draw_chat_conversation_pane(
                         };
                         draft_ref.clear();
                         submitted_text = Some(text);
+                        // Однострочный TextEdit отдаёт фокус по Enter; возвращаем его, чтобы
+                        // можно было сразу печатать следующее сообщение.
+                        resp.request_focus();
                     }
                 },
             );

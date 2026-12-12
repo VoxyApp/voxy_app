@@ -290,6 +290,9 @@ impl<T> WindowView<T> {
 #[derive(Debug)]
 pub struct HeightCache<Id> {
     known: FxHashMap<Id, f32>,
+    /// Прежние высоты (до смены ширины или инвалидации): служат оценкой, пока сообщение не
+    /// измерено заново, чтобы спейсеры и якорь не прыгали к средней высоте.
+    stale: FxHashMap<Id, f32>,
     sum: f64,
     width: f32,
 }
@@ -298,6 +301,7 @@ impl<Id> Default for HeightCache<Id> {
     fn default() -> Self {
         Self {
             known: FxHashMap::default(),
+            stale: FxHashMap::default(),
             sum: 0.0,
             width: 0.0,
         }
@@ -308,7 +312,8 @@ impl<Id: Hash + Eq + Copy> HeightCache<Id> {
     /// Высоты зависят от переноса строк, то есть от ширины: при её изменении кэш сбрасывается.
     pub fn set_width(&mut self, width: f32) {
         if (width - self.width).abs() > 1.0 {
-            self.known.clear();
+            // Измеренное становится оценкой: до перемера лента рисуется по старым высотам.
+            self.stale.extend(std::mem::take(&mut self.known));
             self.sum = 0.0;
             self.width = width;
         }
@@ -322,6 +327,7 @@ impl<Id: Hash + Eq + Copy> HeightCache<Id> {
             Some(old) => self.sum += f64::from(height - old),
             None => self.sum += f64::from(height),
         }
+        self.stale.remove(&id);
     }
 
     /// Забирает измерение, когда содержимое сообщения изменилось.
@@ -329,6 +335,7 @@ impl<Id: Hash + Eq + Copy> HeightCache<Id> {
     pub fn invalidate(&mut self, id: &Id) {
         if let Some(old) = self.known.remove(id) {
             self.sum -= f64::from(old);
+            self.stale.insert(*id, old);
         }
     }
 
@@ -351,8 +358,13 @@ impl<Id: Hash + Eq + Copy> HeightCache<Id> {
         self.known.contains_key(id)
     }
 
+    /// Высота для раскладки спейсеров: измеренная, иначе прежняя (устаревшая), иначе средняя.
     pub fn height_of(&self, id: &Id) -> f32 {
-        self.known.get(id).copied().unwrap_or_else(|| self.avg())
+        self.known
+            .get(id)
+            .or_else(|| self.stale.get(id))
+            .copied()
+            .unwrap_or_else(|| self.avg())
     }
 
     /// Суммарная высота сообщений мастера с индексами `[from, to)`.
@@ -881,7 +893,23 @@ mod tests {
         h.set_width(500.4); // в пределах пикселя
         assert_eq!(h.height_of(&0), 90.0);
         h.set_width(420.0);
-        assert_eq!(h.height_of(&0), DEFAULT_MESSAGE_HEIGHT);
+        // Измерение сброшено, но прежняя высота остаётся оценкой — без прыжка к средней.
+        assert!(!h.is_known(&0));
+        assert_eq!(h.height_of(&0), 90.0);
+        assert_eq!(h.height_of(&7), DEFAULT_MESSAGE_HEIGHT);
+        h.record(0, 120.0);
+        assert_eq!(h.height_of(&0), 120.0);
+    }
+
+    #[test]
+    fn invalidated_message_keeps_its_old_height_as_an_estimate() {
+        let mut h = HeightCache::<u32>::default();
+        h.record(1, 100.0);
+        h.record(2, 200.0);
+        h.invalidate(&1);
+        assert!(!h.is_known(&1));
+        assert_eq!(h.height_of(&1), 100.0);
+        assert_eq!(h.avg(), 200.0);
     }
 
     // ---- компенсация прокрутки ----

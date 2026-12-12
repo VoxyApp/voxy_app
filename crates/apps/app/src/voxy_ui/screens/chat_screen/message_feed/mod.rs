@@ -27,10 +27,21 @@ pub fn draw_message_feed(
     is_server_channel: bool,
 ) {
     voxy_common::alloc_scope!("feed::draw");
-    let key: ViewKey = (conv, ctx_num_id);
+    // Ключ вью включает окно (панель): один и тот же чат в двух панелях получает независимые
+    // якорь, прокрутку и высоты. Общими остаются мастер сообщений и кэш пузырей.
+    let pane = ui.id().with(("feed_pane", ctx_num_id)).value();
+    let key: ViewKey = (conv, pane);
     let pass = ui.ctx().cumulative_frame_nr();
     let now = ui.input(|i| i.time);
-    let mut frame = dm.begin_message_view(key, pass, now, ui.available_width());
+    // Высоты сбрасываются только при смене ширины переноса (ступенями), а не на каждый пиксель
+    // ресайза сплита.
+    let width_id = egui::Id::new(("feed_bubble_w", pane));
+    let prev_w = ui.data(|d| d.get_temp::<f32>(width_id));
+    let dragging = voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false).dragging;
+    let layout_w = bubble::settle_bubble_width(prev_w, ui.available_width(), dragging);
+    ui.data_mut(|d| d.insert_temp(width_id, layout_w));
+    state.feed_bubble_w = layout_w;
+    let mut frame = dm.begin_message_view(key, pass, now, layout_w);
     let mut retry = false;
     if let Some(error) = dm.message_runtime_error(conv) {
         ui.horizontal_wrapped(|ui| {

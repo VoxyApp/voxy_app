@@ -10,6 +10,40 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
+/// Высота панели навигации — одна для списков чатов и серверов.
+pub const NAV_BAR_H: f32 = 66.0;
+/// Зазор между списком, встроенным слотом и панелью навигации.
+const COLUMN_GAP: f32 = 6.0;
+
+/// Геометрия левой колонки: общая для чатов и серверов, чтобы при переключении вкладки
+/// навигация, слот и список не меняли размер и положение.
+#[derive(Clone, Copy, Debug)]
+pub struct ColumnGeometry {
+    pub slot: Rect,
+    pub nav: Rect,
+    /// Нижняя граница области списка.
+    pub body_bottom: f32,
+}
+
+pub fn column_geometry(col: Rect, slot_height: f32) -> ColumnGeometry {
+    let nav_y = (col.max.y - NAV_BAR_H).max(col.min.y);
+    let slot_h = slot_height.min((nav_y - col.min.y - 90.0 - 2.0 * COLUMN_GAP).max(0.0));
+    let slot_bottom = (nav_y - COLUMN_GAP).max(col.min.y);
+    let slot_top = (slot_bottom - slot_h).max(col.min.y);
+    ColumnGeometry {
+        slot: Rect::from_min_max(
+            Pos2::new(col.min.x, slot_top),
+            Pos2::new(col.max.x, slot_bottom),
+        ),
+        nav: Rect::from_min_max(Pos2::new(col.min.x, nav_y), col.max),
+        body_bottom: if slot_h > 0.0 {
+            (slot_top - COLUMN_GAP).max(col.min.y)
+        } else {
+            slot_bottom
+        },
+    }
+}
+
 pub fn show_chat_list_column(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
@@ -56,18 +90,9 @@ pub fn show_chat_list_column(
     }
 
     let col_rect = ui.available_rect_before_wrap();
-    let nav_h = 64.0;
-    let slot_h = slot_height.min((col_rect.height() - nav_h - 90.0).max(0.0));
-
-    let nav_y = (col_rect.max.y - nav_h).max(col_rect.min.y);
-    let slot_top_y = (nav_y - slot_h).max(col_rect.min.y);
-
-    let list_rect = Rect::from_min_max(col_rect.min, Pos2::new(col_rect.max.x, slot_top_y));
-    let slot_rect = Rect::from_min_max(
-        Pos2::new(col_rect.min.x, (slot_top_y + 4.0).min(nav_y)),
-        Pos2::new(col_rect.max.x, (nav_y - 4.0).max(slot_top_y)),
-    );
-    let nav_rect = Rect::from_min_max(Pos2::new(col_rect.min.x, nav_y), col_rect.max);
+    let geo = column_geometry(col_rect, slot_height);
+    let (slot_rect, nav_rect) = (geo.slot, geo.nav);
+    let list_rect = Rect::from_min_max(col_rect.min, Pos2::new(col_rect.max.x, geo.body_bottom));
 
     if list_rect.is_positive() {
         let mut list_ui = ui.new_child(
@@ -83,6 +108,9 @@ pub fn show_chat_list_column(
             .auto_shrink([false, false])
             .show(&mut list_ui, |ui| {
                 let mut clicked_id = None;
+                // Shift + клик открывает чат в новой вкладке/панели, обычный клик — во внутренней
+                // области рядом со списком.
+                let mut shift_clicked = false;
 
                 let active_filter = state.active_filter;
                 let selected_id = state.selected_chat_id;
@@ -109,6 +137,7 @@ pub fn show_chat_list_column(
                     }
                     if resp.clicked() {
                         clicked_id = Some(chat.id);
+                        shift_clicked = ui.input(|i| i.modifiers.shift);
                     }
                 }
 
@@ -128,16 +157,21 @@ pub fn show_chat_list_column(
                     }
                     if resp.clicked() {
                         clicked_id = Some(chat.id);
+                        shift_clicked = ui.input(|i| i.modifiers.shift);
                     }
                 }
 
                 if let Some(id) = clicked_id {
-                    state.main_chats_selected_id = Some(id);
-                    state.selected_chat_id = Some(id);
-                    dm.chats().selected_chat_id = Some(id);
-                    dm.ui().green_outline_chat_id = Some(id);
-                    if is_narrow {
-                        state.narrow_dialog_open = true;
+                    if shift_clicked {
+                        state.open_chat_in_tab = Some(id);
+                    } else {
+                        state.main_chats_selected_id = Some(id);
+                        state.selected_chat_id = Some(id);
+                        dm.chats().selected_chat_id = Some(id);
+                        dm.ui().green_outline_chat_id = Some(id);
+                        if is_narrow {
+                            state.narrow_dialog_open = true;
+                        }
                     }
                     if let Some(c) = dm.chats().chats.iter_mut().find(|c| c.id == id) {
                         c.unread_count = 0;
@@ -199,18 +233,11 @@ pub fn show_servers_list_column(
 
     // Фиксируем геометрию колонки ДО body, пока курсор в начале
     let col_rect = ui.available_rect_before_wrap();
-    let slot_h = slot_height;
-    let nav_bar_height = 66.0;
-
-    let nav_y = (col_rect.max.y - nav_bar_height).max(col_rect.min.y);
-    let slot_rect = Rect::from_min_max(
-        Pos2::new(col_rect.min.x, (nav_y - slot_h - 6.0).max(col_rect.min.y)),
-        Pos2::new(col_rect.max.x, (nav_y - 6.0).max(col_rect.min.y)),
-    );
-    let nav_rect = Rect::from_min_max(Pos2::new(col_rect.min.x, nav_y), col_rect.max);
+    let geo = column_geometry(col_rect, slot_height);
+    let (slot_rect, nav_rect) = (geo.slot, geo.nav);
 
     // Высота списка: всё между шапкой и слотом/навбаром
-    let body_h = ((nav_y - col_rect.min.y) - slot_h - 12.0).max(100.0);
+    let body_h = (geo.body_bottom - col_rect.min.y).max(100.0);
 
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), body_h),
@@ -734,4 +761,36 @@ pub fn show_active_dialog_column(
         is_group,
         members_count,
     );
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    fn col() -> Rect {
+        Rect::from_min_max(Pos2::new(10.0, 100.0), Pos2::new(310.0, 700.0))
+    }
+
+    #[test]
+    fn nav_bar_is_identical_for_any_slot_height() {
+        let a = column_geometry(col(), 0.0);
+        let b = column_geometry(col(), 172.0);
+        assert_eq!(a.nav, b.nav);
+        assert_eq!(a.nav.height(), NAV_BAR_H);
+    }
+
+    #[test]
+    fn body_slot_and_nav_do_not_overlap() {
+        for slot_h in [0.0, 68.0, 172.0, 10_000.0] {
+            let g = column_geometry(col(), slot_h);
+            assert!(g.body_bottom <= g.slot.top() + 0.01 || g.slot.height() == 0.0);
+            assert!(g.slot.bottom() <= g.nav.top() + 0.01);
+        }
+    }
+
+    #[test]
+    fn slot_is_clamped_to_keep_room_for_the_list() {
+        let g = column_geometry(col(), 10_000.0);
+        assert!(g.body_bottom - col().top() >= 89.0);
+    }
 }

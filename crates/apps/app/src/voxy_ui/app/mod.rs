@@ -157,7 +157,12 @@ impl<'a> DockRenderer<'a> {
             state.chats.reset_call_requested = false;
             state.pending_nav = Some(ScreenNavAction::CloseScreen(AppScreen::Voice));
         }
-        if let Some(cid) = state.chats.open_chat_from_mention.take() {
+        if let Some(cid) = state
+            .chats
+            .open_chat_from_mention
+            .take()
+            .or_else(|| state.chats.open_chat_in_tab.take())
+        {
             state.pending_nav = Some(ScreenNavAction::OpenChat(cid));
         }
     }

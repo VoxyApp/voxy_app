@@ -156,6 +156,14 @@ impl ReactionsPanel {
     }
 }
 
+/// Высота нижней строки пузыря (реакции + время). Совпадает с высотой пилюли реакции, поэтому
+/// первая поставленная реакция не меняет высоту сообщения и не дёргает прокрутку.
+pub fn reaction_row_height(ui: &Ui) -> f32 {
+    // Внутренняя `horizontal` пилюли занимает `interact_size.y`, плюс вертикальные поля
+    // `Margin::symmetric(7, 2)` (2 + 2) и обводка (по 1 с каждой стороны).
+    ui.spacing().interact_size.y + 4.0 + 2.0
+}
+
 pub fn draw_reaction_pill(
     ui: &mut Ui,
     kind: ReactionKind,

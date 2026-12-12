@@ -12,13 +12,19 @@ use crate::message_runtime::DeliveryEvent;
 use crate::message_server::{ConversationId, HistoryRequest, MessageDto, SendMessage};
 use lib_protocol::identifiers::{IdUuid, MessageId};
 
-/// Local durability/server acceptance only; never recipient delivery or read status.
+/// Состояние доставки собственного сообщения.
+///
+/// `Saving`/`Pending` — ещё не у сервера; `Accepted` — получено сервером (одна галочка);
+/// `Delivered` — получено адресатом (две галочки); `Read` — прочитано адресатом (две закрашенные).
+/// `Delivered`/`Read` выставляются только событиями от адресата, не локальной отправкой.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryState {
     Saving,
     Pending,
     Failed(SharedStr),
     Accepted,
+    Delivered,
+    Read,
 }
 
 /// Shared `Accepted` singleton returned by [`MessageViewStore::delivery_state`] for
@@ -842,6 +848,13 @@ impl MessageViewStore {
         let mut heights_changed = false;
         for &(id, top, bottom) in &positions {
             let h = bottom - top;
+            if let Some(old) = view.heights.known_height(&id)
+                && (old - h).abs() > 0.5
+            {
+                // Источник рывков: высота уже измеренного сообщения изменилась между кадрами.
+                // Включить: RUST_LOG=voxy::feed_height=debug.
+                tracing::debug!(target: "voxy::feed_height", ?id, old, new = h, "height changed");
+            }
             if !view.heights.is_known(&id)
                 || (view.heights.known_height(&id).unwrap_or(h) - h).abs() > 0.01
             {
