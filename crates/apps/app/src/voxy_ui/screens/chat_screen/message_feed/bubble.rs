@@ -550,7 +550,9 @@ pub fn render_rich_message_text(
     let text = msg.text.as_str();
     let has_mention = mention::has_mention(text);
 
-    let (galley, cached_spans) = dm.message_galley_with_mentions(
+    let (galley, cached_spans) = {
+        voxy_common::alloc_scope!("feed::rich_text_lookup");
+        dm.message_galley_with_mentions(
         ui.ctx(),
         msg,
         text_theme_sig(theme),
@@ -572,13 +574,16 @@ pub fn render_rich_message_text(
             let spans = spans.unwrap_or(&[]);
             mention::build_job(text, spans, &style, &my_handle, wrap)
         },
-    );
+        )
+    };
 
     if !has_mention {
+        voxy_common::alloc_scope!("feed::rich_text_label");
         ui.add(Label::new(WidgetText::Galley(galley)));
         return;
     }
 
+    voxy_common::alloc_scope!("feed::rich_text_label");
     let resp = ui.add(Label::new(WidgetText::Galley(Arc::clone(&galley))).sense(Sense::click()));
     let Some(pointer) = resp.hover_pos() else {
         return;

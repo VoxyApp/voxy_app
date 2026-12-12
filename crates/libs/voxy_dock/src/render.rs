@@ -766,7 +766,6 @@ fn render_split<S>(
     let n = children.len();
     let style = env.world.config.style;
     let divider_w = style.gap;
-    let mut dividers: Vec<(usize, Rect)> = Vec::with_capacity(n.saturating_sub(1));
     let total = (if horizontal {
         rect.width()
     } else {
@@ -795,8 +794,11 @@ fn render_split<S>(
             )
         };
 
+        // Соль по индексу: у «братьев» без неё одинаковый `ui.id()`, и вложенные сплиты давали
+        // разделителям одинаковые ID (красная подсветка «два виджета с одним ID»).
         let mut child_ui = split_ui.new_child(
             UiBuilder::new()
+                .id_salt(("split_child", space_id, i))
                 .max_rect(child_rect)
                 .layout(Layout::top_down(Align::LEFT)),
         );
@@ -812,24 +814,26 @@ fn render_split<S>(
         offset += child_size;
 
         if i < n - 1 {
-            let divider_rect = if horizontal {
-                Rect::from_min_size(
-                    rect.min + Vec2::new(offset, 0.0),
-                    Vec2::new(divider_w, rect.height()),
-                )
-            } else {
-                Rect::from_min_size(
-                    rect.min + Vec2::new(0.0, offset),
-                    Vec2::new(rect.width(), divider_w),
-                )
-            };
-
-            dividers.push((i, divider_rect));
             offset += divider_w;
         }
     }
 
-    for (i, divider_rect) in dividers {
+    // Разделители считаются вторым проходом по тем же размерам: без промежуточного вектора.
+    let mut offset = 0.0;
+    for (i, child_size) in sizes.iter().take(n.saturating_sub(1)).enumerate() {
+        offset += child_size;
+        let divider_rect = if horizontal {
+            Rect::from_min_size(
+                rect.min + Vec2::new(offset, 0.0),
+                Vec2::new(divider_w, rect.height()),
+            )
+        } else {
+            Rect::from_min_size(
+                rect.min + Vec2::new(0.0, offset),
+                Vec2::new(rect.width(), divider_w),
+            )
+        };
+        offset += divider_w;
         // Зона ресайза шире видимого зазора и выходит на соседей; интерактивная зона создаётся
         // после дочерних панелей, поэтому перехватывает указатель над ними.
         let hit_rect = if horizontal {

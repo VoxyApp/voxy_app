@@ -743,27 +743,22 @@ pub fn show_active_dialog_column(
     };
 
     let now = ui.input(|i| i.time);
-    let active_chat_info = dm.chats().chats.iter().find(|c| c.id == chat_id).cloned();
-    let title = active_chat_info
-        .as_ref()
-        .map(|c| c.title.clone())
-        .unwrap_or_else(|| "Диалог".into());
-    let is_online = active_chat_info.as_ref().map(|c| c.online).unwrap_or(false);
-    let is_typing = active_chat_info
-        .as_ref()
-        .map(|c| c.is_typing_at(now))
-        .unwrap_or(false);
+    // Нужные поля берём по ссылке: раньше каждую панель на каждом кадре клонировали целиком
+    // `ChatPreview` (заголовок, превью, список участников) ради пяти значений.
+    let (title, is_online, is_typing, is_group, members_count) =
+        match dm.chats().chats.iter().find(|c| c.id == chat_id) {
+            Some(c) => (
+                c.title.clone(),
+                c.online,
+                c.is_typing_at(now),
+                c.is_group,
+                c.members.len(),
+            ),
+            None => ("Диалог".into(), false, false, false, 0),
+        };
     if is_typing {
         state.has_visible_typing = true;
     }
-    let is_group = active_chat_info
-        .as_ref()
-        .map(|c| c.is_group)
-        .unwrap_or(false);
-    let members_count = active_chat_info
-        .as_ref()
-        .map(|c| c.members.len())
-        .unwrap_or(0);
 
     super::message_feed::draw_chat_conversation_pane(
         ui,

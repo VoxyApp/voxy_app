@@ -85,6 +85,8 @@ pub fn draw_chat_conversation_pane(
                     state.dialog_header_handle = Some(handle);
                 }
             }
+            {
+                voxy_common::alloc_scope!("conv::header");
             ui.allocate_ui_with_layout(
                 Vec2::new(inner_w, header_h),
                 Layout::left_to_right(Align::Center),
@@ -264,6 +266,7 @@ pub fn draw_chat_conversation_pane(
                     }
                 },
             );
+            }
 
             // 2. Separator
             ui.allocate_ui_with_layout(
@@ -549,6 +552,8 @@ pub fn draw_chat_conversation_pane(
                     .unwrap_or(false)
             };
 
+            {
+                voxy_common::alloc_scope!("conv::input");
             ui.allocate_ui_with_layout(
                 Vec2::new(inner_w, input_h),
                 Layout::left_to_right(Align::Center),
@@ -623,6 +628,7 @@ pub fn draw_chat_conversation_pane(
                     }
                 },
             );
+            }
 
             if let Some(text) = submitted_text {
                 let files = if is_server_channel {

@@ -317,3 +317,39 @@ fn releasing_an_embedded_component_over_its_own_slot_cancels_instead_of_splittin
     assert!(!rig.world.is_dragging());
     assert_eq!(before, format!("{:?}", rig.world.snapshot()), "раскладка не изменилась");
 }
+
+// ---------------------------------------------------------------- ID разделителей
+
+fn nested_ratios(rig: &Rig) -> (f32, f32) {
+    let DockLayout::Split { children, .. } = rig.world.snapshot() else {
+        panic!("ожидался внешний Split")
+    };
+    let ratio = |n: &DockLayout| match n {
+        DockLayout::Split { ratios, .. } => ratios[0],
+        other => panic!("ожидался вложенный Split, а не {other:?}"),
+    };
+    (ratio(&children[0]), ratio(&children[1]))
+}
+
+/// Вложенные сплиты одной формы раньше получали одинаковые ID разделителей (у «братьев» общий
+/// `ui.id()`): egui красил «два виджета с одним ID», а тянулся не тот разделитель.
+#[test]
+fn dividers_of_sibling_nested_splits_do_not_share_an_id() {
+    let layout = DockLayout::hsplit(
+        &[0.5],
+        vec![
+            DockLayout::vsplit(&[0.5], vec![DockLayout::leaf(r(1)), DockLayout::leaf(r(2))]),
+            DockLayout::vsplit(&[0.5], vec![DockLayout::leaf(r(3)), DockLayout::leaf(r(4))]),
+        ],
+    );
+    let mut rig = Rig::new(&layout);
+    let (c3, c4) = (rig.panel(r(3)), rig.panel(r(4)));
+    let on_right_divider = pos2(c3.center().x, (c3.max.y + c4.min.y) / 2.0);
+
+    rig.press_and_move(on_right_divider);
+    rig.frame(vec![Rig::button(on_right_divider, false)]);
+
+    let (left, right) = nested_ratios(&rig);
+    assert!((left - 0.5).abs() < 0.001, "левый сплит не должен двигаться: {left}");
+    assert!(right != 0.5, "правый сплит должен был сдвинуться: {right}");
+}
