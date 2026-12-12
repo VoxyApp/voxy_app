@@ -4,15 +4,16 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap;
 use voxy_common::str::{shared, SharedStr};
 use voxy_dock::{
-    AcceptRule, Caps, Component, ComponentBehavior, ComponentCx, ComponentRef, ComponentRegistry,
-    ComponentType, DockEvent, DragPayload, DropPolicy, Embeddable, EmptyBehavior, Hint, OnReject,
-    Outbox, SlotKind, SlotName, SlotSpec, Tone,
+    AcceptRule, Caps, Component, ComponentBehavior, ComponentCx, ComponentId, ComponentRef,
+    ComponentRegistry, ComponentType, DockEvent, DockOp, DragPayload, DropPolicy, Embeddable,
+    EmptyBehavior, Hint, OnReject, Outbox, Presentation, SlotKind, SlotName, SlotSpec, Target,
+    Tone,
 };
 
 use crate::media::MediaController;
 use crate::voxy_ui::app::{AppState, DockRenderer};
 use crate::voxy_ui::screens::chat_screen::{
-    show_chats_screen, show_single_chat_thread_screen, ChatDockAdapter, ChatsScreenState,
+    show_chats_screen, show_single_chat_thread_screen, ChatDockAdapter, ChatSlot, ChatsScreenState,
 };
 use crate::voxy_ui::screens::{
     show_group_profile_screen, show_notifications_screen, show_profile_screen,
@@ -32,6 +33,8 @@ pub const COMP_UI_KIT: ComponentType = ComponentType("ui_kit");
 pub const COMP_PLAYER: ComponentType = ComponentType("player");
 
 pub const SLOT_DOCK: SlotName = SlotName("dock");
+/// Открытый чат справа от списка в `Chats`.
+pub const SLOT_CHAT: SlotName = SlotName("chat");
 pub const SLOT_SIDE: SlotName = SlotName("side");
 pub const SLOT_PARTICIPANTS: SlotName = SlotName("participants");
 
@@ -65,18 +68,109 @@ pub fn ref_from_screen(screen: &AppScreen) -> ComponentRef {
 }
 
 pub struct ChatsBehavior;
-static CHATS_SLOTS: [SlotSpec; 1] = [SlotSpec {
-    name: SLOT_DOCK,
-    kind: SlotKind::Embed {
-        min_size: egui::vec2(160.0, 90.0),
-        empty: EmptyBehavior::Placeholder("Перетащите сюда плеер или профиль"),
+static CHATS_SLOTS: [SlotSpec; 2] = [
+    SlotSpec {
+        name: SLOT_DOCK,
+        kind: SlotKind::Embed {
+            min_size: egui::vec2(160.0, 90.0),
+            empty: EmptyBehavior::Placeholder("Перетащите сюда плеер или профиль"),
+        },
+        accepts: AcceptRule::Types(&[COMP_PLAYER, COMP_PROFILE]),
+        policy: DropPolicy::Embed,
+        on_reject: OnReject::FallThrough,
+        max_children: None,
+        hint: |_| Hint::allowed("Встроить в список чатов"),
     },
-    accepts: AcceptRule::Types(&[COMP_PLAYER, COMP_PROFILE]),
-    policy: DropPolicy::Embed,
-    on_reject: OnReject::FallThrough,
-    max_children: None,
-    hint: |_| Hint::allowed("Встроить в список чатов"),
-}];
+    SlotSpec {
+        name: SLOT_CHAT,
+        kind: SlotKind::Embed {
+            min_size: egui::vec2(240.0, 200.0),
+            empty: EmptyBehavior::Placeholder("Выберите чат"),
+        },
+        accepts: AcceptRule::Types(&[COMP_THREAD]),
+        // Полный слот не отказывает: прежний чат уходит вкладкой в root.
+        policy: DropPolicy::Replace,
+        on_reject: OnReject::FallThrough,
+        max_children: Some(1),
+        hint: |_| Hint::allowed("Открыть чат здесь"),
+    },
+];
+
+/// Чат, который сейчас лежит во встроенном слоте `Chats`: (id компонента, id чата).
+fn chat_slot_occupant(
+    cx: &ComponentCx<'_, '_, AppEnvState<'_>>,
+    host_id: ComponentId,
+) -> Option<(ComponentId, u64)> {
+    let space = cx.env.world.embed_space(host_id, SLOT_CHAT)?;
+    cx.env
+        .world
+        .tree(space)?
+        .components()
+        .into_iter()
+        .find(|c| c.r#ref.ty == COMP_THREAD)
+        .map(|c| (c.id, c.r#ref.arg))
+}
+
+/// Что `Chats` делает со слотом открытого чата в этом кадре.
+#[derive(Debug, PartialEq, Eq)]
+enum ChatSlotStep {
+    /// Ничего: выбор и жилец слота совпадают.
+    Idle,
+    /// Слот изменил док (drop, вынос, замена, закрытие): выбор следует за жильцом.
+    FollowDock(Option<u64>),
+    /// Выбор изменили в приложении (список, упоминание): привести слот к нему.
+    Apply { close_old: bool, open: Option<u64> },
+}
+
+/// `seen` — жилец слота в прошлый кадр, `occupant` — сейчас, `wanted` — выбранный чат.
+///
+/// Изменение со стороны дока — источник истины, иначе вынос чата из слота тут же вернул бы
+/// его обратно по ещё не сброшенному выбору.
+fn plan_chat_slot(seen: Option<u64>, occupant: Option<u64>, wanted: Option<u64>) -> ChatSlotStep {
+    if occupant != seen {
+        return ChatSlotStep::FollowDock(occupant);
+    }
+    if wanted == occupant {
+        return ChatSlotStep::Idle;
+    }
+    ChatSlotStep::Apply {
+        close_old: occupant.is_some(),
+        open: wanted,
+    }
+}
+
+/// Держит выбранный в списке чат и жильца слота согласованными (см. [`plan_chat_slot`]).
+fn sync_chat_slot(cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>, host_id: ComponentId) {
+    let occupant = chat_slot_occupant(cx, host_id);
+    let chats = &mut cx.state().app.chats;
+    let step = plan_chat_slot(
+        chats.chat_slot_seen,
+        occupant.map(|(_, chat)| chat),
+        chats.main_chats_selected_id,
+    );
+    match step {
+        ChatSlotStep::Idle => {}
+        ChatSlotStep::FollowDock(chat) => {
+            chats.chat_slot_seen = chat;
+            chats.main_chats_selected_id = chat;
+        }
+        ChatSlotStep::Apply { close_old, open } => {
+            if let (true, Some((id, _))) = (close_old, occupant) {
+                cx.defer(DockOp::Close {
+                    what: Target::Id(id),
+                });
+            }
+            if let Some(chat) = open {
+                cx.defer(DockOp::Embed {
+                    host: Target::Id(host_id),
+                    slot: SLOT_CHAT,
+                    comp: ComponentRef::new(COMP_THREAD, chat),
+                    name: None,
+                });
+            }
+        }
+    }
+}
 
 impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
     fn ty(&self) -> ComponentType {
@@ -89,6 +183,7 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
             singleton: true,
             embeddable: Embeddable::No,
             slots: &CHATS_SLOTS,
+            header: voxy_dock::HeaderMode::Custom,
         }
     }
     fn title(&self, _c: &Component, _state: &AppEnvState<'_>) -> SharedStr {
@@ -101,6 +196,7 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
         cx: &mut ComponentCx<'_, '_, AppEnvState<'_>>,
     ) {
         let host_id = cx.host.id;
+        sync_chat_slot(cx, host_id);
         let has_embedded = cx
             .env
             .world
@@ -115,21 +211,25 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
             0.0
         };
         let mut render = |ui: &mut egui::Ui,
-                          slot: Option<egui::Rect>,
+                          slot: Option<(ChatSlot, egui::Rect)>,
                           region: &mut dyn FnMut(
             &mut egui::Ui,
             &mut ChatsScreenState,
             &mut DataManager,
         )| {
-            if let Some(rect) = slot.filter(|rect| rect.is_positive()) {
+            if let Some((target, rect)) = slot.filter(|(_, rect)| rect.is_positive()) {
+                let (slot_name, salt) = match target {
+                    ChatSlot::List => (SLOT_DOCK, "chats_slot_box"),
+                    ChatSlot::Dialog => (SLOT_CHAT, "chats_dialog_slot_box"),
+                };
                 let mut slot_ui = ui.new_child(
                     egui::UiBuilder::new()
-                        .id_salt(("chats_slot_box", host_id))
+                        .id_salt((salt, host_id))
                         .max_rect(rect)
                         .layout(egui::Layout::top_down(egui::Align::LEFT)),
                 );
                 slot_ui.set_clip_rect(rect);
-                cx.embed(&mut slot_ui, SLOT_DOCK);
+                cx.embed(&mut slot_ui, slot_name);
             }
             let app = &mut cx.env.state.app;
             region(ui, &mut app.chats, &mut app.data);
@@ -138,6 +238,13 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
             ui,
             &mut ChatDockAdapter::new(host_id.as_u32(), slot_height, &mut render),
         );
+        let chats = &mut cx.state().app.chats;
+        let handle = chats.list_header_handle.take();
+        // Шапка диалога сервера и широкого режима без списка тянет не Chats, а чат в слоте.
+        chats.dialog_header_handle = None;
+        if let Some(handle) = handle {
+            cx.drag_handle(&handle);
+        }
         DockRenderer::collect_chat_events(cx.state().app);
     }
 }
@@ -168,8 +275,10 @@ impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
             draggable: true,
             closable: true,
             singleton: false,
-            embeddable: Embeddable::No,
+            // Встраивается в слот открытого чата `Chats`; вкладкой/панелью живёт и без него.
+            embeddable: Embeddable::OnlyIn(&[COMP_CHATS]),
             slots: &THREAD_SLOTS,
+            header: voxy_dock::HeaderMode::Custom,
         }
     }
     fn title(&self, c: &Component, _state: &AppEnvState<'_>) -> SharedStr {
@@ -203,9 +312,17 @@ impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
                 });
         }
 
+        let flat = cx.presentation != Presentation::Embedded;
         let app = &mut cx.state().app;
+        app.chats.dialog_flat = flat;
         show_single_chat_thread_screen(ui, &mut app.chats, &mut app.data, c.r#ref.arg);
+        let handle = app.chats.dialog_header_handle.take();
+        app.chats.dialog_flat = false;
         DockRenderer::collect_chat_events(app);
+        if let Some(handle) = handle {
+            // Шапка чата тянет весь чат: во встроенном слоте это «вынести из Chats».
+            cx.drag_handle(&handle);
+        }
     }
 }
 
@@ -236,6 +353,7 @@ impl ComponentBehavior<AppEnvState<'_>> for VoiceBehavior {
             singleton: true,
             embeddable: Embeddable::No,
             slots: &VOICE_SLOTS,
+            header: voxy_dock::HeaderMode::Dock,
         }
     }
     fn title(&self, _c: &Component, _state: &AppEnvState<'_>) -> SharedStr {
@@ -291,6 +409,7 @@ impl ComponentBehavior<AppEnvState<'_>> for PlayerBehavior {
             singleton: false,
             embeddable: Embeddable::OnlyIn(&[COMP_CHATS, COMP_THREAD]),
             slots: &[],
+            header: voxy_dock::HeaderMode::Dock,
         }
     }
     fn title(&self, _c: &Component, _state: &AppEnvState<'_>) -> SharedStr {
@@ -482,4 +601,69 @@ pub fn build_registry<'a>() -> ComponentRegistry<AppEnvState<'a>> {
     reg.register(Rc::new(ScreenBehavior));
     reg.register(Rc::new(UiKitBehavior));
     reg
+}
+
+#[cfg(test)]
+mod chat_slot_tests {
+    use super::{plan_chat_slot, ChatSlotStep};
+
+    #[test]
+    fn nothing_selected_and_empty_slot_is_idle() {
+        assert_eq!(plan_chat_slot(None, None, None), ChatSlotStep::Idle);
+    }
+
+    #[test]
+    fn selecting_a_chat_in_the_list_opens_it_in_the_slot() {
+        assert_eq!(
+            plan_chat_slot(None, None, Some(7)),
+            ChatSlotStep::Apply {
+                close_old: false,
+                open: Some(7)
+            }
+        );
+    }
+
+    #[test]
+    fn selecting_another_chat_closes_the_old_one_first() {
+        assert_eq!(
+            plan_chat_slot(Some(7), Some(7), Some(8)),
+            ChatSlotStep::Apply {
+                close_old: true,
+                open: Some(8)
+            }
+        );
+    }
+
+    #[test]
+    fn clearing_the_selection_only_closes_the_occupant() {
+        assert_eq!(
+            plan_chat_slot(Some(7), Some(7), None),
+            ChatSlotStep::Apply {
+                close_old: true,
+                open: None
+            }
+        );
+    }
+
+    #[test]
+    fn detaching_the_chat_clears_the_selection_instead_of_reopening_it() {
+        // Чат вынесли из слота: жилец пропал, а выбор ещё указывает на него.
+        assert_eq!(
+            plan_chat_slot(Some(7), None, Some(7)),
+            ChatSlotStep::FollowDock(None)
+        );
+    }
+
+    #[test]
+    fn a_chat_dropped_onto_the_slot_becomes_the_selection() {
+        assert_eq!(
+            plan_chat_slot(Some(7), Some(9), Some(7)),
+            ChatSlotStep::FollowDock(Some(9))
+        );
+    }
+
+    #[test]
+    fn once_the_slot_follows_the_dock_the_next_frame_is_idle() {
+        assert_eq!(plan_chat_slot(Some(9), Some(9), Some(9)), ChatSlotStep::Idle);
+    }
 }

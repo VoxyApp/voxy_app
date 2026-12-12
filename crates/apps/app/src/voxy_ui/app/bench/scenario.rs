@@ -51,6 +51,7 @@ pub fn apply(app: &mut VoxyApp, idx: usize) {
         3 => {
             app.state.data.set_logged_in(true);
             app.state.chats.main_chats_selected_id = None;
+            app.state.chats.chat_slot_seen = None;
             app.state.chats.selected_chat_id = None;
             let layout = Layout::leaf(ComponentRef::new(registry::COMP_CHATS, 0));
             app.dock.apply_layout(&layout);
@@ -59,6 +60,7 @@ pub fn apply(app: &mut VoxyApp, idx: usize) {
             app.state.data.set_logged_in(true);
             app.state.data.select_chat(chat1_id);
             app.state.chats.main_chats_selected_id = Some(chat1_id);
+            app.state.chats.chat_slot_seen = None;
             app.state.chats.selected_chat_id = Some(chat1_id);
             app.state.data.ui().green_outline_chat_id = Some(chat1_id);
             let layout = Layout::leaf(ComponentRef::new(registry::COMP_CHATS, 0));
@@ -68,6 +70,7 @@ pub fn apply(app: &mut VoxyApp, idx: usize) {
             app.state.data.set_logged_in(true);
             app.state.data.select_chat(chat1_id);
             app.state.chats.main_chats_selected_id = Some(chat1_id);
+            app.state.chats.chat_slot_seen = None;
             app.state.chats.selected_chat_id = Some(chat1_id);
             let layout = Layout::hsplit(
                 &[0.5],
@@ -82,6 +85,7 @@ pub fn apply(app: &mut VoxyApp, idx: usize) {
             app.state.data.set_logged_in(true);
             app.state.data.select_chat(chat1_id);
             app.state.chats.main_chats_selected_id = Some(chat1_id);
+            app.state.chats.chat_slot_seen = None;
             app.state.chats.selected_chat_id = Some(chat1_id);
             app.state.data.ui().green_outline_chat_id = Some(chat1_id);
             let layout = Layout::hsplit(
@@ -101,6 +105,7 @@ pub fn apply(app: &mut VoxyApp, idx: usize) {
             app.state.data.set_logged_in(true);
             app.state.data.select_chat(chat1_id);
             app.state.chats.main_chats_selected_id = Some(chat1_id);
+            app.state.chats.chat_slot_seen = None;
             app.state.chats.selected_chat_id = Some(chat1_id);
             app.state.data.ui().green_outline_chat_id = Some(chat1_id);
             let layout = Layout::hsplit(

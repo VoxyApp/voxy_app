@@ -44,6 +44,23 @@ pub fn column_geometry(col: Rect, slot_height: f32) -> ColumnGeometry {
     }
 }
 
+/// Высота строки шапки списка («Чаты» + поиск): по ней тянется весь компонент.
+const LIST_HEADER_H: f32 = 30.0;
+
+/// Ручка перетаскивания под строкой шапки: создаётся до кнопок, поэтому клики по ним не
+/// перехватывает, а пустое место шапки тянет весь компонент.
+fn list_header_handle(ui: &mut Ui, state: &mut ChatsScreenState, host_id: u32) {
+    let rect = Rect::from_min_size(
+        ui.cursor().min,
+        Vec2::new(ui.available_width(), LIST_HEADER_H),
+    );
+    state.list_header_handle = Some(ui.interact(
+        rect,
+        ui.id().with(("list_header_handle", host_id)),
+        Sense::drag(),
+    ));
+}
+
 pub fn show_chat_list_column(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
@@ -57,6 +74,7 @@ pub fn show_chat_list_column(
     {
         super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
+        list_header_handle(ui, state, host_id);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Чаты")
@@ -187,7 +205,7 @@ pub fn show_servers_list_column(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
     dm: &mut DataManager,
-    _host_id: u32,
+    host_id: u32,
     slot_height: f32,
     theme: &VoxyTheme,
     is_narrow: bool,
@@ -196,6 +214,7 @@ pub fn show_servers_list_column(
     {
         super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
+        list_header_handle(ui, state, host_id);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Сервера")

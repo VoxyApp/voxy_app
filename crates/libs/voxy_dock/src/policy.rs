@@ -104,7 +104,7 @@ impl DockWorld {
                     .filter(|c| Some(c.id) != child_id)
                     .count()
             });
-            if count >= max {
+            if count >= max && spec.policy != DropPolicy::Replace {
                 return Err(DropError::SlotFull);
             }
         }

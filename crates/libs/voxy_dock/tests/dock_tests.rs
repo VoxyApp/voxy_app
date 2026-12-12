@@ -66,6 +66,7 @@ fn test_caps() -> Rc<CapsTable> {
             singleton: true,
             embeddable: Embeddable::No,
             slots: &CHATS_SLOTS,
+            header: voxy_dock::HeaderMode::Dock,
         },
     );
     t.insert(
@@ -76,6 +77,7 @@ fn test_caps() -> Rc<CapsTable> {
             singleton: false,
             embeddable: Embeddable::No,
             slots: &[],
+            header: voxy_dock::HeaderMode::Dock,
         },
     );
     t.insert(
@@ -86,6 +88,7 @@ fn test_caps() -> Rc<CapsTable> {
             singleton: false,
             embeddable: Embeddable::OnlyIn(&[T_CHATS, T_THREAD]),
             slots: &PLAYER_SLOTS,
+            header: voxy_dock::HeaderMode::Dock,
         },
     );
     t.insert(
@@ -96,6 +99,7 @@ fn test_caps() -> Rc<CapsTable> {
             singleton: true,
             embeddable: Embeddable::No,
             slots: &VOICE_SLOTS,
+            header: voxy_dock::HeaderMode::Dock,
         },
     );
     t.insert(
@@ -106,6 +110,7 @@ fn test_caps() -> Rc<CapsTable> {
             singleton: false,
             embeddable: Embeddable::Anywhere,
             slots: &PLAYER_SLOTS,
+            header: voxy_dock::HeaderMode::Dock,
         },
     );
     Rc::new(t)
@@ -144,7 +149,10 @@ fn handles_and_layout_roundtrip_with_serde() {
 
 #[test]
 fn policy_enforces_matrix_cycles_depth_and_slot_capacity() {
-    let mut world = DockWorld::new(DockConfig { max_embed_depth: 2 }, test_caps());
+    let mut world = DockWorld::new(DockConfig {
+            max_embed_depth: 2,
+            ..DockConfig::default()
+        }, test_caps());
 
     let chats_id = world
         .root()

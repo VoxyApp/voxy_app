@@ -24,6 +24,15 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
+/// В какой слот хозяина-Chats встраивается вложенная dock-панель.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatSlot {
+    /// Под списком: плеер/профиль.
+    List,
+    /// Справа от списка: открытый чат (занимает всю область до нижнего края).
+    Dialog,
+}
+
 /// Registry-owned bridge: lend UI state for one region, releasing it before embedding.
 pub struct ChatDockAdapter<'a> {
     host_id: u32,
@@ -31,8 +40,11 @@ pub struct ChatDockAdapter<'a> {
     render: &'a mut ChatRegionRenderer<'a>,
 }
 
-type ChatRegionRenderer<'a> = dyn FnMut(&mut Ui, Option<Rect>, &mut dyn FnMut(&mut Ui, &mut ChatsScreenState, &mut DataManager))
-    + 'a;
+type ChatRegionRenderer<'a> = dyn FnMut(
+        &mut Ui,
+        Option<(ChatSlot, Rect)>,
+        &mut dyn FnMut(&mut Ui, &mut ChatsScreenState, &mut DataManager),
+    ) + 'a;
 
 impl std::fmt::Debug for ChatDockAdapter<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -55,10 +67,16 @@ impl<'a> ChatDockAdapter<'a> {
     fn with_state(
         &mut self,
         ui: &mut Ui,
-        slot: Option<Rect>,
+        slot: Option<(ChatSlot, Rect)>,
         mut region: impl FnMut(&mut Ui, &mut ChatsScreenState, &mut DataManager),
     ) {
         (self.render)(ui, slot, &mut region);
+    }
+
+    /// Встроенный чат справа от списка: вся область `rect` отдаётся слоту `SLOT_CHAT`.
+    fn show_dialog_slot(&mut self, ui: &mut Ui, rect: Rect) {
+        self.with_state(ui, Some((ChatSlot::Dialog, rect)), |_, _, _| {});
+        let _ = ui.allocate_rect(rect, Sense::hover());
     }
 
     fn show_list(&mut self, ui: &mut Ui, theme: &VoxyTheme, servers: bool, narrow: bool) {
@@ -74,7 +92,7 @@ impl<'a> ChatDockAdapter<'a> {
         });
         if let Some((slot, nav, column)) = footer {
             // Chat list used to skip a zero-height slot; the server list always offered it.
-            let slot = (servers || height > 0.0).then_some(slot);
+            let slot = (servers || height > 0.0).then_some((ChatSlot::List, slot));
             self.with_state(ui, slot, |ui, state, _| {
                 if nav.is_positive() {
                     let salt = if servers {
@@ -141,6 +159,16 @@ pub struct ChatsScreenState {
     /// Прошлый кадр был в узком режиме (< 480 px): по переходу «широкий → узкий» открываем
     /// уже выбранный чат вместо списка.
     pub was_narrow: bool,
+    /// Ручка перетаскивания всего компонента: пустое место шапки («Чаты + поиск»; в узком режиме
+    /// — шапки диалога). Создаётся под элементами шапки и забирается `ChatsBehavior`.
+    pub list_header_handle: Option<Response>,
+    /// Ручка перетаскивания шапки чата (внутри `ThreadBehavior`): тянет сам чат.
+    pub dialog_header_handle: Option<Response>,
+    /// Чат рисуется «плоско»: без собственной карточки (его рисует dock). Ставит `ThreadBehavior`.
+    pub dialog_flat: bool,
+    /// Чат, который `ChatsBehavior` видел во встроенном слоте в прошлый кадр; по расхождению с
+    /// текущим жильцом отличаем изменение со стороны дока (drop, вынос) от выбора в списке.
+    pub chat_slot_seen: Option<u64>,
 }
 
 impl Default for ChatsScreenState {
@@ -172,6 +200,10 @@ impl Default for ChatsScreenState {
             feed_bubble_w: 0.0,
             list_width: LIST_DEFAULT_W,
             was_narrow: false,
+            list_header_handle: None,
+            dialog_header_handle: None,
+            dialog_flat: false,
+            chat_slot_seen: None,
         }
     }
 }
@@ -183,8 +215,8 @@ pub fn show_chats_screen(ui: &mut Ui, dock: &mut ChatDockAdapter<'_>) {
     let mut collapsed = false;
     let mut narrow_dialog = false;
     let mut list_pref = LIST_DEFAULT_W;
-    // Ширина содержимого после внутренних полей рамки (`Margin::same(8)` с обеих сторон).
-    let is_narrow = ui.available_width() - 16.0 < 480.0;
+    // Рамку и отступы рисует dock (карточка), поэтому ширина содержимого — вся доступная.
+    let is_narrow = ui.available_width() < 480.0;
     dock.with_state(ui, None, |_, state, dm| {
         list_pref = state.list_width;
         state.selected_chat_id = state.main_chats_selected_id;
@@ -206,10 +238,7 @@ pub fn show_chats_screen(ui: &mut Ui, dock: &mut ChatDockAdapter<'_>) {
         narrow_dialog = state.narrow_dialog_open;
     });
     ui.set_clip_rect(ui.max_rect());
-    Frame::new()
-        .fill(theme.bg_canvas)
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
+    {
             let total_w = ui.available_width();
             let avail_h = ui.available_height().max(120.0);
             ui.allocate_ui_with_layout(
@@ -265,17 +294,18 @@ pub fn show_chats_screen(ui: &mut Ui, dock: &mut ChatDockAdapter<'_>) {
                                     Vec2::new(dialog_w, avail_h),
                                     Layout::top_down(Align::Min),
                                     |ui| {
-                                        dock.with_state(ui, None, |ui, state, dm| {
-                                            if servers {
+                                        if servers {
+                                            dock.with_state(ui, None, |ui, state, dm| {
                                                 columns::show_server_channel_dialog_column(
                                                     ui, state, dm, &theme, false,
                                                 );
-                                            } else {
-                                                columns::show_active_dialog_column(
-                                                    ui, state, dm, &theme, false,
-                                                );
-                                            }
-                                        })
+                                            });
+                                        } else {
+                                            // Чат живёт во вложенной панели: его можно вынести
+                                            // за шапку, а область занимает всю высоту справа.
+                                            let rect = ui.available_rect_before_wrap();
+                                            dock.show_dialog_slot(ui, rect);
+                                        }
                                     },
                                 );
                             } else if narrow_dialog {
@@ -307,7 +337,7 @@ pub fn show_chats_screen(ui: &mut Ui, dock: &mut ChatDockAdapter<'_>) {
                     );
                 },
             );
-        });
+    }
 }
 
 pub fn show_single_chat_thread_screen(
@@ -321,44 +351,13 @@ pub fn show_single_chat_thread_screen(
     let prev_selected_chat_id = state.selected_chat_id;
     state.selected_chat_id = Some(chat_id);
 
-    let has_inline_preview = dm
-        .ui()
-        .file_preview
-        .as_ref()
-        .map(|p| matches!(p.kind, PreviewMediaKind::Text))
-        .unwrap_or(false);
-
+    // Рамку и отступы рисует dock (карточка) либо слот хозяина.
     ui.set_clip_rect(ui.max_rect());
-    Frame::new()
-        .fill(theme.bg_canvas)
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            let total_w = ui.available_width();
-
-            let avail_h = ui.available_height().max(120.0);
-            let _ = has_inline_preview;
-            let preview_w = 0.0;
-            let dialog_w = if preview_w > 0.0 {
-                (total_w - preview_w - 12.0).max(240.0)
-            } else {
-                total_w
-            };
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(total_w, avail_h),
-                Layout::left_to_right(Align::TOP),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(dialog_w, avail_h),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            columns::show_active_dialog_column(ui, state, dm, &theme, false);
-                        },
-                    );
-                    let _ = preview_w;
-                },
-            );
-        });
+    let avail = ui.available_size();
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail.x, avail.y.max(120.0)),
+        Layout::top_down(Align::Min),
+        |ui| columns::show_active_dialog_column(ui, state, dm, &theme, false),
+    );
     state.selected_chat_id = prev_selected_chat_id;
 }

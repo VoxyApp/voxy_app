@@ -383,7 +383,10 @@ fn cycles_are_rejected() {
 
 #[test]
 fn depth_limit_stops_runaway_nesting() {
-    let mut w = DockWorld::new(DockConfig { max_embed_depth: 2 }, caps_table());
+    let mut w = DockWorld::new(DockConfig {
+            max_embed_depth: 2,
+            ..DockConfig::default()
+        }, caps_table());
     let mut a = w.root().tab(r(BOX, 1)).expect("ok");
     let mut b = a.embed(INNER, r(BOX, 2)).expect("глубина 1");
     let mut c = b.embed(INNER, r(BOX, 3)).expect("глубина 2");
@@ -392,7 +395,10 @@ fn depth_limit_stops_runaway_nesting() {
 
 #[test]
 fn deep_nesting_works_when_the_limit_allows() {
-    let mut w = DockWorld::new(DockConfig { max_embed_depth: 6 }, caps_table());
+    let mut w = DockWorld::new(DockConfig {
+            max_embed_depth: 6,
+            ..DockConfig::default()
+        }, caps_table());
     let mut prev = w.root().tab(r(BOX, 0)).expect("ok").id();
     for level in 1..6 {
         prev = w
@@ -841,7 +847,10 @@ fn random_operations_keep_the_world_consistent_and_layouts_roundtrip() {
         Edge::Center,
     ];
     let mut rng = Rng(0xA076_1D64_78BD_642F);
-    let mut w = DockWorld::new(DockConfig { max_embed_depth: 3 }, caps_table());
+    let mut w = DockWorld::new(DockConfig {
+            max_embed_depth: 3,
+            ..DockConfig::default()
+        }, caps_table());
     let (mut ok, mut rejected) = (0, 0);
 
     for step in 0..4000 {

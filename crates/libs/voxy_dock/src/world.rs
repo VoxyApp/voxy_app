@@ -22,11 +22,39 @@ use crate::tree::*;
 pub struct DockConfig {
     /// Защита от бесконечной рекурсии. По умолчанию 3.
     pub max_embed_depth: u8,
+    pub style: DockStyle,
 }
 
 impl Default for DockConfig {
     fn default() -> Self {
-        Self { max_embed_depth: 3 }
+        Self {
+            max_embed_depth: 3,
+            style: DockStyle::default(),
+        }
+    }
+}
+
+/// Оформление карточек и зазоров: единое для всех панелей, компоненты рисуют только содержимое.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockStyle {
+    /// Видимый зазор между соседними панелями. Он же разделитель.
+    pub gap: f32,
+    /// Ширина зоны ресайза поперёк зазора (может быть шире самого зазора).
+    pub resize_hit: f32,
+    /// Скругление карточки панели.
+    pub radius: u8,
+    /// Внутренний отступ карточки компонента с собственной шапкой.
+    pub padding: f32,
+}
+
+impl Default for DockStyle {
+    fn default() -> Self {
+        Self {
+            gap: 6.0,
+            resize_hit: 10.0,
+            radius: 10,
+            padding: 8.0,
+        }
     }
 }
 
@@ -668,11 +696,52 @@ impl DockWorld {
             return Ok(Self::found(existing));
         }
         self.check_embed(r, None, &host_comp, slot)?;
+        self.evict_for_slot(host_id, slot);
         let space = self.ensure_embed_space(host_id, slot);
         let comp = self.new_component(r);
         self.tree_mut(space)?.push_tab(comp);
         self.set_anchor(name, comp.id);
         Ok(self.created_in(space, comp.id))
+    }
+
+    /// Политика `Replace`: освобождает место в полном слоте, отправляя прежних жильцов
+    /// вкладками в root. Для остальных политик ничего не делает.
+    fn evict_for_slot(&mut self, host: ComponentId, slot: SlotName) {
+        let Some(host_comp) = self.component(host) else {
+            return;
+        };
+        let Ok(caps) = self.caps_for(host_comp.ty()) else {
+            return;
+        };
+        let Some(spec) = caps.slot(slot).copied() else {
+            return;
+        };
+        let (DropPolicy::Replace, Some(max)) = (spec.policy, spec.max_children) else {
+            return;
+        };
+        let Some(space) = self.embed_space(host, slot) else {
+            return;
+        };
+        let root = self.root_space();
+        loop {
+            let occupants = self.tree(space).map(|t| t.components()).unwrap_or_default();
+            if occupants.len() < max.max(1) {
+                break;
+            }
+            let Some(old) = occupants.first().copied() else {
+                break;
+            };
+            let Ok((_, comp)) = self.detach(old.id) else {
+                break;
+            };
+            if let Ok(tree) = self.tree_mut(root) {
+                tree.push_tab(comp);
+            }
+            self.events.push(DockEvent::Moved {
+                id: old.id,
+                to: root,
+            });
+        }
     }
 
     fn detach(&mut self, id: ComponentId) -> Result<(SpaceId, Component), DropError> {
@@ -761,6 +830,7 @@ impl DockWorld {
                 to_space
             }
             Dest::Slot { host, slot } => {
+                self.evict_for_slot(host, slot);
                 let sp = self.ensure_embed_space(host, slot);
                 self.tree_mut(sp)?.push_tab(comp);
                 sp

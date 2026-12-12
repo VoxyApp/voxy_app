@@ -29,7 +29,9 @@ pub fn draw_chat_conversation_pane(
     voxy_common::alloc_scope!("feed::conv_pane");
     let initials: String = title.chars().take(2).collect();
     let pane_total_h = ui.available_height().max(140.0);
-    let frame_margin: f32 = 10.0;
+    // Плоский режим: карточку рисует dock, поэтому ни рамки, ни отступа у панели нет.
+    let flat = state.dialog_flat;
+    let frame_margin: f32 = if flat { 0.0 } else { 10.0 };
     let usable_h = (pane_total_h - 2.0 * frame_margin).max(100.0);
 
     let header_h: f32 = 34.0;
@@ -46,10 +48,15 @@ pub fn draw_chat_conversation_pane(
         pane_full_rect.max.y,
     ]);
 
+    let (pane_fill, pane_stroke, pane_radius) = if flat {
+        (Color32::TRANSPARENT, Stroke::NONE, 0)
+    } else {
+        (theme.bg_surface, Stroke::new(1.0, theme.border_subtle), 12)
+    };
     Frame::new()
-        .fill(theme.bg_surface)
-        .stroke(Stroke::new(1.0, theme.border_subtle))
-        .corner_radius(CornerRadius::same(12))
+        .fill(pane_fill)
+        .stroke(pane_stroke)
+        .corner_radius(CornerRadius::same(pane_radius))
         .inner_margin(Margin::same(frame_margin as i8))
         .show(ui, |ui| {
             let inner_w = ui.available_width();
@@ -58,6 +65,21 @@ pub fn draw_chat_conversation_pane(
             ui.set_max_height(usable_h);
 
             // 1. Header
+            {
+                // Ручка под элементами шапки: в узком режиме списка нет, и шапка диалога тянет
+                // весь компонент; иначе она тянет сам чат (выносит его из слота).
+                let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(inner_w, header_h));
+                let handle = ui.interact(
+                    rect,
+                    ui.id().with("dialog_header_handle"),
+                    Sense::drag(),
+                );
+                if is_narrow {
+                    state.list_header_handle = Some(handle);
+                } else {
+                    state.dialog_header_handle = Some(handle);
+                }
+            }
             ui.allocate_ui_with_layout(
                 Vec2::new(inner_w, header_h),
                 Layout::left_to_right(Align::Center),

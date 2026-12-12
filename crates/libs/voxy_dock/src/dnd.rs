@@ -96,11 +96,18 @@ impl DockWorld {
         }
 
         let res = match (spec.kind, spec.policy, drag.payload, dragged_ref) {
-            (SlotKind::Embed { .. }, DropPolicy::Embed, DragPayload::Component(id), Some(r)) => {
+            (
+                SlotKind::Embed { .. },
+                DropPolicy::Embed | DropPolicy::Replace,
+                DragPayload::Component(id),
+                Some(r),
+            ) => {
                 self.check_embed(r, Some(id), &host_comp, slot)
                     .map(|_| DropIntent::Embed { host, slot })
             }
-            (SlotKind::Embed { .. }, DropPolicy::Embed, _, _) => Err(DropError::NotAccepted),
+            (SlotKind::Embed { .. }, DropPolicy::Embed | DropPolicy::Replace, _, _) => {
+                Err(DropError::NotAccepted)
+            }
             _ => self
                 .check_slot_payload(drag.payload, dragged_ref, &host_comp, slot)
                 .map(|_| DropIntent::Notify { host, slot }),

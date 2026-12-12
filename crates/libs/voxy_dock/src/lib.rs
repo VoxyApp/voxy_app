@@ -18,7 +18,8 @@ pub mod tree;
 pub mod world;
 
 pub use behavior::{
-    ComponentBehavior, ComponentCx, ComponentRegistry, EmbedResponse, Env, Outbox, drag_source,
+    ComponentBehavior, ComponentCx, ComponentRegistry, EmbedResponse, Env, HeaderActions,
+    HeaderResponse, Outbox, drag_source,
 };
 pub use caps::*;
 pub use geometry::{EDGE_FRACTION, MIN_EDGE_ZONE, drag_divider, edge_for_pointer, ghost_rect, split_sizes};

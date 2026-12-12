@@ -45,6 +45,7 @@ fn caps() -> Rc<CapsTable> {
                     Embeddable::No
                 },
                 slots,
+                header: HeaderMode::Dock,
             },
         );
     }

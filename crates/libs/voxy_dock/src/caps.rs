@@ -34,6 +34,9 @@ pub enum DropPolicy {
     Consume,
     /// Встроить как вкладку во вложенное пространство слота (`SlotKind::Embed`).
     Embed,
+    /// Как `Embed`, но полный слот не отклоняет drop: прежние жильцы уходят вкладками в root,
+    /// новый занимает место («умная замена»). Имеет смысл с `max_children: Some(n)`.
+    Replace,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -160,6 +163,16 @@ pub enum Presentation {
     Embedded,
 }
 
+/// Кто рисует шапку компонента и делает её ручкой перетаскивания.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HeaderMode {
+    /// Шапку (заголовок, ×, ↗, grip) рисует dock и она же служит ручкой.
+    #[default]
+    Dock,
+    /// Шапку рисует сам компонент через `ComponentCx::header`; dock отдаёт ему всю карточку.
+    Custom,
+}
+
 #[derive(Clone, Copy)]
 pub struct Caps {
     pub draggable: bool,
@@ -168,6 +181,7 @@ pub struct Caps {
     pub singleton: bool,
     pub embeddable: Embeddable,
     pub slots: &'static [SlotSpec],
+    pub header: HeaderMode,
 }
 
 impl Default for Caps {
@@ -178,6 +192,7 @@ impl Default for Caps {
             singleton: false,
             embeddable: Embeddable::No,
             slots: &[],
+            header: HeaderMode::Dock,
         }
     }
 }

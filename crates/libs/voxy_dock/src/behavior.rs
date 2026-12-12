@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use egui::{Align2, CornerRadius, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui};
+use egui::{
+    Align, Align2, CornerRadius, CursorIcon, FontId, Layout, Rect, Response, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2,
+};
 use rustc_hash::FxHashMap;
 use voxy_common::str::SharedStr;
 
@@ -38,6 +41,57 @@ pub struct ComponentCx<'a, 'b, S> {
     pub env: &'a mut Env<'b, S>,
     pub host: Component,
     pub presentation: Presentation,
+    /// Пространство, в котором лежит компонент.
+    pub space: SpaceId,
+    /// Вся панель компонента (шапка + тело): по ней строятся «призрак» и источник drag-а.
+    pub panel_rect: Rect,
+}
+
+/// Результат [`ComponentCx::header`].
+pub struct HeaderResponse {
+    pub rect: Rect,
+    /// Ответ ручки (весь прямоугольник шапки, под элементами компонента).
+    pub handle: Response,
+}
+
+/// Помощники шапки: стандартные кнопки окна. Действия выполняются после замыкания шапки.
+#[derive(Default)]
+pub struct HeaderActions {
+    close: bool,
+    pop_out: bool,
+}
+
+const HEADER_BTN: f32 = 22.0;
+
+impl HeaderActions {
+    fn button(ui: &mut Ui, glyph: &str, tip: &str) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(HEADER_BTN), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(4),
+                ui.visuals().widgets.hovered.bg_fill,
+            );
+        }
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::proportional(13.0),
+            ui.visuals().text_color(),
+        );
+        resp.on_hover_text(tip).clicked()
+    }
+
+    /// Кнопка «×». Вызывать внутри `right_to_left`-раскладки, если нужен правый край.
+    pub fn close_button(&mut self, ui: &mut Ui) {
+        self.close |= Self::button(ui, "×", "Закрыть");
+    }
+
+    /// Кнопка «↗» (вынести во вкладку).
+    pub fn pop_out_button(&mut self, ui: &mut Ui) {
+        self.pop_out |= Self::button(ui, "↗", "Вынести во вкладку");
+    }
 }
 
 pub struct EmbedResponse {
@@ -71,6 +125,71 @@ impl<S> ComponentCx<'_, '_, S> {
                 title: title.into(),
             });
         }
+    }
+
+    /// Ручка перетаскивания всего компонента (шапка + тело). Для `Presentation::Tab` ручкой
+    /// служит вкладка в таб-баре, поэтому здесь ничего не происходит.
+    pub fn drag_handle(&mut self, response: &Response) {
+        if self.presentation == Presentation::Tab {
+            return;
+        }
+        let caps = self.env.world.caps_or_default(self.host.ty());
+        if !caps.draggable {
+            return;
+        }
+        if response.hovered() && !self.env.world.is_dragging() {
+            response.ctx.set_cursor_icon(CursorIcon::Grab);
+        }
+        if response.drag_started() && self.env.world.drag.is_none() {
+            let title = self.env.registry.get(self.host.ty()).map_or_else(
+                || SharedStr::from(self.host.ty().0),
+                |b| b.title(&self.host, &*self.env.state),
+            );
+            self.env.world.drag = Some(DragSession {
+                payload: DragPayload::Component(self.host.id),
+                source: Some(self.space),
+                source_rect: self.panel_rect,
+                title,
+            });
+        }
+    }
+
+    /// Шапка, которую рисует компонент. Под элементами лежит ручка на весь прямоугольник:
+    /// кнопки и поля, добавленные в `add`, перехватывают клики, пустое место тянет компонент.
+    pub fn header(
+        &mut self,
+        ui: &mut Ui,
+        height: f32,
+        add: impl FnOnce(&mut Ui, &mut HeaderActions),
+    ) -> HeaderResponse {
+        let avail = ui.available_rect_before_wrap();
+        let rect = Rect::from_min_size(avail.min, Vec2::new(avail.width(), height.min(avail.height())));
+        let handle = ui.interact(
+            rect,
+            ui.id().with(("dock_header", self.host.id)),
+            Sense::drag(),
+        );
+        self.drag_handle(&handle);
+
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let mut actions = HeaderActions::default();
+        add(&mut child, &mut actions);
+        ui.advance_cursor_after_rect(rect);
+
+        if actions.close {
+            self.env.world.defer(DockOp::Close {
+                what: Target::Id(self.host.id),
+            });
+        }
+        if actions.pop_out {
+            self.pop_out_to_root();
+        }
+        HeaderResponse { rect, handle }
     }
 
     /// Область встраивания: внутри рисуется вложенная dock-панель.

@@ -9,7 +9,7 @@ use voxy_common::str::SharedStr;
 
 use crate::ComponentRegistry;
 use crate::behavior::{ComponentCx, Env};
-use crate::caps::{Presentation, Tone};
+use crate::caps::{HeaderMode, Presentation, Tone};
 use crate::geometry::{drag_divider, split_sizes};
 use crate::ids::{Component, SpaceId};
 use crate::ops::{DockOp, MoveTo, Target};
@@ -160,6 +160,7 @@ fn show_content<S>(
     behavior: &dyn crate::behavior::ComponentBehavior<S>,
     component: &mut Component,
     presentation: Presentation,
+    panel: Panel,
     rect: Rect,
 ) {
     let mode = env.world.panel_mode;
@@ -169,7 +170,7 @@ fn show_content<S>(
         behavior.dirty_rev(component, &*env.state)
     };
     let Some(rev) = rev else {
-        run_behavior(ui, env, behavior, component, presentation);
+        run_behavior(ui, env, behavior, component, presentation, panel);
         return;
     };
 
@@ -196,7 +197,7 @@ fn show_content<S>(
 
     let hit_start = env.world.hits.len();
     let mark = begin_capture(ui);
-    run_behavior(ui, env, behavior, component, presentation);
+    run_behavior(ui, env, behavior, component, presentation, panel);
     let mut fresh = std::mem::take(&mut env.world.capture_buf);
     finish_capture(&ctx, mark, &mut fresh);
 
@@ -218,17 +219,40 @@ fn show_content<S>(
     env.world.capture_buf = fresh;
 }
 
+/// Где лежит панель компонента: нужна `ComponentCx` для ручки перетаскивания.
+#[derive(Clone, Copy)]
+struct Panel {
+    space: SpaceId,
+    rect: Rect,
+}
+
+/// Карточка панели: фон и тонкая обводка. Одинакова для всех панелей и вкладок.
+fn paint_card(ui: &Ui, rect: Rect, radius: u8) {
+    let widgets = &ui.style().visuals.widgets.noninteractive;
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius), widgets.bg_fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(radius),
+        Stroke::new(1.0, widgets.bg_stroke.color),
+        StrokeKind::Inside,
+    );
+}
+
 fn run_behavior<S>(
     ui: &mut Ui,
     env: &mut Env<'_, S>,
     behavior: &dyn crate::behavior::ComponentBehavior<S>,
     component: &mut Component,
     presentation: Presentation,
+    panel: Panel,
 ) {
     let mut cx = ComponentCx {
         env,
         host: *component,
         presentation,
+        space: panel.space,
+        panel_rect: panel.rect,
     };
     voxy_common::alloc_scope!("dock::behavior_ui");
     behavior.ui(ui, component, &mut cx);
@@ -257,7 +281,14 @@ fn render_leaf<S>(
         Presentation::Leaf
     };
 
-    let header_h = if is_embedded_space { 22.0 } else { 24.0 };
+    let custom = caps.header == HeaderMode::Custom;
+    let header_h = if custom {
+        0.0
+    } else if is_embedded_space {
+        22.0
+    } else {
+        24.0
+    };
     let mut leaf_ui = ui.new_child(
         UiBuilder::new()
             .id_salt(component.id)
@@ -266,135 +297,139 @@ fn render_leaf<S>(
     );
     leaf_ui.set_clip_rect(rect);
 
-    leaf_ui.painter().rect_filled(
-        rect,
-        CornerRadius::same(4),
-        leaf_ui.style().visuals.widgets.noninteractive.bg_fill,
-    );
+    // Компонент с собственной шапкой во встроенном пространстве рисуется «вровень»: без карточки
+    // и отступа — слот хозяина сам служит рамкой.
+    let flush = custom && is_embedded_space;
+    if !flush {
+        paint_card(&leaf_ui, rect, env.world.config.style.radius);
+    }
 
     let split_y = (rect.min.y + header_h).min(rect.max.y);
     let (header_rect, content_rect) = rect.split_top_bottom_at_y(split_y);
 
-    let mut right_cursor = header_rect.max.x - 4.0;
-    if caps.closable {
-        let close_rect = Rect::from_min_size(
-            pos2(right_cursor - 18.0, header_rect.min.y + 2.0),
-            Vec2::splat((header_h - 4.0).max(12.0)),
-        );
-        right_cursor -= 20.0;
-        let close_resp = leaf_ui.allocate_rect(close_rect, Sense::click());
-        if close_resp.hovered() {
-            leaf_ui.painter().rect_filled(
-                close_rect,
-                CornerRadius::same(3),
-                leaf_ui.style().visuals.widgets.hovered.bg_fill,
-            );
-        }
-
-        paint_cached_text(
-            &leaf_ui,
-            leaf_ui.painter(),
-            &mut env.world.close_glyph_cache,
-            SharedStr::from_static("×"),
-            FontId::proportional(13.0),
-            leaf_ui.style().visuals.text_color(),
-            close_rect.center(),
-            Align2::CENTER_CENTER,
-        );
-
-        if close_resp.clicked() {
-            env.world.defer(DockOp::Close {
-                what: Target::Id(component.id),
-            });
-        }
-    }
-
-    if is_embedded_space {
-        let pop_rect = Rect::from_min_size(
-            pos2(right_cursor - 18.0, header_rect.min.y + 2.0),
-            Vec2::splat((header_h - 4.0).max(12.0)),
-        );
-        right_cursor -= 20.0;
-        let pop_resp = leaf_ui
-            .allocate_rect(pop_rect, Sense::click())
-            .on_hover_text("Вынести во вкладку");
-        if pop_resp.hovered() {
-            leaf_ui.painter().rect_filled(
-                pop_rect,
-                CornerRadius::same(3),
-                leaf_ui.style().visuals.widgets.hovered.bg_fill,
-            );
-        }
-
-        paint_cached_text(
-            &leaf_ui,
-            leaf_ui.painter(),
-            &mut env.world.pop_glyph_cache,
-            SharedStr::from_static("↗"),
-            FontId::proportional(12.0),
-            leaf_ui.style().visuals.text_color(),
-            pop_rect.center(),
-            Align2::CENTER_CENTER,
-        );
-
-        if pop_resp.clicked() {
-            let root = env.world.root_space();
-            env.world.defer(DockOp::Move {
-                what: Target::Id(component.id),
-                to: MoveTo::Space { space: root },
-            });
-        }
-    }
-
-    let drag_rect = Rect::from_min_max(
-        header_rect.min,
-        pos2(right_cursor.max(header_rect.min.x), header_rect.max.y),
-    );
-    let sense = if caps.draggable {
-        Sense::drag()
-    } else {
-        Sense::hover()
-    };
-    let header_response = leaf_ui.allocate_rect(drag_rect, sense);
-    if caps.draggable && header_response.drag_started() {
-        env.world.drag = Some(DragSession {
-            payload: DragPayload::Component(component.id),
-            source: Some(space_id),
-            source_rect: rect,
-            title: title.clone(),
-        });
-    }
-    if caps.draggable && header_response.hovered() && !env.world.is_dragging() {
-        leaf_ui.ctx().set_cursor_icon(CursorIcon::Grab);
-    }
-
     let dragged = is_dragged(env.world, component.id);
-    let text_color = leaf_ui.style().visuals.text_color();
-    if is_embedded_space {
-        let grip = Rect::from_center_size(drag_rect.center(), Vec2::new(28.0, 3.0));
-        leaf_ui.painter().rect_filled(
-            grip,
-            CornerRadius::same(2),
-            text_color.gamma_multiply(if header_response.hovered() { 0.6 } else { 0.3 }),
+    if !custom {
+        let mut right_cursor = header_rect.max.x - 4.0;
+        if caps.closable {
+            let close_rect = Rect::from_min_size(
+                pos2(right_cursor - 18.0, header_rect.min.y + 2.0),
+                Vec2::splat((header_h - 4.0).max(12.0)),
+            );
+            right_cursor -= 20.0;
+            let close_resp = leaf_ui.allocate_rect(close_rect, Sense::click());
+            if close_resp.hovered() {
+                leaf_ui.painter().rect_filled(
+                    close_rect,
+                    CornerRadius::same(3),
+                    leaf_ui.style().visuals.widgets.hovered.bg_fill,
+                );
+            }
+
+            paint_cached_text(
+                &leaf_ui,
+                leaf_ui.painter(),
+                &mut env.world.close_glyph_cache,
+                SharedStr::from_static("×"),
+                FontId::proportional(13.0),
+                leaf_ui.style().visuals.text_color(),
+                close_rect.center(),
+                Align2::CENTER_CENTER,
+            );
+
+            if close_resp.clicked() {
+                env.world.defer(DockOp::Close {
+                    what: Target::Id(component.id),
+                });
+            }
+        }
+
+        if is_embedded_space {
+            let pop_rect = Rect::from_min_size(
+                pos2(right_cursor - 18.0, header_rect.min.y + 2.0),
+                Vec2::splat((header_h - 4.0).max(12.0)),
+            );
+            right_cursor -= 20.0;
+            let pop_resp = leaf_ui
+                .allocate_rect(pop_rect, Sense::click())
+                .on_hover_text("Вынести во вкладку");
+            if pop_resp.hovered() {
+                leaf_ui.painter().rect_filled(
+                    pop_rect,
+                    CornerRadius::same(3),
+                    leaf_ui.style().visuals.widgets.hovered.bg_fill,
+                );
+            }
+
+            paint_cached_text(
+                &leaf_ui,
+                leaf_ui.painter(),
+                &mut env.world.pop_glyph_cache,
+                SharedStr::from_static("↗"),
+                FontId::proportional(12.0),
+                leaf_ui.style().visuals.text_color(),
+                pop_rect.center(),
+                Align2::CENTER_CENTER,
+            );
+
+            if pop_resp.clicked() {
+                let root = env.world.root_space();
+                env.world.defer(DockOp::Move {
+                    what: Target::Id(component.id),
+                    to: MoveTo::Space { space: root },
+                });
+            }
+        }
+
+        let drag_rect = Rect::from_min_max(
+            header_rect.min,
+            pos2(right_cursor.max(header_rect.min.x), header_rect.max.y),
         );
-    } else {
-        let title_cache = env
-            .world
-            .title_caches
-            .entry(component.id)
-            .or_insert_with(|| {
-                VoxyTextCache::new(title.clone(), FontId::proportional(13.0), text_color)
+        let sense = if caps.draggable {
+            Sense::drag()
+        } else {
+            Sense::hover()
+        };
+        let header_response = leaf_ui.allocate_rect(drag_rect, sense);
+        if caps.draggable && header_response.drag_started() {
+            env.world.drag = Some(DragSession {
+                payload: DragPayload::Component(component.id),
+                source: Some(space_id),
+                source_rect: rect,
+                title: title.clone(),
             });
-        paint_cached_text(
-            &leaf_ui,
-            leaf_ui.painter(),
-            title_cache,
-            title,
-            FontId::proportional(13.0),
-            text_color,
-            drag_rect.shrink(4.0).min,
-            Align2::LEFT_TOP,
-        );
+        }
+        if caps.draggable && header_response.hovered() && !env.world.is_dragging() {
+            leaf_ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+
+        let text_color = leaf_ui.style().visuals.text_color();
+        if is_embedded_space {
+            let grip = Rect::from_center_size(drag_rect.center(), Vec2::new(28.0, 3.0));
+            leaf_ui.painter().rect_filled(
+                grip,
+                CornerRadius::same(2),
+                text_color.gamma_multiply(if header_response.hovered() { 0.6 } else { 0.3 }),
+            );
+        } else {
+            let title_cache = env
+                .world
+                .title_caches
+                .entry(component.id)
+                .or_insert_with(|| {
+                    VoxyTextCache::new(title.clone(), FontId::proportional(13.0), text_color)
+                });
+            paint_cached_text(
+                &leaf_ui,
+                leaf_ui.painter(),
+                title_cache,
+                title,
+                FontId::proportional(13.0),
+                text_color,
+                drag_rect.shrink(4.0).min,
+                Align2::LEFT_TOP,
+            );
+        }
+
     }
 
     if !dragged {
@@ -408,7 +443,17 @@ fn render_leaf<S>(
         });
     }
 
-    let inner_rect = content_rect.shrink(4.0);
+    let inner_rect = content_rect.shrink(if flush {
+        0.0
+    } else if custom {
+        env.world.config.style.padding
+    } else {
+        4.0
+    });
+    let panel = Panel {
+        space: space_id,
+        rect,
+    };
     if inner_rect.is_positive() {
         let mut content_ui = leaf_ui.new_child(
             UiBuilder::new()
@@ -425,6 +470,7 @@ fn render_leaf<S>(
                     behavior.as_ref(),
                     component,
                     presentation,
+                    panel,
                     inner_rect,
                 );
             }
@@ -483,11 +529,7 @@ fn render_stack<S>(
     let split_y = (rect.min.y + tab_bar_h).min(rect.max.y);
     let (tab_bar_rect, content_rect) = rect.split_top_bottom_at_y(split_y);
 
-    stack_ui.painter().rect_filled(
-        tab_bar_rect,
-        CornerRadius::ZERO,
-        stack_ui.style().visuals.widgets.noninteractive.bg_fill,
-    );
+    paint_card(&stack_ui, rect, env.world.config.style.radius);
 
     let tab_w = ((tab_bar_rect.width() - 8.0) / children.len().max(1) as f32).clamp(60.0, 150.0);
     let mut tab_x = tab_bar_rect.min.x + 4.0;
@@ -635,13 +677,21 @@ fn render_stack<S>(
         } else {
             Presentation::Tab
         };
+        // Компонент с собственной шапкой получает внутренний отступ карточки (кроме встроенного
+        // пространства, где слот хозяина сам служит рамкой).
+        let custom = env.world.caps_or_default(active_child.ty()).header == HeaderMode::Custom;
+        let shown_rect = if custom && !is_embedded_space {
+            content_rect.shrink(env.world.config.style.padding)
+        } else {
+            content_rect
+        };
         let mut content_ui = stack_ui.new_child(
             UiBuilder::new()
                 .id_salt(("stack_content", active_child.id))
-                .max_rect(content_rect)
+                .max_rect(shown_rect)
                 .layout(Layout::top_down(Align::LEFT)),
         );
-        content_ui.set_clip_rect(content_rect);
+        content_ui.set_clip_rect(shown_rect);
         match env.registry.get(active_child.ty()) {
             Some(behavior) => {
                 show_content(
@@ -650,7 +700,11 @@ fn render_stack<S>(
                     behavior.as_ref(),
                     active_child,
                     presentation,
-                    content_rect,
+                    Panel {
+                        space: space_id,
+                        rect: content_rect,
+                    },
+                    shown_rect,
                 );
             }
             None => {
@@ -694,7 +748,9 @@ fn render_split<S>(
     split_ui.set_clip_rect(rect);
 
     let n = children.len();
-    let divider_w = 4.0;
+    let style = env.world.config.style;
+    let divider_w = style.gap;
+    let mut dividers: Vec<(usize, Rect)> = Vec::with_capacity(n.saturating_sub(1));
     let total = (if horizontal {
         rect.width()
     } else {
@@ -752,35 +808,63 @@ fn render_split<S>(
                 )
             };
 
-            let divider_response = split_ui.allocate_rect(divider_rect, Sense::drag());
-            if divider_response.hovered() || divider_response.dragged() {
-                split_ui.ctx().set_cursor_icon(if horizontal {
-                    CursorIcon::ResizeHorizontal
-                } else {
-                    CursorIcon::ResizeVertical
-                });
-            }
-            if divider_response.dragged() && total > 1.0 {
-                let delta = if horizontal {
-                    divider_response.drag_delta().x
-                } else {
-                    divider_response.drag_delta().y
-                };
-                drag_divider(ratios, i, delta / total);
-                split_ui.painter().rect_filled(
-                    divider_rect,
-                    CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(128, 128, 128, 96),
-                );
-            } else {
-                split_ui.painter().rect_filled(
-                    divider_rect,
-                    CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(64, 64, 64, 48),
-                );
-            }
-
+            dividers.push((i, divider_rect));
             offset += divider_w;
+        }
+    }
+
+    for (i, divider_rect) in dividers {
+        // Зона ресайза шире видимого зазора и выходит на соседей; интерактивная зона создаётся
+        // после дочерних панелей, поэтому перехватывает указатель над ними.
+        let hit_rect = if horizontal {
+            divider_rect.expand2(Vec2::new(((style.resize_hit - divider_w) / 2.0).max(0.0), 0.0))
+        } else {
+            divider_rect.expand2(Vec2::new(0.0, ((style.resize_hit - divider_w) / 2.0).max(0.0)))
+        };
+        let response = split_ui.interact(
+            hit_rect,
+            split_ui.id().with(("divider", space_id, i)),
+            Sense::drag(),
+        );
+        let active = response.hovered() || response.dragged();
+        if active {
+            split_ui.ctx().set_cursor_icon(if horizontal {
+                CursorIcon::ResizeHorizontal
+            } else {
+                CursorIcon::ResizeVertical
+            });
+        }
+        if response.dragged() && total > 1.0 {
+            let delta = if horizontal {
+                response.drag_delta().x
+            } else {
+                response.drag_delta().y
+            };
+            drag_divider(ratios, i, delta / total);
+        }
+        if active {
+            // Короткая «риска» по центру зазора; цвет — как у выделения.
+            let long = if horizontal {
+                divider_rect.height()
+            } else {
+                divider_rect.width()
+            };
+            let len = (long * 0.5).min(160.0);
+            let size = if horizontal {
+                Vec2::new(2.0, len)
+            } else {
+                Vec2::new(len, 2.0)
+            };
+            let color = split_ui.visuals().selection.stroke.color;
+            split_ui.painter().rect_filled(
+                Rect::from_center_size(divider_rect.center(), size),
+                CornerRadius::same(1),
+                if response.dragged() {
+                    color
+                } else {
+                    color.gamma_multiply(0.6)
+                },
+            );
         }
     }
 }
