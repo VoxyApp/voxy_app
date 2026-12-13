@@ -32,6 +32,13 @@ pub fn draw_message_feed(
     let pane = ui.id().with(("feed_pane", ctx_num_id)).value();
     let key: ViewKey = (conv, pane);
     let pass = ui.ctx().cumulative_frame_nr();
+    if state.last_feed_frame != pass {
+        state.feed_draw_count = 0;
+        state.last_feed_frame = pass;
+    }
+    // Индекс ленты = сколько лент уже отрисовано за этот кадр (по каждой панели своя лента).
+    let feed_idx = state.feed_draw_count as usize;
+    state.feed_draw_count += 1;
     let now = ui.input(|i| i.time);
     // Высоты сбрасываются только при смене ширины переноса (ступенями), а не на каждый пиксель
     // ресайза сплита.
@@ -65,6 +72,11 @@ pub fn draw_message_feed(
         .auto_shrink([false, false]);
     if let Some(offset) = frame.scroll_to.take() {
         area = area.vertical_scroll_offset(offset);
+    }
+    if let Some(&off) = state.bench_scroll_offsets.get(feed_idx) {
+        if off > 0.0 {
+            area = area.vertical_scroll_offset(off);
+        }
     }
 
     let feed_input = bubble::FeedInput {

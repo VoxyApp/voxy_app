@@ -154,6 +154,15 @@ pub struct ChatsScreenState {
     /// Ширина переноса пузыря для ленты, которая рисуется сейчас (ставит `draw_message_feed`);
     /// 0 — не задана, берётся по доступной ширине.
     pub feed_bubble_w: f32,
+    /// Rect лент открытых чатов за последний кадр (инжект целевого скролла конкретной ленты).
+    /// Счётчик отрисованных лент за текущий кадр (индекс в `bench_scroll_offsets` для этой ленты).
+    /// Сбрасывается раз за кадр в `draw_message_feed` по `cumulative_frame_nr`.
+    pub feed_draw_count: u32,
+    /// Программный скролл ползунка каждой ленты (bench: «листаются N чатов разом» — реальный
+    /// `vertical_scroll_offset` каждой ленты, не глобальный delta). По одному f32 на панель-лента.
+    pub bench_scroll_offsets: Vec<f32>,
+    /// Номер кадра, для которого уже сброшен `feed_draw_count` (сброс раз за кадр, не на панель).
+    pub last_feed_frame: u64,
     /// Ширина левого списка (чаты/серверы), px; меняется перетаскиванием разделителя.
     pub list_width: f32,
     /// Прошлый кадр был в узком режиме (< 480 px): по переходу «широкий → узкий» открываем
@@ -198,6 +207,9 @@ impl Default for ChatsScreenState {
             reactions_panel: Default::default(),
             cull_offscreen: true,
             feed_bubble_w: 0.0,
+            feed_draw_count: 0,
+            bench_scroll_offsets: Vec::new(),
+            last_feed_frame: u64::MAX,
             list_width: LIST_DEFAULT_W,
             was_narrow: false,
             list_header_handle: None,

@@ -1,4 +1,4 @@
-pub const BENCH_SCENARIO_COUNT: usize = 8;
+pub const BENCH_SCENARIO_COUNT: usize = 9;
 
 use crate::voxy_ui::{app::registry, AppScreen, VoxyApp};
 use voxy_dock::{ComponentRef, Layout};
@@ -13,6 +13,7 @@ pub fn label(idx: usize) -> &'static str {
         5 => "открыты 2 чата (split)",
         6 => "открыты 2 чата (вкладки)",
         7 => "открыты 2 чата (вертикальный split)",
+        8 => "открыты 3 чата (вертикальный split)",
         _ => "?",
     }
 }
@@ -119,6 +120,25 @@ pub fn apply(app: &mut VoxyApp, idx: usize) {
                             Layout::leaf(ComponentRef::new(registry::COMP_THREAD, chat2_id)),
                         ],
                     ),
+                ],
+            );
+            app.dock.apply_layout(&layout);
+        }
+        8 => {
+            // 3 чата вертикальным split — 3 ленты, листаются разом (замер «3 чата листаются» на max скорости).
+            app.state.data.set_logged_in(true);
+            app.state.data.select_chat(chat1_id);
+            app.state.chats.main_chats_selected_id = Some(chat1_id);
+            app.state.chats.chat_slot_seen = None;
+            app.state.chats.selected_chat_id = Some(chat1_id);
+            app.state.data.ui().green_outline_chat_id = Some(chat1_id);
+            let chat3_id = app.state.data.chats().chats.get(2).map(|c| c.id).unwrap_or(3);
+            let layout = Layout::vsplit(
+                &[0.33, 0.33],
+                vec![
+                    Layout::leaf(ComponentRef::new(registry::COMP_THREAD, chat1_id)),
+                    Layout::leaf(ComponentRef::new(registry::COMP_THREAD, chat2_id)),
+                    Layout::leaf(ComponentRef::new(registry::COMP_THREAD, chat3_id)),
                 ],
             );
             app.dock.apply_layout(&layout);

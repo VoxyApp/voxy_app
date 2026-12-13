@@ -181,6 +181,8 @@ pub struct VoxyApp {
     pub(crate) alloc_hud: voxy_common::components::hud::AllocHudState,
     #[cfg(feature = "alloc-profiling")]
     pub(crate) bench_alloc: Option<BenchAllocState>,
+    #[cfg(feature = "alloc-profiling")]
+    pub(crate) bench_stats: Option<bench::BenchStats>,
 }
 
 fn remove_all_voice_tabs(dock: &mut DockWorld) {
@@ -255,6 +257,8 @@ impl VoxyApp {
             } else {
                 None
             },
+            #[cfg(feature = "alloc-profiling")]
+            bench_stats: None,
         };
 
         #[cfg(feature = "alloc-profiling")]
@@ -294,6 +298,63 @@ impl VoxyApp {
             .tick_message_runtime(ctx.cumulative_frame_nr());
         #[cfg(feature = "alloc-profiling")]
         self.alloc_hud.begin_frame(ctx.input(|i| i.time));
+
+        // HUD тикает каждый логический кадр — если он виден, гоним repaint, иначе egui
+        // не перерисует без движения курсора и HUD замрёт.
+        #[cfg(feature = "alloc-profiling")]
+        if self.alloc_hud.visible() {
+            ctx.request_repaint();
+        }
+
+        #[cfg(feature = "alloc-profiling")]
+        {
+            // finished_desc сообщает, завершился ли текущий режим и какой он был (Copy — заимствование bench уже снято).
+            let finished_desc: Option<bench::BenchMode> = if let Some(bench) = &mut self.bench_stats {
+                let dt = ctx.input(|i| i.stable_dt).max(0.0).min(0.1) as f64;
+                // Реальный скролл ползунка каждой из N лент (bench_scroll_offsets), не глобальный delta.
+                bench.apply_feeds_scroll(&mut self.state.chats, dt);
+                let allocs = self.alloc_hud.last_frame_allocs();
+                let bytes = self.alloc_hud.last_frame_bytes();
+                if bench.record_frame(self.alloc_hud.last_frame_ms(), allocs, bytes) {
+                    if let Some(report) = bench.finish() {
+                        tracing::info!(target: "voxy::bench_stats", mode=%report.mode, scenario=report.scenario, avg=report.avg, p50=report.p50, p95=report.p95, p99=report.p99, max=report.max, avg_allocs=report.avg_allocs_per_frame, avg_bytes=report.avg_bytes_per_frame, frames=report.frames, "bench stats finished");
+                    }
+                    Some(bench.mode)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(finished_mode) = finished_desc {
+                // Предыдущее заимствование bench завершено — self свободен для переназначения.
+                let next_mode: Option<bench::BenchMode> = match finished_mode {
+                    bench::BenchMode::Static => {
+                        // Аванс сценария: если сценарии кончились → динамика 1 панели.
+                        let idx = self.bench_stats.as_ref().map(|b| b.scenario_idx).unwrap_or(0);
+                        if idx + 1 < bench::scenario::BENCH_SCENARIO_COUNT {
+                            let mut b = bench::BenchStats::default();
+                            b.set_scenario(idx + 1);
+                            b.start(bench::BenchMode::Static, self);
+                            self.bench_stats = Some(b);
+                            None
+                        } else {
+                            Some(bench::BenchMode::Dynamic { panes: 1 })
+                        }
+                    }
+                    bench::BenchMode::Dynamic { panes: 1 } => Some(bench::BenchMode::Dynamic { panes: 2 }),
+                    bench::BenchMode::Dynamic { panes: 2 } => Some(bench::BenchMode::Dynamic { panes: 3 }),
+                    bench::BenchMode::Dynamic { panes: 3 } | bench::BenchMode::Dynamic { .. } => None,
+                };
+                if let Some(mode) = next_mode {
+                    let mut b = bench::BenchStats::default();
+                    b.start(mode, self);
+                    self.bench_stats = Some(b);
+                } else {
+                    self.bench_stats = None; // весь прогон завершён
+                }
+            }
+        }
 
         #[cfg(feature = "alloc-profiling")]
         let bench_idx_to_apply = self.bench_alloc.as_mut().and_then(|b| {
@@ -704,8 +765,10 @@ impl VoxyApp {
         self.alloc_hud.end_frame_and_draw(&ctx, now_secs);
 
         #[cfg(feature = "alloc-profiling")]
-        if self.bench_alloc.is_some() {
-            self.draw_bench_overlay(ui);
+        if ui.ctx().input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::B)) {
+            let mut b = bench::BenchStats::default();
+            b.start(bench::BenchMode::Static, self);
+            self.bench_stats = Some(b);
         }
 
         #[cfg(feature = "alloc-profiling")]
