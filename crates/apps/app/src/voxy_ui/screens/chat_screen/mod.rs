@@ -123,6 +123,45 @@ const LIST_MIN_DIALOG_W: f32 = 240.0;
 /// Ширина разделителя между списком и диалогом (заменяет прежний зазор в 10 px).
 const LIST_HANDLE_W: f32 = 10.0;
 
+/// Прокрутка одной ленты в замере: двигается каждый кадр на `px_per_frame` (знак — направление),
+/// у границы разворачивается, поэтому движение не прекращается (вниз — свежие, вверх — подгрузка
+/// истории).
+#[cfg(feature = "alloc-profiling")]
+#[derive(Clone, Copy, Debug)]
+pub struct BenchFeedScroll {
+    pub px_per_frame: f32,
+    /// Текущее смещение (после последнего кадра); `None` до первого кадра ленты.
+    pub offset: Option<f32>,
+}
+
+#[cfg(feature = "alloc-profiling")]
+impl BenchFeedScroll {
+    pub fn new(px_per_frame: f32) -> Self {
+        Self {
+            px_per_frame,
+            offset: None,
+        }
+    }
+
+    /// Желаемое смещение на этот кадр без ограничения границами (`None` — оставить как есть).
+    pub fn next_offset(&self) -> Option<f32> {
+        self.offset.map(|o| o + self.px_per_frame)
+    }
+
+    /// Запомнить, куда лента реально встала, и развернуть движение у границы: вниз — когда лента
+    /// не доехала до запрошенного (упёрлась в конец), вверх — когда запрошено меньше нуля.
+    pub fn observe(&mut self, requested: Option<f32>, actual: f32) {
+        if let Some(req) = requested {
+            let hit_end = self.px_per_frame > 0.0 && req - actual > 0.5;
+            let hit_start = self.px_per_frame < 0.0 && req <= 0.0;
+            if hit_end || hit_start {
+                self.px_per_frame = -self.px_per_frame;
+            }
+        }
+        self.offset = Some(actual);
+    }
+}
+
 pub struct ChatsScreenState {
     pub active_filter: ChatTab,
     pub active_nav: BottomNavTab,
@@ -154,15 +193,10 @@ pub struct ChatsScreenState {
     /// Ширина переноса пузыря для ленты, которая рисуется сейчас (ставит `draw_message_feed`);
     /// 0 — не задана, берётся по доступной ширине.
     pub feed_bubble_w: f32,
-    /// Rect лент открытых чатов за последний кадр (инжект целевого скролла конкретной ленты).
-    /// Счётчик отрисованных лент за текущий кадр (индекс в `bench_scroll_offsets` для этой ленты).
-    /// Сбрасывается раз за кадр в `draw_message_feed` по `cumulative_frame_nr`.
-    pub feed_draw_count: u32,
-    /// Программный скролл ползунка каждой ленты (bench: «листаются N чатов разом» — реальный
-    /// `vertical_scroll_offset` каждой ленты, не глобальный delta). По одному f32 на панель-лента.
-    pub bench_scroll_offsets: Vec<f32>,
-    /// Номер кадра, для которого уже сброшен `feed_draw_count` (сброс раз за кадр, не на панель).
-    pub last_feed_frame: u64,
+    /// Программная прокрутка лент для замеров (bench): по id чата, поэтому не зависит от порядка
+    /// отрисовки и от того, что воспроизведённая из кэша панель ленту не рисует.
+    #[cfg(feature = "alloc-profiling")]
+    pub bench_scroll: rustc_hash::FxHashMap<u64, BenchFeedScroll>,
     /// Ширина левого списка (чаты/серверы), px; меняется перетаскиванием разделителя.
     pub list_width: f32,
     /// Прошлый кадр был в узком режиме (< 480 px): по переходу «широкий → узкий» открываем
@@ -207,9 +241,8 @@ impl Default for ChatsScreenState {
             reactions_panel: Default::default(),
             cull_offscreen: true,
             feed_bubble_w: 0.0,
-            feed_draw_count: 0,
-            bench_scroll_offsets: Vec::new(),
-            last_feed_frame: u64::MAX,
+            #[cfg(feature = "alloc-profiling")]
+            bench_scroll: Default::default(),
             list_width: LIST_DEFAULT_W,
             was_narrow: false,
             list_header_handle: None,
@@ -372,4 +405,48 @@ pub fn show_single_chat_thread_screen(
         |ui| columns::show_active_dialog_column(ui, state, dm, &theme, false),
     );
     state.selected_chat_id = prev_selected_chat_id;
+}
+
+#[cfg(all(test, feature = "alloc-profiling"))]
+mod bench_scroll_tests {
+    use super::BenchFeedScroll;
+
+    /// Эмулирует ленту высотой 100 px: смещение зажато в [0, 100], первый кадр — «прилипла» к низу.
+    fn step(scroll: &mut BenchFeedScroll, max: f32) -> f32 {
+        let requested = scroll.next_offset();
+        let actual = requested.map_or(max, |r| r.clamp(0.0, max));
+        scroll.observe(requested, actual);
+        actual
+    }
+
+    #[test]
+    fn the_feed_bounces_between_both_ends_and_never_stops() {
+        let mut scroll = BenchFeedScroll::new(7.0);
+        let (mut min_seen, mut max_seen) = (f32::MAX, f32::MIN);
+        let mut stalled = 0;
+        let mut prev = step(&mut scroll, 100.0);
+        for _ in 0..400 {
+            let now = step(&mut scroll, 100.0);
+            min_seen = min_seen.min(now);
+            max_seen = max_seen.max(now);
+            if (now - prev).abs() < f32::EPSILON {
+                stalled += 1;
+            }
+            prev = now;
+        }
+        assert_eq!(min_seen, 0.0, "доезжает до верха (подгрузка истории)");
+        assert_eq!(max_seen, 100.0, "возвращается к низу");
+        // Остановки допустимы только в момент разворота у границы.
+        assert!(stalled <= 6, "лента стоит на месте: {stalled} кадров");
+    }
+
+    #[test]
+    fn the_scroll_speed_is_kept_in_both_directions() {
+        let mut scroll = BenchFeedScroll::new(24.0);
+        let _ = step(&mut scroll, 1000.0);
+        for _ in 0..80 {
+            let _ = step(&mut scroll, 1000.0);
+        }
+        assert_eq!(scroll.px_per_frame.abs(), 24.0);
+    }
 }

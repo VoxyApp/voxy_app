@@ -26,6 +26,8 @@ pub(crate) use data_manager::DataManager;
 pub(crate) use data_manager::store::{AuthStore, CallStore, ChatStore, ServerStore, UiStore};
 pub(crate) use messages::{MessageWindow, WINDOW_SIZE, WindowView};
 pub(crate) use screens::chat_screen::ChatsScreenState;
+#[cfg(feature = "alloc-profiling")]
+pub(crate) use screens::chat_screen::BenchFeedScroll;
 pub(crate) use theme::{Palette, ThemePreset, VoxyTheme};
 pub(crate) use voxy_dock::{
     Anchor, Component, ComponentId, ComponentRef, ComponentRegistry, ComponentType, DockConfig,

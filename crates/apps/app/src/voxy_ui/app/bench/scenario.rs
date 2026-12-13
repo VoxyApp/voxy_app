@@ -1,4 +1,4 @@
-pub const BENCH_SCENARIO_COUNT: usize = 9;
+pub const BENCH_SCENARIO_COUNT: usize = 10;
 
 use crate::voxy_ui::{app::registry, AppScreen, VoxyApp};
 use voxy_dock::{ComponentRef, Layout};
@@ -14,6 +14,7 @@ pub fn label(idx: usize) -> &'static str {
         6 => "открыты 2 чата (вкладки)",
         7 => "открыты 2 чата (вертикальный split)",
         8 => "открыты 3 чата (вертикальный split)",
+        9 => "открыты 4 чата (сетка 2×2)",
         _ => "?",
     }
 }
@@ -139,6 +140,26 @@ pub fn apply(app: &mut VoxyApp, idx: usize) {
                     Layout::leaf(ComponentRef::new(registry::COMP_THREAD, chat1_id)),
                     Layout::leaf(ComponentRef::new(registry::COMP_THREAD, chat2_id)),
                     Layout::leaf(ComponentRef::new(registry::COMP_THREAD, chat3_id)),
+                ],
+            );
+            app.dock.apply_layout(&layout);
+        }
+        9 => {
+            // 4 чата сеткой 2×2: нужны, чтобы мерить «открыто 4, листаются 1, 2, 3 или все 4».
+            app.state.data.set_logged_in(true);
+            app.state.data.select_chat(chat1_id);
+            app.state.chats.main_chats_selected_id = Some(chat1_id);
+            app.state.chats.chat_slot_seen = None;
+            app.state.chats.selected_chat_id = Some(chat1_id);
+            app.state.data.ui().green_outline_chat_id = Some(chat1_id);
+            let chat3_id = app.state.data.chats().chats.get(2).map(|c| c.id).unwrap_or(3);
+            let chat4_id = app.state.data.chats().chats.get(3).map(|c| c.id).unwrap_or(4);
+            let thread = |id| Layout::leaf(ComponentRef::new(registry::COMP_THREAD, id));
+            let layout = Layout::hsplit(
+                &[0.5],
+                vec![
+                    Layout::vsplit(&[0.5], vec![thread(chat1_id), thread(chat2_id)]),
+                    Layout::vsplit(&[0.5], vec![thread(chat3_id), thread(chat4_id)]),
                 ],
             );
             app.dock.apply_layout(&layout);

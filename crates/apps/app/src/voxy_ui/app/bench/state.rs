@@ -2,6 +2,8 @@ use crate::voxy_ui::app::VoxyApp;
 use crate::voxy_ui::app::bench::{BenchReport, scenario};
 use crate::voxy_ui::app::registry;
 use crate::voxy_ui::screens::chat_screen::ChatsScreenState;
+#[cfg(feature = "alloc-profiling")]
+use crate::voxy_ui::screens::chat_screen::BenchFeedScroll;
 use egui::Vec2;
 use voxy_dock::{ComponentRef, Layout};
 
@@ -127,6 +129,10 @@ impl BenchAllocState {
 ///  - `Dynamic` — программная прокрутка ленты 1/2/3 панелей одновременно 600 msg/сек, времена кадров.
 /// Отчёт (avg/p50/p95/p99/max + аллокации когда включено alloc-profiling) выводится в консоль по завершении режима.
 /// Живёт под `alloc-profiling` вместе с HUD (время кадра — отладочная метрика).
+/// Скорости прокрутки лент по порядку чатов, px/с: 30, 15, 60 и 120 сообщений/с при 48 px на сообщение.
+#[cfg(feature = "alloc-profiling")]
+const BENCH_FEED_SPEEDS_PX_PER_SEC: [f64; 4] = [1440.0, 720.0, 2880.0, 5760.0];
+
 #[cfg(feature = "alloc-profiling")]
 pub struct BenchStats {
     pub mode: BenchMode,
@@ -136,8 +142,6 @@ pub struct BenchStats {
     frames_budget: u32,
     frames_left: u32,
     active: bool,
-    /// dt-сумма шага скролла 600 msg/сек независимо от реального FPS.
-    scroll_accum: f64,
     frame_times: Vec<f64>,
     frame_allocs: Vec<u64>,
     frame_bytes: Vec<u64>,
@@ -148,7 +152,7 @@ pub struct BenchStats {
 pub enum BenchMode {
     /// Держать каждый экран сценария статично (N кадров), снять времена кадров.
     Static,
-    /// Прокрутка ленты 1/2/3 панелей одновременно.
+    /// Прокрутка лент 1/2/3/4 открытых чатов одновременно (у каждой своя скорость).
     Dynamic { panes: u8 },
 }
 
@@ -161,7 +165,6 @@ impl Default for BenchStats {
             frames_budget: 300,
             frames_left: 300,
             active: false,
-            scroll_accum: 0.0,
             frame_times: Vec::with_capacity(700),
             frame_allocs: Vec::with_capacity(700),
             frame_bytes: Vec::with_capacity(700),
@@ -179,7 +182,6 @@ impl BenchStats {
         self.frame_times.clear();
         self.frame_allocs.clear();
         self.frame_bytes.clear();
-        self.scroll_accum = 0.0;
         match mode {
             BenchMode::Static => {
                 self.frames_budget = 300; // 5 сек @ 60fps — каждый экран
@@ -208,68 +210,42 @@ impl BenchStats {
                 1 => "dynamic-1pane",
                 2 => "dynamic-2panes",
                 3 => "dynamic-3panes",
+                4 => "dynamic-4panes",
                 _ => "dynamic",
             },
         }
     }
 
-    /// Открыть 1/2/3 чата (сценарии 4/5/7) для динамической прокрутки.
+    /// Открыть 1/2/3/4 чата для динамической прокрутки: сценарии 4 / 7 / 8 / 9.
     fn panes_seed(&mut self, app: &mut VoxyApp, panes: u8) {
-        let chat1 = app.state.data.chats().chats.first().map(|c| c.id).unwrap_or(1);
-        let chat2 = app.state.data.chats().chats.get(1).map(|c| c.id).unwrap_or(2);
-        app.state.data.set_logged_in(true);
-        app.state.data.select_chat(chat1);
-        app.state.chats.main_chats_selected_id = Some(chat1);
-        app.state.chats.chat_slot_seen = None;
-        app.state.chats.selected_chat_id = Some(chat1);
-        let layout = match panes {
-            1 => voxy_dock::Layout::leaf(voxy_dock::ComponentRef::new(registry::COMP_CHATS, 0)),
-            2 => voxy_dock::Layout::hsplit(
-                &[0.5],
-                vec![
-                    voxy_dock::Layout::leaf(voxy_dock::ComponentRef::new(registry::COMP_CHATS, 0)),
-                    voxy_dock::Layout::leaf(voxy_dock::ComponentRef::new(registry::COMP_THREAD, chat2)),
-                ],
-            ),
-            3 => voxy_dock::Layout::hsplit(
-                &[0.5],
-                vec![
-                    voxy_dock::Layout::leaf(voxy_dock::ComponentRef::new(registry::COMP_CHATS, 0)),
-                    voxy_dock::Layout::vsplit(
-                        &[0.5],
-                        vec![
-                            voxy_dock::Layout::leaf(voxy_dock::ComponentRef::new(registry::COMP_THREAD, chat1)),
-                            voxy_dock::Layout::leaf(voxy_dock::ComponentRef::new(registry::COMP_THREAD, chat2)),
-                        ],
-                    ),
-                ],
-            ),
-            _ => voxy_dock::Layout::leaf(voxy_dock::ComponentRef::new(registry::COMP_CHATS, 0)),
+        let scenario_idx = match panes {
+            1 => 4,
+            2 => 7,
+            3 => 8,
+            _ => 9,
         };
-        app.dock.apply_layout(&layout);
+        scenario::apply(app, scenario_idx);
     }
 
-    /// Инжектить программный скролл ползунка в каждую из `panes` лент чата (план §4.1, «листаются
-    /// N чатов разом»): реальный `vertical_scroll_offset` каждой ленты, НЕ глобальный smooth_scroll_delta.
-    /// Заполняет `chats.bench_scroll_offsets` одним значением на ленту; каждый кадр offset растёт.
-    /// Принимает `&mut ChatsScreenState` (не весь VoxyApp), чтобы не конфликтовать с заимствованием
-    /// `self` из bench-поля в tick_logic.
-    pub fn apply_feeds_scroll(&mut self, chats: &mut ChatsScreenState, dt: f64) {
+    /// Программная прокрутка лент: каждой из `panes` первых чатов своя скорость (как при реальном
+    /// чтении, а не все одинаково). Скорости заданы в px/с и переводятся в px/кадр по реальному dt;
+    /// смещение копится между кадрами в самой ленте (`BenchFeedScroll`) и разворачивается у границ.
+    pub fn apply_feeds_scroll(&mut self, chats: &mut ChatsScreenState, chat_ids: &[u64], dt: f64) {
         if !self.active {
             return;
         }
         let BenchMode::Dynamic { panes } = self.mode else {
             return;
         };
-        const PX_PER_FRAME: f64 = 480.0; // 600 msg/сек × 48px ÷ 60fps
-        self.scroll_accum += dt * (PX_PER_FRAME * 60.0); // dt-нормировано, ~480/кадр @60fps
-        let step = self.scroll_accum;
-        let mut offsets = Vec::with_capacity(panes as usize);
-        for _ in 0..panes {
-            offsets.push(step as f32);
+        for (i, id) in chat_ids.iter().take(panes as usize).enumerate() {
+            let px_per_sec = BENCH_FEED_SPEEDS_PX_PER_SEC[i % BENCH_FEED_SPEEDS_PX_PER_SEC.len()];
+            let entry = chats
+                .bench_scroll
+                .entry(*id)
+                .or_insert_with(|| BenchFeedScroll::new(0.0));
+            let direction = if entry.px_per_frame < 0.0 { -1.0 } else { 1.0 };
+            entry.px_per_frame = direction * (px_per_sec * dt) as f32;
         }
-        chats.bench_scroll_offsets = offsets;
-        self.scroll_accum = 0.0;
     }
 
     /// Снять метрики кадра динамически (каждый кадр из `tick_logic`). Возвращает true когда режим завершён.

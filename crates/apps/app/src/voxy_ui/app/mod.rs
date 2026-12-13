@@ -312,7 +312,8 @@ impl VoxyApp {
             let finished_desc: Option<bench::BenchMode> = if let Some(bench) = &mut self.bench_stats {
                 let dt = ctx.input(|i| i.stable_dt).max(0.0).min(0.1) as f64;
                 // Реальный скролл ползунка каждой из N лент (bench_scroll_offsets), не глобальный delta.
-                bench.apply_feeds_scroll(&mut self.state.chats, dt);
+                let chat_ids: Vec<u64> = self.state.data.chats().chats.iter().take(4).map(|c| c.id).collect();
+                bench.apply_feeds_scroll(&mut self.state.chats, &chat_ids, dt);
                 let allocs = self.alloc_hud.last_frame_allocs();
                 let bytes = self.alloc_hud.last_frame_bytes();
                 if bench.record_frame(self.alloc_hud.last_frame_ms(), allocs, bytes) {
@@ -344,7 +345,8 @@ impl VoxyApp {
                     }
                     bench::BenchMode::Dynamic { panes: 1 } => Some(bench::BenchMode::Dynamic { panes: 2 }),
                     bench::BenchMode::Dynamic { panes: 2 } => Some(bench::BenchMode::Dynamic { panes: 3 }),
-                    bench::BenchMode::Dynamic { panes: 3 } | bench::BenchMode::Dynamic { .. } => None,
+                    bench::BenchMode::Dynamic { panes: 3 } => Some(bench::BenchMode::Dynamic { panes: 4 }),
+                    bench::BenchMode::Dynamic { .. } => None,
                 };
                 if let Some(mode) = next_mode {
                     let mut b = bench::BenchStats::default();

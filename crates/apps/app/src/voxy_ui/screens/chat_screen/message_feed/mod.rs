@@ -32,13 +32,6 @@ pub fn draw_message_feed(
     let pane = ui.id().with(("feed_pane", ctx_num_id)).value();
     let key: ViewKey = (conv, pane);
     let pass = ui.ctx().cumulative_frame_nr();
-    if state.last_feed_frame != pass {
-        state.feed_draw_count = 0;
-        state.last_feed_frame = pass;
-    }
-    // Индекс ленты = сколько лент уже отрисовано за этот кадр (по каждой панели своя лента).
-    let feed_idx = state.feed_draw_count as usize;
-    state.feed_draw_count += 1;
     let now = ui.input(|i| i.time);
     // Высоты сбрасываются только при смене ширины переноса (ступенями), а не на каждый пиксель
     // ресайза сплита.
@@ -73,10 +66,15 @@ pub fn draw_message_feed(
     if let Some(offset) = frame.scroll_to.take() {
         area = area.vertical_scroll_offset(offset);
     }
-    if let Some(&off) = state.bench_scroll_offsets.get(feed_idx) {
-        if off > 0.0 {
-            area = area.vertical_scroll_offset(off);
-        }
+    // Замер: программная прокрутка именно этой ленты (по id чата), накапливается между кадрами.
+    #[cfg(feature = "alloc-profiling")]
+    let bench_requested = state
+        .bench_scroll
+        .get(&ctx_num_id)
+        .and_then(|s| s.next_offset());
+    #[cfg(feature = "alloc-profiling")]
+    if let Some(off) = bench_requested {
+        area = area.vertical_scroll_offset(off.max(0.0));
     }
 
     let feed_input = bubble::FeedInput {
@@ -150,6 +148,10 @@ pub fn draw_message_feed(
     state
         .reactions
         .on_scroll(feed_input.owner, output.state.offset.y);
+    #[cfg(feature = "alloc-profiling")]
+    if let Some(scroll) = state.bench_scroll.get_mut(&ctx_num_id) {
+        scroll.observe(bench_requested, output.state.offset.y);
+    }
     if let Some(open_id) = state.reactions.open_key() {
         let Some(open_msg) = frame.messages().find(|m| m.id == open_id) else {
             // Сообщение выгружено или удалено — окну не к чему привязываться.
