@@ -173,6 +173,8 @@ pub struct VoxyApp {
     pub(crate) dock: DockWorld,
     pub(crate) registry: ComponentRegistry<registry::AppEnvState<'static>>,
     pub(crate) pending_dock_events: Vec<DockEvent>,
+    /// Когда в последний раз писали расхождения кэша панелей (не чаще раза в секунду).
+    shadow_last_log: f64,
     pub(crate) media: MediaController,
     #[cfg(not(target_arch = "wasm32"))]
     message_shutdown: Option<crossfire::oneshot::TxOneshot<Result<(), String>>>,
@@ -230,6 +232,13 @@ impl VoxyApp {
         let caps = registry.caps_table();
 
         let mut dock = DockWorld::new(DockConfig::default(), caps);
+        // Кэш геометрии панелей: по умолчанию `shadow` (рисуем всегда и сверяем с сохранённым,
+        // расхождения идут в лог). `VOXY_PANEL_CACHE=on` включает воспроизведение, `off` — выключает.
+        dock.set_panel_cache_mode(match std::env::var("VOXY_PANEL_CACHE").as_deref() {
+            Ok("on") => voxy_dock::PanelCacheMode::On,
+            Ok("off") => voxy_dock::PanelCacheMode::Off,
+            _ => voxy_dock::PanelCacheMode::Shadow,
+        });
         let _ = dock.root().tab(ComponentRef::new(registry::COMP_CHATS, 0));
 
         ThemePreset::Espresso.build().install(ctx);
@@ -242,6 +251,7 @@ impl VoxyApp {
             state,
             dock,
             registry,
+            shadow_last_log: f64::NEG_INFINITY,
             pending_dock_events: Vec::new(),
             media: MediaController::spawn(address),
             #[cfg(not(target_arch = "wasm32"))]
@@ -715,6 +725,22 @@ impl VoxyApp {
                     depth: 0,
                 };
                 show_dock(ui, &mut env);
+                let now = ui.input(|i| i.time);
+                let log = self.dock.take_shadow_log();
+                if !log.is_empty() && now - self.shadow_last_log >= 1.0 {
+                    self.shadow_last_log = now;
+                    for m in log {
+                    tracing::warn!(
+                        component = ?m.component,
+                        saved = m.saved_shapes,
+                        fresh = m.fresh_shapes,
+                        first_diff = ?m.first_diff,
+                        saved_kind = m.saved_kind,
+                        fresh_kind = m.fresh_kind,
+                        "panel cache shadow mismatch: ревизия не учла изменение вида"
+                    );
+                    }
+                }
             });
 
         if has_modal {

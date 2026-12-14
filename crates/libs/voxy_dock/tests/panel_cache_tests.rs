@@ -56,6 +56,8 @@ fn caps() -> Rc<CapsTable> {
 #[derive(Default)]
 struct Probe {
     ui_calls: Cell<u32>,
+    /// Сколько раз кадр воспроизведён из кэша (`on_replayed`).
+    replayed: Cell<u32>,
     rev: Cell<u64>,
     /// Цвет, которым рисуем; можно менять БЕЗ смены ревизии, чтобы поймать устаревший кэш.
     color: Cell<u8>,
@@ -79,6 +81,11 @@ impl ComponentBehavior<()> for Behavior {
     }
     fn dirty_rev(&self, c: &Component, _: &()) -> Option<u64> {
         (c.r#ref.arg == 1 || self.ty == T_HOST).then(|| self.probe.rev.get())
+    }
+    fn on_replayed(&self, c: &Component, _: &mut ()) {
+        if c.r#ref.arg == 1 || self.ty == T_HOST {
+            self.probe.replayed.set(self.probe.replayed.get() + 1);
+        }
     }
     fn ui(&self, ui: &mut egui::Ui, c: &mut Component, cx: &mut ComponentCx<'_, '_, ()>) {
         if c.r#ref.arg == 1 || self.ty == T_HOST {
@@ -308,6 +315,32 @@ fn shadow_mode_always_runs_ui_and_catches_a_stale_revision() {
     f.probe.color.set(222);
     f.pointer(RIGHT);
     assert_eq!(f.world.panel_shadow_mismatches(), 1);
+
+    // Расхождение попадает в журнал: какой компонент и какая фигура разошлись.
+    let log = f.world.take_shadow_log();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0].component, ComponentRef::new(T_THREAD, 1));
+    assert!(log[0].first_diff.is_some(), "{:?}", log[0]);
+    assert!(f.world.take_shadow_log().is_empty(), "журнал забирается целиком");
+}
+
+#[test]
+fn on_replayed_runs_exactly_when_a_frame_is_replayed_and_never_in_shadow() {
+    let mut f = Fixture::two_panels();
+    f.pointer(RIGHT);
+    f.pointer(RIGHT);
+    f.pointer(RIGHT);
+    let replays = f.world.panel_cache_stats().replays;
+    assert!(replays >= 1, "кэшируемая панель воспроизводится");
+    assert_eq!(u64::from(f.probe.replayed.get()), replays);
+
+    // В режиме Shadow воспроизведения нет, значит хук не вызывается.
+    let before = f.probe.replayed.get();
+    f.world.set_panel_cache_mode(PanelCacheMode::Shadow);
+    for _ in 0..3 {
+        f.pointer(RIGHT);
+    }
+    assert_eq!(f.probe.replayed.get(), before);
 }
 
 #[test]

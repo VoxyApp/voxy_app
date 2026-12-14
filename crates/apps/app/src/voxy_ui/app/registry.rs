@@ -268,6 +268,50 @@ impl ComponentBehavior<AppEnvState<'_>> for ChatsBehavior {
 #[derive(Default)]
 pub struct ThreadBehavior {
     title_cache: RefCell<FxHashMap<u64, SharedStr>>,
+    /// Треды с вложенными в боковой слот компонентами (плеер и т. п.): у вложенного своя жизнь
+    /// (прогресс, анимации), поэтому кадр такого треда кэшировать нельзя. Ставит `ui`.
+    busy: RefCell<rustc_hash::FxHashSet<ComponentId>>,
+}
+
+/// Ревизия вида треда для кэша панелей. `None` — пока в треде что-то живое (набор текста,
+/// голосовое, загрузка файла, идущая подгрузка истории): такой кадр не кэшируется.
+///
+/// Любое изменение данных, от которых зависит вид, должно менять значение: иначе панель, до
+/// которой не дотягивается указатель, покажет устаревшее. Режим `Shadow` ловит такие промахи.
+fn thread_rev(app: &AppState, chat_id: u64) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let (chats, data) = (&app.chats, &app.data);
+    if chats.playing_voice_msg_id.is_some()
+        || chats.attach_menu_open
+        || data.message_history_pending()
+    {
+        return None;
+    }
+    let store = data.chat_store_ref();
+    let chat = store.chats.iter().find(|c| c.id == chat_id)?;
+    let ui = data.ui_store_ref();
+    if chat.typing_until.is_some() || !ui.upload_queue.is_empty() || ui.file_preview.is_some() {
+        return None;
+    }
+    let call = &data.call_store_ref().call;
+
+    let mut h = rustc_hash::FxHasher::default();
+    chat_id.hash(&mut h);
+    data.message_data_rev().hash(&mut h);
+    (&chat.title, chat.online, chat.is_group, chat.members.len(), &chat.description).hash(&mut h);
+    store.chat_drafts.get(&chat_id).hash(&mut h);
+    store.chat_staged_files.get(&chat_id).hash(&mut h);
+    (&chats.draft_message, &chats.staged_files, chats.attach_menu_chat_id).hash(&mut h);
+    (call.active, call.chat_id, call.is_server_call).hash(&mut h);
+    (
+        ui.local_search_chat_id,
+        &ui.local_search_query,
+        ui.local_file_chat_id,
+        ui.green_outline_chat_id,
+        ui.group_profile_overlay_chat_id,
+    )
+        .hash(&mut h);
+    Some(h.finish())
 }
 static THREAD_SLOTS: [SlotSpec; 1] = [SlotSpec {
     name: SLOT_SIDE,
@@ -304,6 +348,20 @@ impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
             .or_insert_with(|| shared::format!("Чат #{}", c.r#ref.arg))
             .clone()
     }
+    fn dirty_rev(&self, c: &Component, state: &AppEnvState<'_>) -> Option<u64> {
+        if self.busy.borrow().contains(&c.id) {
+            return None;
+        }
+        thread_rev(&*state.app, c.r#ref.arg)
+    }
+    fn on_replayed(&self, c: &Component, state: &mut AppEnvState<'_>) {
+        // Воспроизведённая панель не зовёт `begin_message_view`: без отметки её виды ленты
+        // выгрузились бы как неиспользуемые, а с ними — позиция прокрутки и высоты.
+        state
+            .app
+            .data
+            .keep_message_views_alive(crate::voxy_ui::ConvKey::Chat(c.r#ref.arg));
+    }
     fn ui(
         &self,
         ui: &mut egui::Ui,
@@ -318,6 +376,14 @@ impl ComponentBehavior<AppEnvState<'_>> for ThreadBehavior {
             .embed_space(host_id, SLOT_SIDE)
             .and_then(|sp| cx.env.world.tree(sp))
             .is_some_and(|t| !t.is_empty());
+        {
+            let mut busy = self.busy.borrow_mut();
+            if has_embedded {
+                busy.insert(host_id);
+            } else {
+                busy.remove(&host_id);
+            }
+        }
         if has_embedded || drag_fits_slot(cx, SLOT_SIDE) {
             egui::Panel::bottom(egui::Id::new(("thread_side_slot", host_id)))
                 .resizable(true)

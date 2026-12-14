@@ -192,6 +192,7 @@ fn show_content<S>(
         replay(ui, &shapes);
         // Воспроизведённый узел не регистрирует зоны сам — возвращаем сохранённые.
         env.world.hits.extend(hits.iter().copied());
+        behavior.on_replayed(component, &mut *env.state);
         return;
     }
 
@@ -206,7 +207,16 @@ fn show_content<S>(
         && let Some((saved, _)) = env.world.panel_cache.replay_parts(&id)
         && *saved != *fresh
     {
-        env.world.shadow_mismatches += 1;
+        let first_diff = saved.iter().zip(fresh.iter()).position(|(a, b)| a != b);
+        let at = first_diff.unwrap_or_else(|| saved.len().min(fresh.len()));
+        env.world.record_shadow_mismatch(crate::world::ShadowMismatch {
+            component: component.r#ref,
+            saved_shapes: saved.len(),
+            fresh_shapes: fresh.len(),
+            first_diff,
+            saved_kind: saved.get(at).map_or("-", |c| shape_kind(&c.shape)),
+            fresh_kind: fresh.get(at).map_or("-", |c| shape_kind(&c.shape)),
+        });
     }
 
     // Частично невидимый узел в кэш не пишем: egui не рисует то, что вне `clip_rect`.
@@ -217,6 +227,21 @@ fn show_content<S>(
             .store(id, key, fresh.clone(), hits, pointer_near(&facts, rect));
     }
     env.world.capture_buf = fresh;
+}
+
+/// Короткое имя вида фигуры для журнала расхождений.
+fn shape_kind(shape: &egui::Shape) -> &'static str {
+    match shape {
+        egui::Shape::Noop => "noop",
+        egui::Shape::Vec(_) => "vec",
+        egui::Shape::Circle(_) => "circle",
+        egui::Shape::LineSegment { .. } => "line",
+        egui::Shape::Path(_) => "path",
+        egui::Shape::Rect(_) => "rect",
+        egui::Shape::Text(_) => "text",
+        egui::Shape::Mesh(_) => "mesh",
+        _ => "other",
+    }
 }
 
 /// Где лежит панель компонента: нужна `ComponentCx` для ручки перетаскивания.

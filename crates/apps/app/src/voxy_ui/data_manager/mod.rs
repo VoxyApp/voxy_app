@@ -97,6 +97,20 @@ impl DataManager {
         self.message_view_store.take_runtime()
     }
 
+    /// Ревизия сообщений и доставки (для кэша панелей).
+    pub fn message_data_rev(&self) -> u64 {
+        self.message_view_store.data_rev()
+    }
+
+    pub fn keep_message_views_alive(&mut self, conv: ConvKey) {
+        self.message_view_store.keep_views_alive(conv);
+    }
+
+    /// Идёт ли загрузка истории: пока идёт, кэшировать панели нельзя.
+    pub fn message_history_pending(&self) -> bool {
+        self.message_view_store.history_pending()
+    }
+
     pub fn tick_message_runtime(&mut self, frame: u64) {
         self.message_view_store.tick_runtime(frame);
     }
@@ -216,6 +230,19 @@ impl DataManager {
 
     pub fn auth(&mut self) -> &mut AuthStore {
         &mut self.auth_store
+    }
+
+    /// Чтение без `&mut`: ревизии кэша панелей считаются по общей ссылке.
+    pub fn chat_store_ref(&self) -> &ChatStore {
+        &self.chat_store
+    }
+
+    pub fn call_store_ref(&self) -> &CallStore {
+        &self.call_store
+    }
+
+    pub fn ui_store_ref(&self) -> &UiStore {
+        &self.ui_store
     }
 
     pub fn chats(&mut self) -> &mut ChatStore {

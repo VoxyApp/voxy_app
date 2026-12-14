@@ -132,6 +132,9 @@ pub struct BenchFeedScroll {
     pub px_per_frame: f32,
     /// Текущее смещение (после последнего кадра); `None` до первого кадра ленты.
     pub offset: Option<f32>,
+    /// `true` — у верхней границы разворачивается (ходит туда-сюда по уже загруженному);
+    /// `false` — «ныряет» вверх по истории: у верха не разворачивается и ждёт подгрузки.
+    pub bounce: bool,
 }
 
 #[cfg(feature = "alloc-profiling")]
@@ -140,6 +143,17 @@ impl BenchFeedScroll {
         Self {
             px_per_frame,
             offset: None,
+            bounce: true,
+        }
+    }
+
+    /// Непрерывно вверх по истории со скоростью `px_per_frame` (по модулю): подгрузка страниц,
+    /// сборка окон, вытеснение. Это самый дорогой путь ленты; «туда-сюда» его не трогает.
+    pub fn dive(px_per_frame: f32) -> Self {
+        Self {
+            px_per_frame: -px_per_frame.abs(),
+            offset: None,
+            bounce: false,
         }
     }
 
@@ -153,7 +167,7 @@ impl BenchFeedScroll {
     pub fn observe(&mut self, requested: Option<f32>, actual: f32) {
         if let Some(req) = requested {
             let hit_end = self.px_per_frame > 0.0 && req - actual > 0.5;
-            let hit_start = self.px_per_frame < 0.0 && req <= 0.0;
+            let hit_start = self.bounce && self.px_per_frame < 0.0 && req <= 0.0;
             if hit_end || hit_start {
                 self.px_per_frame = -self.px_per_frame;
             }
@@ -438,6 +452,17 @@ mod bench_scroll_tests {
         assert_eq!(max_seen, 100.0, "возвращается к низу");
         // Остановки допустимы только в момент разворота у границы.
         assert!(stalled <= 6, "лента стоит на месте: {stalled} кадров");
+    }
+
+    #[test]
+    fn a_dive_keeps_going_up_and_never_bounces_at_the_top() {
+        let mut scroll = BenchFeedScroll::dive(10.0);
+        let _ = step(&mut scroll, 100.0);
+        for _ in 0..50 {
+            let _ = step(&mut scroll, 100.0);
+        }
+        assert_eq!(scroll.offset, Some(0.0), "упёрлась в верх и стоит, ждёт историю");
+        assert!(scroll.px_per_frame < 0.0, "направление не меняется");
     }
 
     #[test]

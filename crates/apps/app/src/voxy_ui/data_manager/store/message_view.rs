@@ -96,6 +96,9 @@ pub struct MessageViewStore {
     cfg: StoreConfig,
     /// Сообщения, выгруженные из памяти и ещё не забранные кэшами текста.
     evicted: Vec<MessageId>,
+    /// Растёт при любом изменении сообщений, доставки или видов бесед. По нему кэш панелей
+    /// решает, что ленту надо перерисовать (см. `ThreadBehavior::dirty_rev`).
+    data_rev: u64,
 }
 
 /// Выдать следующую локальную ревизию (0 зарезервирован за «не выдана»).
@@ -240,6 +243,7 @@ impl MessageViewStore {
     }
 
     pub fn retry_message(&mut self, conv: ConvKey, id: MessageId) {
+        self.bump();
         let nonce = self.sends.iter().find_map(|(&(key, nonce), send)| {
             (key == conv
                 && (nonce == id || send.canonical == Some(id))
@@ -288,6 +292,7 @@ impl MessageViewStore {
     }
 
     fn invalidate_delivery(&mut self, conv: ConvKey, id: MessageId) {
+        self.bump();
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.heights.invalidate(&id);
         }
@@ -331,6 +336,7 @@ impl MessageViewStore {
     }
 
     fn apply_delivery(&mut self, event: DeliveryEvent) {
+        self.bump();
         if let DeliveryEvent::Restored(pending) = event {
             for pending in pending {
                 let request = pending.request;
@@ -421,6 +427,7 @@ impl MessageViewStore {
     /// (с прежним `Arc`): страница обязана целиком попасть в `ingest`, иначе соседние
     /// сегменты не склеятся. `None` — только если принимать нечего.
     fn stage_remote(&mut self, conv: ConvKey, dto: MessageDto) -> Option<Staged> {
+        self.bump();
         let id = dto.message.id;
         if let Some(nonce) = dto.nonce {
             let old = self.sends.get_mut(&(conv, nonce)).map(|send| {
@@ -469,6 +476,7 @@ impl MessageViewStore {
 
     /// Одно подтверждённое сообщение (ack отправки): в хвост беседы по своему sequence.
     fn merge_remote(&mut self, conv: ConvKey, dto: MessageDto) {
+        self.bump();
         let Some(staged) = self.stage_remote(conv, dto) else {
             return;
         };
@@ -490,6 +498,7 @@ impl MessageViewStore {
         request: HistoryRequest,
         page: crate::message_server::Page,
     ) {
+        self.bump();
         let origin = match request {
             HistoryRequest::Before(before) => match before.cursor {
                 Some(cursor) => Origin::Before(cursor.id),
@@ -521,12 +530,14 @@ impl MessageViewStore {
     }
 
     fn invalidate_views(&mut self, conv: ConvKey) {
+        self.bump();
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             view.view.invalidate();
         }
     }
 
     fn remap_message(&mut self, conv: ConvKey, old: MessageId, id: MessageId) {
+        self.bump();
         for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
             if view.anchor == Some(old) {
                 view.anchor = Some(id);
@@ -561,6 +572,7 @@ impl MessageViewStore {
     }
 
     pub fn retry_history(&mut self, conv: ConvKey) {
+        self.bump();
         if let Some(state) = self.remote.get_mut(&conv) {
             state.error = None;
         }
@@ -608,11 +620,33 @@ impl MessageViewStore {
         }
     }
 
+    #[inline]
+    fn bump(&mut self) {
+        self.data_rev = self.data_rev.wrapping_add(1);
+    }
+
+    /// Ревизия данных: меняется при любом изменении сообщений, доставки и видов.
+    pub fn data_rev(&self) -> u64 {
+        self.data_rev
+    }
+
+    /// Продлить жизнь видам беседы: панель, воспроизведённая из кэша, не вызывает
+    /// `begin_message_view`, а виды, не отмеченные в прошлом кадре, выгружаются.
+    pub fn keep_views_alive(&mut self, conv: ConvKey) {
+        let Some(frame) = self.runtime_frame else {
+            return;
+        };
+        for view in self.message_views.values_mut().filter(|v| v.conv == conv) {
+            view.last_frame = frame;
+        }
+    }
+
     pub fn master_ref(&self, conv: ConvKey) -> Option<&MessageMaster> {
         self.masters.get(&conv)
     }
 
     pub fn clear_views(&mut self) {
+        self.bump();
         self.message_views.clear();
     }
 
@@ -931,6 +965,7 @@ impl MessageViewStore {
         conv: ConvKey,
         build: impl FnOnce(MessageId) -> ChatMessageItem,
     ) -> Option<MessageId> {
+        self.bump();
         let sequence = self.next_pending_seq();
         let cfg = self.cfg;
         let runtime = self.runtime.is_some();
@@ -992,6 +1027,7 @@ impl MessageViewStore {
         id: MessageId,
         edit: impl FnOnce(&mut ChatMessageItem),
     ) -> bool {
+        self.bump();
         let Some(master) = self.masters.get_mut(&conv) else {
             return false;
         };
@@ -1147,6 +1183,7 @@ impl MessageViewStore {
             .collect();
         for conv in ready {
             self.load_older_page(conv);
+            self.bump();
         }
     }
 

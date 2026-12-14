@@ -222,12 +222,18 @@ mod alloc_bench {
         label: String,
         scenario: usize,
         scrolling: Vec<(usize, f32)>,
+        /// Нырять вверх по истории (не разворачиваться у верха), а не ходить туда-сюда.
+        dive: bool,
     }
 
     /// Результат замера: время кадра в мс (UI + тесселяция) и аллокации по кадрам.
     struct Measured {
         times: Vec<f64>,
         allocs: Vec<u64>,
+        /// Сколько пикселей реально проехала первая листаемая лента и её максимальное смещение:
+        /// если это ~0, лента не листалась (мало контента или смещение не применяется).
+        travel_px: f64,
+        max_offset: f32,
     }
 
     /// Первые кадры сценария — прогрев (атлас шрифтов, раскладка, подгрузка истории): в
@@ -258,14 +264,28 @@ mod alloc_bench {
                 app.state
                     .chats
                     .bench_scroll
-                    .insert(id, crate::voxy_ui::BenchFeedScroll::new(px));
+                    .insert(
+                        id,
+                        if run.dive {
+                            crate::voxy_ui::BenchFeedScroll::dive(px)
+                        } else {
+                            crate::voxy_ui::BenchFeedScroll::new(px)
+                        },
+                    );
             }
         }
 
         let mut out = Measured {
             times: Vec::with_capacity(frames),
             allocs: Vec::with_capacity(frames),
+            travel_px: 0.0,
+            max_offset: 0.0,
         };
+        let tracked = run
+            .scrolling
+            .first()
+            .and_then(|&(i, _)| ids.get(i).copied());
+        let mut prev_offset: Option<f32> = None;
         for f in 0..WARMUP_FRAMES + frames {
             *time_sec += 1.0 / 60.0;
             let mut input = raw_input.clone();
@@ -289,6 +309,16 @@ mod alloc_bench {
             if f < WARMUP_FRAMES {
                 continue;
             }
+            let offset = tracked
+                .and_then(|id| app.state.chats.bench_scroll.get(&id))
+                .and_then(|s| s.offset);
+            if let (Some(now), Some(prev)) = (offset, prev_offset) {
+                out.travel_px += f64::from((now - prev).abs());
+            }
+            if let Some(now) = offset {
+                out.max_offset = out.max_offset.max(now);
+            }
+            prev_offset = offset;
             out.times.push(ms);
             out.allocs.push(after.count.saturating_sub(before.count));
         }
@@ -303,6 +333,8 @@ mod alloc_bench {
         max: f64,
         over_budget: usize,
         allocs: u64,
+        travel_px: f64,
+        max_offset: f32,
     }
 
     fn summarize(m: &Measured) -> Summary {
@@ -318,6 +350,8 @@ mod alloc_bench {
             max: sorted[n - 1],
             over_budget: sorted.iter().filter(|&&v| v > BUDGET_MS).count(),
             allocs: m.allocs.iter().sum::<u64>() / m.allocs.len() as u64,
+            travel_px: m.travel_px,
+            max_offset: m.max_offset,
         }
     }
 
@@ -366,6 +400,7 @@ mod alloc_bench {
                 label: scenario::label(i).to_owned(),
                 scenario: i,
                 scrolling: Vec::new(),
+                dive: false,
             })
             .collect();
 
@@ -378,6 +413,7 @@ mod alloc_bench {
                 label: format!("открыто {n}, листаются все {n}"),
                 scenario: scen,
                 scrolling: (0..n).map(|i| (i, speeds[i])).collect(),
+                dive: false,
             });
         }
         // Открыто 4 (сетка 2×2), листаются 1, 2, 3, 4 одновременно, у каждой своя скорость.
@@ -386,6 +422,7 @@ mod alloc_bench {
                 label: format!("открыто 4, листаются {k}"),
                 scenario: 9,
                 scrolling: (0..k).map(|i| (i, speeds[i])).collect(),
+                dive: false,
             });
         }
         // Одна лента из четырёх листается медленно / нормально / быстро.
@@ -394,6 +431,22 @@ mod alloc_bench {
                 label: format!("открыто 4, листается 1 ({name})"),
                 scenario: 9,
                 scrolling: vec![(0, px_per_frame(msgs))],
+                dive: false,
+            });
+        }
+        // Нырок вверх по истории (3000 сообщений в моке): подгрузка страниц, окна, вытеснение.
+        for (name, msgs) in [("быстро 120 сообщ/с", 120.0), ("очень быстро 300 сообщ/с", 300.0)] {
+            scroll_runs.push(Run {
+                label: format!("открыто 4, ныряет вверх 1 ({name})"),
+                scenario: 9,
+                scrolling: vec![(0, px_per_frame(msgs))],
+                dive: true,
+            });
+            scroll_runs.push(Run {
+                label: format!("открыто 4, ныряют вверх все 4 ({name})"),
+                scenario: 9,
+                scrolling: (0..4).map(|i| (i, px_per_frame(msgs))).collect(),
+                dive: true,
             });
         }
 
@@ -427,13 +480,13 @@ mod alloc_bench {
         for kind in ["static", "scroll"] {
             println!();
             println!("## {kind}");
-            println!("| run | frames | avg | p50 | p95 | p99 | max | >{BUDGET_MS}ms | allocs/f |");
-            println!("|---|---|---|---|---|---|---|---|---|");
+            println!("| run | frames | avg | p50 | p95 | p99 | max | >{BUDGET_MS}ms | allocs/f | travel px | max offset |");
+            println!("|---|---|---|---|---|---|---|---|---|---|---|");
             for (label, k, frames, s, _) in rows.iter().filter(|r| r.1 == kind) {
                 let _ = k;
                 println!(
-                    "| {label} | {frames} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {} | {} |",
-                    s.avg, s.p50, s.p95, s.p99, s.max, s.over_budget, s.allocs
+                    "| {label} | {frames} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {} | {} | {:.0} | {:.0} |",
+                    s.avg, s.p50, s.p95, s.p99, s.max, s.over_budget, s.allocs, s.travel_px, s.max_offset
                 );
             }
         }

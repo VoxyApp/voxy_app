@@ -112,6 +112,22 @@ pub enum PanelCacheMode {
     On,
 }
 
+/// Расхождение в режиме `Shadow`: сохранённая геометрия панели отличается от свежей, значит
+/// ревизия компонента не учла что-то из того, от чего зависит его вид.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowMismatch {
+    pub component: ComponentRef,
+    pub saved_shapes: usize,
+    pub fresh_shapes: usize,
+    /// Индекс первой отличающейся фигуры (`None` — отличается только длина).
+    pub first_diff: Option<usize>,
+    pub saved_kind: &'static str,
+    pub fresh_kind: &'static str,
+}
+
+/// Сколько расхождений хранится до `take_shadow_log`.
+const SHADOW_LOG_CAP: usize = 64;
+
 pub struct DockWorld {
     pub(crate) spaces: BTreeMap<SpaceId, Space>,
     root: SpaceId,
@@ -140,6 +156,7 @@ pub struct DockWorld {
     pub(crate) panel_facts: Option<(u64, FrameFacts)>,
     pub(crate) capture_buf: Vec<egui::epaint::ClippedShape>,
     pub(crate) shadow_mismatches: u64,
+    pub(crate) shadow_log: Vec<ShadowMismatch>,
 }
 
 impl DockWorld {
@@ -198,6 +215,7 @@ impl DockWorld {
             panel_facts: None,
             capture_buf: Vec::with_capacity(256),
             shadow_mismatches: 0,
+            shadow_log: Vec::new(),
         }
     }
 
@@ -314,6 +332,18 @@ impl DockWorld {
     /// Сколько раз в режиме `Shadow` сохранённая геометрия отличалась от свежей.
     pub fn panel_shadow_mismatches(&self) -> u64 {
         self.shadow_mismatches
+    }
+
+    /// Забрать журнал расхождений режима `Shadow` (не больше 64 записей между вызовами).
+    pub fn take_shadow_log(&mut self) -> Vec<ShadowMismatch> {
+        std::mem::take(&mut self.shadow_log)
+    }
+
+    pub(crate) fn record_shadow_mismatch(&mut self, m: ShadowMismatch) {
+        self.shadow_mismatches += 1;
+        if self.shadow_log.len() < SHADOW_LOG_CAP {
+            self.shadow_log.push(m);
+        }
     }
 
     /// Сбросить кэш геометрии (смена шрифтов, языка и прочее, чего нет в ключе узла).
