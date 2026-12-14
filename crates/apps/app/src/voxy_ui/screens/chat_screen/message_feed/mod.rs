@@ -12,9 +12,9 @@ use egui::{RichText, ScrollArea, Ui, Vec2};
 use lib_protocol::identifiers::MessageId;
 use lib_utils::time::Duration;
 
-/// Запас вокруг видимой области, в пределах которого сообщения ещё раскладываются: они уже
-/// готовы, когда въезжают в кадр.
-pub const FEED_CULL_MARGIN: f32 = 240.0;
+/// Небольшой буфер вокруг видимой области, чтобы при плавном скролле не было пустых кадров,
+/// но при этом не рендерились лишние пузыри далеко за пределами экрана.
+pub const FEED_CULL_MARGIN: f32 = 48.0;
 
 /// Лента сообщений на оконной модели.
 pub fn draw_message_feed(
@@ -112,24 +112,25 @@ pub fn draw_message_feed(
                 ui.label(RichText::new(text).color(theme.text_muted));
             });
         }
-        // Сообщения вне экрана не раскладываем: резервируем место по измеренной высоте.
+        // Сообщения вне экрана не раскладываем и не рисуем: резервируем место по измеренной высоте.
         // Измеренная высота — вся строка вместе с интервалом, а `allocate_space` добавит его сам.
         let item_spacing = ui.spacing().item_spacing.y;
         for msg in frame.messages() {
             let top_screen = ui.cursor().min.y;
             let top = top_screen - origin;
-            let offscreen = dm.known_height(key, msg.id).filter(|h| {
-                cull && (top_screen + h < viewport.min.y || top_screen > viewport.max.y)
-            });
-            if let Some(h) = offscreen {
-                ui.allocate_space(Vec2::new(width, (h - item_spacing).max(0.0)));
+            let known_h = dm
+                .known_height(key, msg.id)
+                .unwrap_or_else(|| bubble::measure_message_row_height(ui, state, dm, msg, theme));
+
+            if cull && (top_screen + known_h < viewport.min.y || top_screen > viewport.max.y) {
+                ui.allocate_space(Vec2::new(width, (known_h - item_spacing).max(0.0)));
                 // Как `add_space` в настоящей ленте: занятая область доходит до курсора.
                 ui.expand_to_include_y(ui.cursor().min.y);
                 positions.push((msg.id, top, ui.cursor().min.y - origin));
                 continue;
             }
             if let Some(kind) =
-                bubble::draw_message_bubble(ui, state, dm, msg, theme, Some(&feed_input))
+                bubble::draw_message_bubble(ui, state, dm, msg, theme, Some(&feed_input), known_h)
             {
                 toggle = Some((msg.id, kind));
             }

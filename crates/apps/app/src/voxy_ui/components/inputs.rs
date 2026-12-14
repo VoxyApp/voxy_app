@@ -1,9 +1,11 @@
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::theme::{Palette, VoxyTheme};
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, TextEdit, Ui, Vec2,
+    Align2, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
+    TextEdit, Ui, Vec2,
 };
+use std::fmt::Write;
+use voxy_common::str::StackStr;
 
 pub(crate) struct VoxyTextInput<'a> {
     value: &'a mut String,
@@ -102,8 +104,7 @@ impl<'a> VoxyTextInput<'a> {
                 ui.set_width((target_w - 20.0).max(40.0));
                 ui.horizontal(|ui| {
                     if let Some(icon) = self.leading_icon {
-                        let (ic_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                        let (_, ic_rect) = ui.allocate_space(Vec2::splat(15.0));
                         paint_icon(ui.painter(), ic_rect, icon, theme.text_muted);
                     }
 
@@ -119,8 +120,7 @@ impl<'a> VoxyTextInput<'a> {
                         te = te.id(id);
                     }
                     let resp = ui.add(
-                        te
-                            .frame(Frame::NONE)
+                        te.frame(Frame::NONE)
                             .password(self.password)
                             .hint_text(
                                 egui::RichText::new(self.placeholder).color(theme.text_subtle),
@@ -172,14 +172,18 @@ impl<'a> VoxyTextInput<'a> {
 pub(crate) fn voxy_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
     let theme = VoxyTheme::current(ui);
     let box_size = 16.0;
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(13.0),
-        theme.text_primary,
-    );
-    let total_w = box_size + if label.is_empty() { 0.0 } else { 8.0 + galley.size().x };
-    let (rect, mut resp) =
-        ui.allocate_exact_size(Vec2::new(total_w, 22.0), Sense::click());
+    let galley = if label.is_empty() {
+        None
+    } else {
+        Some(ui.painter().layout_no_wrap(
+            label.to_owned(),
+            FontId::proportional(13.0),
+            theme.text_primary,
+        ))
+    };
+    let text_w = galley.as_ref().map_or(0.0, |g| 8.0 + g.size().x);
+    let total_w = box_size + text_w;
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(total_w, 22.0), Sense::click());
 
     if resp.clicked() {
         *checked = !*checked;
@@ -216,9 +220,12 @@ pub(crate) fn voxy_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Res
             );
         }
 
-        if !label.is_empty() {
+        if let Some(galley) = galley {
             painter.galley(
-                Pos2::new(box_rect.right() + 8.0, rect.center().y - galley.size().y * 0.5),
+                Pos2::new(
+                    box_rect.right() + 8.0,
+                    rect.center().y - galley.size().y * 0.5,
+                ),
                 galley,
                 theme.text_primary,
             );
@@ -231,12 +238,17 @@ pub(crate) fn voxy_checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Res
 pub(crate) fn voxy_radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let theme = VoxyTheme::current(ui);
     let r = 8.0;
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(13.0),
-        theme.text_primary,
-    );
-    let total_w = r * 2.0 + if label.is_empty() { 0.0 } else { 8.0 + galley.size().x };
+    let galley = if label.is_empty() {
+        None
+    } else {
+        Some(ui.painter().layout_no_wrap(
+            label.to_owned(),
+            FontId::proportional(13.0),
+            theme.text_primary,
+        ))
+    };
+    let text_w = galley.as_ref().map_or(0.0, |g| 8.0 + g.size().x);
+    let total_w = r * 2.0 + text_w;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, 22.0), Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -260,7 +272,7 @@ pub(crate) fn voxy_radio(ui: &mut Ui, selected: bool, label: &str) -> Response {
         if selected {
             painter.circle_filled(center, 4.0, theme.accent);
         }
-        if !label.is_empty() {
+        if let Some(galley) = galley {
             painter.galley(
                 Pos2::new(center.x + r + 8.0, rect.center().y - galley.size().y * 0.5),
                 galley,
@@ -296,7 +308,7 @@ pub(crate) fn voxy_segmented_tabs<T: Copy + PartialEq>(
                         theme.text_muted
                     };
                     let galley = ui.painter().layout_no_wrap(
-                        label.to_string(),
+                        label.to_owned(),
                         FontId::proportional(12.5),
                         fg,
                     );
@@ -352,10 +364,12 @@ pub(crate) fn voxy_segmented_tabs<T: Copy + PartialEq>(
                                     theme.bg_element
                                 },
                             );
+                            let mut cnt_buf = StackStr::<12>::new();
+                            let _ = write!(cnt_buf, "{n}");
                             painter.text(
                                 b_rect.center(),
                                 Align2::CENTER_CENTER,
-                                n.to_string(),
+                                cnt_buf.as_str(),
                                 FontId::proportional(9.5),
                                 if active {
                                     theme.text_highlight

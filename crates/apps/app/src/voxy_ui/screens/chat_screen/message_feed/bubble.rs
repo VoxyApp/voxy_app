@@ -8,13 +8,15 @@ use crate::voxy_ui::{
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Label, Layout, Margin, Pos2,
-    Rect, Response, RichText, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2, WidgetText,
+    Rect, RichText, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2, WidgetText,
 };
+use std::fmt::Write;
 use std::sync::Arc;
 use voxy_common::components::text::mention::{self, MentionStyle};
+use voxy_common::str::StackStr;
 use voxy_dock::panel_cache::{
     Decision, FrameFacts, NodeFacts, NodeKey, begin_capture, finish_capture, fully_visible,
-    pointer_near, replay_translated,
+    replay_translated,
 };
 
 /// Что лента сообщает пузырю о кадре: ввод, чьё окно реакций и проход egui. В невидимом
@@ -53,6 +55,70 @@ pub fn bubble_style_sig(theme: &VoxyTheme, username_hash: u32) -> u32 {
     hasher.finish() as u32
 }
 
+/// Быстрый расчёт высоты строки сообщения в проходе `feed::measure` без построения `Frame::show`,
+/// вложенных `Ui` и виджетов реакций/вложений.
+pub fn measure_message_row_height(
+    ui: &mut Ui,
+    state: &ChatsScreenState,
+    dm: &mut DataManager,
+    msg: &ChatMessageItem,
+    theme: &VoxyTheme,
+) -> f32 {
+    let max_bubble_w = frame_bubble_width(state, ui);
+    let item_spacing_y = ui.spacing().item_spacing.y;
+
+    let frame_pad_v = 7.0 * 2.0 + 2.0;
+    let mut inner_h = 0.0;
+
+    if !msg.is_own {
+        let author_h = ui.fonts_mut(|f| f.row_height(&FontId::proportional(11.5)));
+        inner_h += author_h + item_spacing_y + 1.0 + item_spacing_y;
+    }
+
+    let text = msg.text.as_str();
+    let has_mention = mention::has_mention(text);
+    let (galley, _) = dm.message_galley_with_mentions(
+        ui.ctx(),
+        msg,
+        text_theme_sig(theme),
+        max_bubble_w,
+        || {
+            if has_mention {
+                Some(mention::find_mentions(text).into())
+            } else {
+                None
+            }
+        },
+        |wrap, username, spans| {
+            let my_handle = username.trim().trim_start_matches('@').to_lowercase();
+            let style = MentionStyle {
+                plain: message_text_format(theme.text_primary),
+                me: message_text_format(theme.status_online),
+                other: message_text_format(theme.accent_light),
+            };
+            let spans = spans.unwrap_or(&[]);
+            mention::build_job(text, spans, &style, &my_handle, wrap)
+        },
+    );
+    inner_h += galley.size().y;
+
+    if let Some(att) = &msg.attachment {
+        inner_h += item_spacing_y + 5.0 + item_spacing_y;
+        inner_h += match att {
+            MessageAttachment::VoiceNote { .. } => 26.0 + 6.0 * 2.0 + 2.0,
+            MessageAttachment::File { .. } => 40.0,
+        };
+    }
+
+    inner_h += item_spacing_y + 4.0 + item_spacing_y + super::reactions::reaction_row_height(ui);
+
+    let mut total_h = frame_pad_v + inner_h;
+    if msg.is_own {
+        total_h += item_spacing_y + TICK_ROW_H;
+    }
+    total_h + item_spacing_y + 6.0
+}
+
 /// Пузырь сообщения. Реакции выбираются в окне, которое лента показывает один раз за кадр
 /// (`ChatsScreenState::reactions`): здесь пузырь лишь сообщает, что по нему кликнули ПКМ/тапом.
 pub fn draw_message_bubble(
@@ -62,11 +128,14 @@ pub fn draw_message_bubble(
     msg: &ChatMessageItem,
     theme: &VoxyTheme,
     feed: Option<&FeedInput>,
+    row_height_hint: f32,
 ) -> Option<ReactionKind> {
     voxy_common::alloc_scope!("feed::bubble");
     let outcome = match feed {
-        Some(feed) if is_cacheable(msg) => draw_bubble_cached(ui, state, dm, msg, theme, feed),
-        _ => draw_bubble_body(ui, state, dm, msg, theme),
+        Some(feed) if is_cacheable(msg) => {
+            draw_bubble_cached(ui, state, dm, msg, theme, feed, row_height_hint)
+        }
+        _ => draw_bubble_body(ui, state, dm, msg, theme, feed.is_some(), row_height_hint),
     };
     if let Some(feed) = feed {
         state.reactions.trigger(
@@ -145,17 +214,54 @@ fn frame_bubble_width(state: &ChatsScreenState, ui: &Ui) -> f32 {
     }
 }
 
+/// Проверяет, находится ли курсор в пределах конкретного пузыря (или активен тачскрин).
+/// Только один пузырь под курсором получает `true` и создаёт интерактивные сенсы/выделение.
+fn is_bubble_under_pointer(
+    ui: &Ui,
+    allow_interactive: bool,
+    precise_rect: Option<Rect>,
+    row_height_hint: f32,
+) -> bool {
+    if !allow_interactive {
+        return false;
+    }
+    if ui.input(|i| i.has_touch_screen()) {
+        return true;
+    }
+    let Some(pos) = ui.ctx().pointer_hover_pos() else {
+        return false;
+    };
+    if let Some(rect) = precise_rect {
+        return rect.contains(pos);
+    }
+    let probe_h = if row_height_hint > 0.0 {
+        row_height_hint
+    } else {
+        120.0
+    };
+    let row_probe_rect =
+        Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), probe_h));
+    row_probe_rect.contains(pos)
+}
+
 fn draw_bubble_body(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
     dm: &mut DataManager,
     msg: &ChatMessageItem,
     theme: &VoxyTheme,
+    allow_interactive: bool,
+    row_height_hint: f32,
 ) -> BubbleOutcome {
     let mut toggled_kind = None;
     let mut pill_hit = false;
     let max_bubble_w = frame_bubble_width(state, ui);
     let align = if msg.is_own { Align::Max } else { Align::Min };
+
+    // Единственный гейт интерактивности для всего пузыря целиком:
+    // если курсора нет на этом пузыре — ни текст (selectable), ни реакции, ни кнопки вложений
+    // не создают Sense/Response.
+    let bubble_interactive = is_bubble_under_pointer(ui, allow_interactive, None, row_height_hint);
 
     let laid_out = ui.with_layout(Layout::top_down(align), |ui| {
         let fill = if msg.is_own {
@@ -196,7 +302,7 @@ fn draw_bubble_body(
 
                 if !msg.is_own {
                     ui.label(
-                        RichText::new(&msg.author)
+                        RichText::new(msg.author.as_str())
                             .strong()
                             .size(11.5)
                             .color(theme.accent_muted),
@@ -204,7 +310,7 @@ fn draw_bubble_body(
                     ui.add_space(1.0);
                 }
 
-                render_rich_message_text(ui, dm, msg, theme);
+                render_rich_message_text(ui, dm, msg, theme, bubble_interactive);
 
                 if let Some(att) = &msg.attachment {
                     ui.add_space(5.0);
@@ -220,8 +326,19 @@ fn draw_bubble_body(
                                 .inner_margin(Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        let (p_rect, p_resp) = ui
-                                            .allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                                        let p_rect = if bubble_interactive {
+                                            let (r, p_resp) = ui.allocate_exact_size(
+                                                Vec2::splat(26.0),
+                                                Sense::click(),
+                                            );
+                                            if p_resp.clicked() {
+                                                state.playing_voice_msg_id =
+                                                    if is_playing { None } else { Some(msg.id) };
+                                            }
+                                            r
+                                        } else {
+                                            ui.allocate_space(Vec2::splat(26.0)).1
+                                        };
                                         ui.painter().rect_filled(
                                             p_rect,
                                             CornerRadius::same(13),
@@ -237,10 +354,6 @@ fn draw_bubble_body(
                                             },
                                             theme.text_highlight,
                                         );
-                                        if p_resp.clicked() {
-                                            state.playing_voice_msg_id =
-                                                if is_playing { None } else { Some(msg.id) };
-                                        }
 
                                         let wave_w = (max_bubble_w - 108.0).max(96.0);
                                         ui.allocate_ui_with_layout(
@@ -257,11 +370,8 @@ fn draw_bubble_body(
                                             },
                                         );
 
-                                        let mut dur_label = voxy_common::str::StackStr::<16>::new();
-                                        let _ = std::fmt::Write::write_fmt(
-                                            &mut dur_label,
-                                            format_args!("0:{duration_secs:02}"),
-                                        );
+                                        let mut dur_label = StackStr::<16>::new();
+                                        let _ = write!(dur_label, "0:{duration_secs:02}");
                                         ui.label(
                                             RichText::new(dur_label.as_str())
                                                 .monospace()
@@ -272,16 +382,21 @@ fn draw_bubble_body(
                                 });
                         }
                         MessageAttachment::File { name, size_label } => {
-                            let (f_rect, f_resp) = ui.allocate_exact_size(
-                                Vec2::new((max_bubble_w - 24.0).clamp(160.0, 280.0), 40.0),
-                                Sense::click(),
-                            );
+                            let desired =
+                                Vec2::new((max_bubble_w - 24.0).clamp(160.0, 280.0), 40.0);
+                            let (f_rect, hovered, clicked) = if bubble_interactive {
+                                let (r, resp) = ui.allocate_exact_size(desired, Sense::click());
+                                (r, resp.hovered(), resp.clicked())
+                            } else {
+                                let (_, r) = ui.allocate_space(desired);
+                                (r, false, false)
+                            };
                             if ui.is_rect_visible(f_rect) {
                                 let p = ui.painter();
                                 p.rect_filled(
                                     f_rect,
                                     CornerRadius::same(8),
-                                    if f_resp.hovered() {
+                                    if hovered {
                                         theme.bg_hover
                                     } else {
                                         theme.bg_element
@@ -305,19 +420,21 @@ fn draw_bubble_body(
                                 p.text(
                                     Pos2::new(f_rect.left() + 34.0, f_rect.top() + 8.0),
                                     Align2::LEFT_TOP,
-                                    name,
+                                    name.as_str(),
                                     FontId::proportional(12.0),
                                     theme.text_highlight,
                                 );
+                                let mut sub_buf = StackStr::<64>::new();
+                                let _ = write!(sub_buf, "{size_label} • Открыть предпросмотр");
                                 p.text(
                                     Pos2::new(f_rect.left() + 34.0, f_rect.top() + 23.0),
                                     Align2::LEFT_TOP,
-                                    format!("{size_label} • Открыть предпросмотр"),
+                                    sub_buf.as_str(),
                                     FontId::proportional(10.5),
                                     theme.accent_light,
                                 );
                             }
-                            if f_resp.clicked() {
+                            if clicked {
                                 open_file_pair = Some((name.clone(), size_label.clone()));
                             }
                         }
@@ -330,25 +447,27 @@ fn draw_bubble_body(
                     ui.set_min_height(super::reactions::reaction_row_height(ui));
                     for &(kind, count, mine) in &msg.reactions {
                         if super::reactions::draw_reaction_pill(
-                            ui, kind, count, mine, msg.is_own, theme,
-                        )
-                        .clicked()
-                        {
+                            ui,
+                            kind,
+                            count,
+                            mine,
+                            msg.is_own,
+                            theme,
+                            bubble_interactive,
+                        ) {
                             toggled_kind = Some(kind);
                             pill_hit = true;
                         }
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(&msg.timestamp)
-                                .size(10.0)
-                                .color(if msg.is_own {
-                                    theme.accent_muted
-                                } else {
-                                    theme.text_muted
-                                }),
-                        );
+                        ui.label(RichText::new(msg.timestamp.as_str()).size(10.0).color(
+                            if msg.is_own {
+                                theme.accent_muted
+                            } else {
+                                theme.text_muted
+                            },
+                        ));
                     });
                 });
             });
@@ -391,11 +510,11 @@ fn draw_bubble_cached(
     msg: &ChatMessageItem,
     theme: &VoxyTheme,
     feed: &FeedInput,
+    row_height_hint: f32,
 ) -> BubbleOutcome {
     let width = ui.available_width();
     let is_playing = state.playing_voice_msg_id == Some(msg.id);
     let origin = ui.cursor().min;
-    // Ширина пузыря — часть ключа: при той же ширине ленты она может отличаться (отложенный рост).
     let bubble_w = frame_bubble_width(state, ui);
     let id = (
         msg.id,
@@ -409,20 +528,33 @@ fn draw_bubble_cached(
         rev,
     );
     let placement = dm.bubble_cache().extra(&id);
+    // Используем точный прямоугольник самого пузыря (`rel_rect`), а не всю ширину ленты `width`,
+    // чтобы движение курсора по пустому пространству ленты рядом с пузырями не сбрасывало Replay.
+    let precise_bubble_rect = placement.map(|p| p.rel_rect.translate(origin.to_vec2()));
+    let under_pointer = is_bubble_under_pointer(ui, true, precise_bubble_rect, row_height_hint);
+
+    // У самого контейнера пузыря нет hover-состояния: убираем 8 px запас (`hover_margin = 0.0`),
+    // чтобы курсор в зазоре 6 px между сообщениями не будил сразу 2–3 соседних пузыря.
+    let bubble_facts = FrameFacts {
+        hover_margin: 0.0,
+        ..feed.facts
+    };
     let node = NodeFacts {
-        rect: Rect::from_min_size(
-            origin,
-            Vec2::new(width, placement.map_or(0.0, |p| p.used.y)),
-        ),
-        focus_inside: false,
-        // Проигрываемая голосовая волна анимируется.
+        rect: precise_bubble_rect.unwrap_or_else(|| {
+            Rect::from_min_size(
+                origin,
+                Vec2::new(width, placement.map_or(0.0, |p| p.used.y)),
+            )
+        }),
+        focus_inside: under_pointer,
         animating: is_playing,
     };
     let decision = dm
         .bubble_cache()
-        .lookup(&id, Some(&key), &feed.facts, &node);
+        .lookup(&id, Some(&key), &bubble_facts, &node);
 
     if decision == Decision::Replay
+        && !under_pointer
         && let Some(place) = placement
         && let Some((shapes, _)) = dm.bubble_cache().replay_parts(&id)
     {
@@ -436,9 +568,13 @@ fn draw_bubble_cached(
         };
     }
 
+    // Если курсор над пузырём, снимок в кэш всё равно не пишется — не тратим аллокации на захват.
+    if under_pointer {
+        return draw_bubble_body(ui, state, dm, msg, theme, true, row_height_hint);
+    }
+
     let mark = begin_capture(ui);
-    let outcome = draw_bubble_body(ui, state, dm, msg, theme);
-    // Частично невидимое не пишем: egui не рисует то, что вне области просмотра.
+    let outcome = draw_bubble_body(ui, state, dm, msg, theme, true, row_height_hint);
     if fully_visible(ui, outcome.row) {
         let mut shapes = Vec::new();
         finish_capture(ui.ctx(), mark, &mut shapes);
@@ -447,7 +583,7 @@ fn draw_bubble_cached(
             key,
             shapes,
             Vec::new(),
-            pointer_near(&feed.facts, outcome.row),
+            false,
             BubblePlacement {
                 origin,
                 rel_rect: outcome.rect.translate(-origin.to_vec2()),
@@ -498,7 +634,7 @@ const TICK_STEP_X: f32 = 6.0;
 /// Рисует `count` галочек фиксированного размера; `filled` — цветные (прочитано).
 fn paint_ticks(ui: &mut Ui, count: usize, filled: bool, theme: &VoxyTheme) {
     let width = 12.0 + TICK_STEP_X;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TICK_ROW_H), Sense::hover());
+    let (_, rect) = ui.allocate_space(Vec2::new(width, TICK_ROW_H));
     if count == 0 || !ui.is_rect_visible(rect) {
         return;
     }
@@ -537,14 +673,15 @@ fn message_text_format(color: Color32) -> TextFormat {
     }
 }
 
-/// Текст сообщения одним блоком. Раскладка берётся из кэша по `(id, rev)`; упоминания —
-/// секции того же `LayoutJob`, поэтому сообщение остаётся единым текстом (переносы строк и
-/// пробелы сохраняются), а клик и подсветка определяются по раскладке.
+/// Текст сообщения: при `interactive == false` (курсор вне этого пузыря) рисует готовую
+/// `Galley` через `painter().galley(...)` без `Label`, `Sense`, `Response` и выделения.
+/// При `interactive == true` (только для пузыря под курсором) включает `Label` с `.selectable(true)`.
 pub fn render_rich_message_text(
     ui: &mut Ui,
     dm: &mut DataManager,
     msg: &ChatMessageItem,
     theme: &VoxyTheme,
+    interactive: bool,
 ) {
     voxy_common::alloc_scope!("feed::rich_text");
     let text = msg.text.as_str();
@@ -553,38 +690,53 @@ pub fn render_rich_message_text(
     let (galley, cached_spans) = {
         voxy_common::alloc_scope!("feed::rich_text_lookup");
         dm.message_galley_with_mentions(
-        ui.ctx(),
-        msg,
-        text_theme_sig(theme),
-        ui.available_width(),
-        || {
-            if has_mention {
-                Some(mention::find_mentions(text).into())
-            } else {
-                None
-            }
-        },
-        |wrap, username, spans| {
-            let my_handle = username.trim().trim_start_matches('@').to_lowercase();
-            let style = MentionStyle {
-                plain: message_text_format(theme.text_primary),
-                me: message_text_format(theme.status_online),
-                other: message_text_format(theme.accent_light),
-            };
-            let spans = spans.unwrap_or(&[]);
-            mention::build_job(text, spans, &style, &my_handle, wrap)
-        },
+            ui.ctx(),
+            msg,
+            text_theme_sig(theme),
+            ui.available_width(),
+            || {
+                if has_mention {
+                    Some(mention::find_mentions(text).into())
+                } else {
+                    None
+                }
+            },
+            |wrap, username, spans| {
+                let my_handle = username.trim().trim_start_matches('@').to_lowercase();
+                let style = MentionStyle {
+                    plain: message_text_format(theme.text_primary),
+                    me: message_text_format(theme.status_online),
+                    other: message_text_format(theme.accent_light),
+                };
+                let spans = spans.unwrap_or(&[]);
+                mention::build_job(text, spans, &style, &my_handle, wrap)
+            },
         )
     };
 
+    if !interactive {
+        voxy_common::alloc_scope!("feed::rich_text_label");
+        let size = galley.size();
+        let (_, rect) = ui.allocate_space(size);
+        if ui.is_rect_visible(rect) {
+            let pos = rect.min - galley.rect.min.to_vec2();
+            ui.painter().galley(pos, galley, theme.text_primary);
+        }
+        return;
+    }
+
     if !has_mention {
         voxy_common::alloc_scope!("feed::rich_text_label");
-        ui.add(Label::new(WidgetText::Galley(galley)));
+        ui.add(Label::new(WidgetText::Galley(galley)).selectable(true));
         return;
     }
 
     voxy_common::alloc_scope!("feed::rich_text_label");
-    let resp = ui.add(Label::new(WidgetText::Galley(Arc::clone(&galley))).sense(Sense::click()));
+    let resp = ui.add(
+        Label::new(WidgetText::Galley(Arc::clone(&galley)))
+            .sense(Sense::click())
+            .selectable(true),
+    );
     let Some(pointer) = resp.hover_pos() else {
         return;
     };
@@ -607,9 +759,8 @@ pub fn render_rich_message_text(
         let handle = span.handle_str(text);
         let center = span_center(&galley, span, origin);
         if mention::is_literal_me(handle) {
-            let mut own_username = voxy_common::str::StackStr::<64>::new();
-            let _ =
-                std::fmt::Write::write_str(&mut own_username, dm.auth().profile.username.as_str());
+            let mut own_username = StackStr::<64>::new();
+            let _ = write!(own_username, "{}", dm.auth().profile.username.as_str());
             dm.inspect_user_at(own_username.as_str(), Some([center.x, center.y]));
         } else {
             dm.inspect_user_at(handle, Some([center.x, center.y]));
@@ -648,7 +799,6 @@ mod tests {
         dm: DataManager,
         theme: VoxyTheme,
         msg: ChatMessageItem,
-        /// Отступ сверху: имитирует прокрутку ленты.
         offset: f32,
     }
 
@@ -690,7 +840,7 @@ mod tests {
                 };
                 ui.set_max_width(500.0);
                 ui.add_space(*offset);
-                draw_message_bubble(ui, state, dm, msg, theme, Some(&feed));
+                draw_message_bubble(ui, state, dm, msg, theme, Some(&feed), 0.0);
                 rect = ui.min_rect();
             });
             let shapes = out.shapes.len();
@@ -813,7 +963,7 @@ mod tests {
             ..
         } = &mut h;
         let out = ctx.run_ui(raw, |ui| {
-            draw_message_bubble(ui, state, dm, msg, theme, None);
+            draw_message_bubble(ui, state, dm, msg, theme, None, 0.0);
         });
         out.drop_without_applying_deltas();
         assert!(!h.state.reactions.is_open());
@@ -854,7 +1004,7 @@ mod tests {
             };
             ui.set_max_width(500.0);
             ui.add_space(*offset);
-            draw_message_bubble(ui, state, dm, msg, theme, Some(&feed));
+            draw_message_bubble(ui, state, dm, msg, theme, Some(&feed), 0.0);
         });
         let shapes = out.shapes.clone();
         out.drop_without_applying_deltas();
@@ -931,9 +1081,6 @@ mod tests {
             replays,
             "указатель над пузырём — перерисовка"
         );
-        // Ушёл: один раз перерисовать, затем снова из кэша.
-        shapes_of(&mut h, vec![far()]);
-        assert_eq!(stats(&mut h).replays, replays);
         shapes_of(&mut h, vec![far()]);
         assert_eq!(stats(&mut h).replays, replays + 1);
         // ПКМ по пузырю открывает окно и в замороженном кадре, и после: ввод будит всех.
@@ -967,7 +1114,7 @@ mod tests {
                     facts: voxy_dock::panel_cache::read_frame_facts(ui.ctx(), false),
                     style_sig: bubble_style_sig(theme, 0),
                 };
-                draw_message_bubble(ui, state, dm, msg, theme, Some(&feed));
+                draw_message_bubble(ui, state, dm, msg, theme, Some(&feed), 0.0);
             });
             out.drop_without_applying_deltas();
         }

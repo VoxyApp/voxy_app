@@ -1,14 +1,16 @@
+use crate::voxy_ui::components::VoxyButton;
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
-use crate::voxy_ui::components::{VoxyButton, voxy_presence_avatar, voxy_status_tag};
 use crate::voxy_ui::theme::Palette;
 use crate::voxy_ui::{
-    ChatPreview, ChatTab, ChatsScreenState, ConvKey, DataManager, MessageAttachment, MessageView,
-    PreviewMediaKind, ReactionKind, ReadReceipt, SearchContext, ServerChannelKind, VoxyTheme,
+    ChatPreview, ChatTab, ChatsScreenState, DataManager, SearchContext, ServerChannelKind,
+    VoxyTheme,
 };
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, Response,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use std::fmt::Write;
+use voxy_common::str::StackStr;
 
 /// Высота панели навигации — одна для списков чатов и серверов.
 pub const NAV_BAR_H: f32 = 66.0;
@@ -164,8 +166,7 @@ pub fn show_chat_list_column(
 
                 if had_pinned && regular.peek().is_some() {
                     ui.add_space(6.0);
-                    let (sep_rect, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                    let (_, sep_rect) = ui.allocate_space(Vec2::new(ui.available_width(), 1.0));
                     ui.painter().rect_filled(sep_rect, 0.0, theme.border_subtle);
                     ui.add_space(6.0);
                 }
@@ -226,10 +227,10 @@ pub fn show_servers_list_column(
                     .color(theme.text_highlight),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if dm.server().server_list_collapsed {
-                    if ui.add(VoxyButton::new("Список").ghost().small()).clicked() {
-                        dm.server().server_list_collapsed = false;
-                    }
+                if dm.server().server_list_collapsed
+                    && ui.add(VoxyButton::new("Список").ghost().small()).clicked()
+                {
+                    dm.server().server_list_collapsed = false;
                 }
                 let (s_rect, s_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
                 if s_resp.hovered() {
@@ -271,9 +272,8 @@ pub fn show_servers_list_column(
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let mut pick_srv: Option<(u64, u64)> = None;
-                        let servers = dm.server().servers.clone();
                         let selected_id = dm.server().selected_server_id;
-                        for srv in &servers {
+                        for srv in &dm.server().servers {
                             let selected = selected_id == Some(srv.id);
                             let (row_r, resp) = ui.allocate_exact_size(
                                 Vec2::new(ui.available_width(), 64.0),
@@ -294,7 +294,7 @@ pub fn show_servers_list_column(
                             ui.painter().text(
                                 av_c,
                                 Align2::CENTER_CENTER,
-                                &srv.badge,
+                                srv.badge.as_str(),
                                 FontId::proportional(14.0),
                                 theme.text_highlight,
                             );
@@ -302,18 +302,21 @@ pub fn show_servers_list_column(
                             ui.painter().text(
                                 Pos2::new(row_r.left() + 58.0, row_r.top() + 14.0),
                                 Align2::LEFT_TOP,
-                                &srv.name,
+                                srv.name.as_str(),
                                 FontId::proportional(14.5),
                                 theme.text_highlight,
+                            );
+                            let mut sub_buf = StackStr::<64>::new();
+                            let _ = write!(
+                                sub_buf,
+                                "{} участников • {} каналов",
+                                srv.members_online,
+                                srv.channels.len()
                             );
                             ui.painter().text(
                                 Pos2::new(row_r.left() + 58.0, row_r.top() + 34.0),
                                 Align2::LEFT_TOP,
-                                format!(
-                                    "{} участников • {} каналов",
-                                    srv.members_online,
-                                    srv.channels.len()
-                                ),
+                                sub_buf.as_str(),
                                 FontId::proportional(12.0),
                                 theme.text_muted,
                             );
@@ -344,6 +347,7 @@ pub fn show_servers_list_column(
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
 
+                    let mut pick_rail_srv: Option<(u64, Option<u64>)> = None;
                     Frame::new()
                         .fill(theme.bg_surface)
                         .stroke(Stroke::new(1.0, theme.border_subtle))
@@ -353,9 +357,8 @@ pub fn show_servers_list_column(
                             ui.set_width(rail_w - 8.0);
                             ui.set_height((body_h - 10.0).max(80.0));
                             ui.vertical_centered(|ui| {
-                                let servers = dm.server().servers.clone();
                                 let selected_id = dm.server().selected_server_id;
-                                for srv in &servers {
+                                for srv in &dm.server().servers {
                                     let active = selected_id == Some(srv.id);
                                     let (c_r, c_resp) =
                                         ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
@@ -377,34 +380,43 @@ pub fn show_servers_list_column(
                                     ui.painter().text(
                                         c_r.center(),
                                         Align2::CENTER_CENTER,
-                                        &srv.badge,
+                                        srv.badge.as_str(),
                                         FontId::proportional(11.5),
                                         theme.text_highlight,
                                     );
                                     if c_resp.clicked() {
-                                        dm.server().selected_server_id = Some(srv.id);
-                                        if let Some(first_ch) = srv
+                                        let first_ch = srv
                                             .channels
                                             .iter()
                                             .find(|c| c.kind == ServerChannelKind::Text)
                                             .or_else(|| srv.channels.first())
-                                        {
-                                            dm.server().selected_server_channel_id =
-                                                Some(first_ch.id);
-                                        }
+                                            .map(|c| c.id);
+                                        pick_rail_srv = Some((srv.id, first_ch));
                                     }
                                     ui.add_space(6.0);
                                 }
                             });
                         });
 
+                    if let Some((sid, first_ch)) = pick_rail_srv {
+                        dm.server().selected_server_id = Some(sid);
+                        if let Some(cid) = first_ch {
+                            dm.server().selected_server_channel_id = Some(cid);
+                        }
+                    }
+
                     let srv_idx = dm
                         .server()
                         .selected_server_id
                         .and_then(|id| dm.server().servers.iter().position(|s| s.id == id))
                         .unwrap_or(0);
-                    let srv_name = dm.server().servers[srv_idx].name.clone();
-                    let channels = dm.server().servers[srv_idx].channels.clone();
+                    let selected_ch = dm.server().selected_server_channel_id;
+                    let mut pick_channel: Option<u64> = None;
+                    let mut picked_voice_user: Option<(String, [f32; 2])> = None;
+                    let now = ui.input(|i| i.time);
+                    let active_speaker = dm.call().current_speaker_name(now);
+                    let active_call_active = dm.call().call.active;
+                    let active_call_chat_id = dm.call().call.chat_id;
 
                     ui.allocate_ui_with_layout(
                         Vec2::new(ch_col_w, body_h),
@@ -415,7 +427,7 @@ pub fn show_servers_list_column(
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new(&srv_name)
+                                        RichText::new(dm.server().servers[srv_idx].name.as_str())
                                             .strong()
                                             .size(14.0)
                                             .color(theme.text_highlight),
@@ -429,12 +441,12 @@ pub fn show_servers_list_column(
                                     );
                                     ui.add_space(4.0);
 
-                                    for ch in channels
+                                    for ch in dm.server().servers[srv_idx]
+                                        .channels
                                         .iter()
                                         .filter(|c| c.kind == ServerChannelKind::Text)
                                     {
-                                        let active =
-                                            dm.server().selected_server_channel_id == Some(ch.id);
+                                        let active = selected_ch == Some(ch.id);
                                         let (r, resp) = ui.allocate_exact_size(
                                             Vec2::new(ui.available_width(), 34.0),
                                             Sense::click(),
@@ -452,10 +464,12 @@ pub fn show_servers_list_column(
                                                 Palette::WHITE_ALPHA_03,
                                             );
                                         }
+                                        let mut ch_lbl = StackStr::<64>::new();
+                                        let _ = write!(ch_lbl, "#  {}", ch.name);
                                         ui.painter().text(
                                             Pos2::new(r.left() + 10.0, r.center().y),
                                             Align2::LEFT_CENTER,
-                                            format!("#  {}", ch.name),
+                                            ch_lbl.as_str(),
                                             FontId::proportional(13.0),
                                             if active {
                                                 theme.text_highlight
@@ -464,10 +478,7 @@ pub fn show_servers_list_column(
                                             },
                                         );
                                         if resp.clicked() {
-                                            dm.server().selected_server_channel_id = Some(ch.id);
-                                            if is_narrow {
-                                                state.narrow_dialog_open = true;
-                                            }
+                                            pick_channel = Some(ch.id);
                                         }
                                         ui.add_space(3.0);
                                     }
@@ -481,15 +492,18 @@ pub fn show_servers_list_column(
                                     );
                                     ui.add_space(4.0);
 
-                                    let now = ui.input(|i| i.time);
-                                    let active_speaker = dm.call().current_speaker_name(now);
-
-                                    for ch in channels
-                                        .iter()
-                                        .filter(|c| c.kind == ServerChannelKind::Voice)
-                                    {
-                                        let active_v = dm.call().call.active
-                                            && dm.call().call.chat_id == ch.id;
+                                    let voice_ch_count =
+                                        dm.server().servers[srv_idx].channels.len();
+                                    for ch_idx in 0..voice_ch_count {
+                                        if dm.server().servers[srv_idx].channels[ch_idx].kind
+                                            != ServerChannelKind::Voice
+                                        {
+                                            continue;
+                                        }
+                                        let ch_id =
+                                            dm.server().servers[srv_idx].channels[ch_idx].id;
+                                        let active_v =
+                                            active_call_active && active_call_chat_id == ch_id;
                                         let (r, resp) = ui.allocate_exact_size(
                                             Vec2::new(ui.available_width(), 34.0),
                                             Sense::click(),
@@ -523,30 +537,26 @@ pub fn show_servers_list_column(
                                         ui.painter().text(
                                             Pos2::new(r.left() + 28.0, r.center().y),
                                             Align2::LEFT_CENTER,
-                                            &ch.name,
+                                            dm.server().servers[srv_idx].channels[ch_idx]
+                                                .name
+                                                .as_str(),
                                             FontId::proportional(13.0),
                                             theme.text_highlight,
                                         );
                                         if resp.clicked() {
+                                            let srv_ref = &dm.server().servers[srv_idx];
                                             state.start_server_call = Some((
-                                                ch.id,
-                                                format!("{} • {}", srv_name, ch.name),
+                                                ch_id,
+                                                format!(
+                                                    "{} • {}",
+                                                    srv_ref.name, srv_ref.channels[ch_idx].name
+                                                ),
                                             ));
                                         }
 
-                                        let mut users_to_show = ch.active_users.clone();
-                                        if active_v {
-                                            for p in &dm.call().call.participants {
-                                                if !users_to_show.contains(p) {
-                                                    users_to_show.push(p.clone());
-                                                }
-                                            }
-                                        }
-                                        let mut picked_voice_user: Option<(String, [f32; 2])> =
-                                            None;
-                                        for u in users_to_show {
-                                            let is_spk = active_v
-                                                && active_speaker.as_deref() == Some(u.as_str());
+                                        let mut draw_voice_user = |u: &str| {
+                                            let is_spk =
+                                                active_v && active_speaker.as_deref() == Some(u);
                                             let (row_r, u_resp) = ui.allocate_exact_size(
                                                 Vec2::new(
                                                     (ui.available_width() - 18.0).max(80.0),
@@ -554,8 +564,8 @@ pub fn show_servers_list_column(
                                                 ),
                                                 Sense::click(),
                                             );
-                                            let draw_r = egui::Rect::from_min_size(
-                                                egui::Pos2::new(row_r.left() + 18.0, row_r.top()),
+                                            let draw_r = Rect::from_min_size(
+                                                Pos2::new(row_r.left() + 18.0, row_r.top()),
                                                 Vec2::new(
                                                     (row_r.width() - 18.0).max(60.0),
                                                     row_r.height(),
@@ -574,10 +584,8 @@ pub fn show_servers_list_column(
                                                     StrokeKind::Inside,
                                                 );
                                             }
-                                            let av_c = egui::Pos2::new(
-                                                draw_r.left() + 13.0,
-                                                draw_r.center().y,
-                                            );
+                                            let av_c =
+                                                Pos2::new(draw_r.left() + 13.0, draw_r.center().y);
                                             ui.painter().circle_filled(av_c, 9.0, theme.bg_avatar);
                                             if is_spk {
                                                 ui.painter().circle_stroke(
@@ -586,19 +594,22 @@ pub fn show_servers_list_column(
                                                     Stroke::new(1.5, theme.status_online),
                                                 );
                                             }
-                                            let init: String = u.chars().take(2).collect();
+                                            let mut init = StackStr::<12>::new();
+                                            for c in u.chars().take(2) {
+                                                let _ = write!(init, "{c}");
+                                            }
                                             ui.painter().text(
                                                 av_c,
-                                                egui::Align2::CENTER_CENTER,
-                                                init,
-                                                egui::FontId::proportional(9.5),
+                                                Align2::CENTER_CENTER,
+                                                init.as_str(),
+                                                FontId::proportional(9.5),
                                                 theme.text_highlight,
                                             );
                                             ui.painter().text(
-                                                egui::Pos2::new(av_c.x + 15.0, draw_r.center().y),
-                                                egui::Align2::LEFT_CENTER,
-                                                u.clone(),
-                                                egui::FontId::proportional(11.5),
+                                                Pos2::new(av_c.x + 15.0, draw_r.center().y),
+                                                Align2::LEFT_CENTER,
+                                                u,
+                                                FontId::proportional(11.5),
                                                 if u_resp.hovered() || is_spk {
                                                     theme.text_highlight
                                                 } else {
@@ -607,12 +618,41 @@ pub fn show_servers_list_column(
                                             );
                                             if u_resp.clicked() {
                                                 let c = draw_r.center();
-                                                picked_voice_user = Some((u.clone(), [c.x, c.y]));
+                                                picked_voice_user =
+                                                    Some((u.to_owned(), [c.x, c.y]));
                                             }
                                             ui.add_space(2.0);
+                                        };
+
+                                        let active_users_len = dm.server().servers[srv_idx]
+                                            .channels[ch_idx]
+                                            .active_users
+                                            .len();
+                                        for u_idx in 0..active_users_len {
+                                            draw_voice_user(
+                                                dm.server().servers[srv_idx].channels[ch_idx]
+                                                    .active_users[u_idx]
+                                                    .as_str(),
+                                            );
                                         }
-                                        if let Some((uname, pos)) = picked_voice_user {
-                                            dm.inspect_user_at(&uname, Some(pos));
+                                        if active_v {
+                                            let part_len = dm.call().call.participants.len();
+                                            for p_idx in 0..part_len {
+                                                let mut part_name = StackStr::<64>::new();
+                                                let _ = write!(
+                                                    part_name,
+                                                    "{}",
+                                                    dm.call().call.participants[p_idx].as_str()
+                                                );
+                                                let already_in_ch = dm.server().servers[srv_idx]
+                                                    .channels[ch_idx]
+                                                    .active_users
+                                                    .iter()
+                                                    .any(|u| u.as_str() == part_name.as_str());
+                                                if !already_in_ch {
+                                                    draw_voice_user(part_name.as_str());
+                                                }
+                                            }
                                         }
 
                                         ui.add_space(4.0);
@@ -620,6 +660,16 @@ pub fn show_servers_list_column(
                                 });
                         },
                     );
+
+                    if let Some(cid) = pick_channel {
+                        dm.server().selected_server_channel_id = Some(cid);
+                        if is_narrow {
+                            state.narrow_dialog_open = true;
+                        }
+                    }
+                    if let Some((uname, pos)) = picked_voice_user {
+                        dm.inspect_user_at(&uname, Some(pos));
+                    }
                 });
             }
         },
@@ -657,20 +707,19 @@ pub fn show_server_channel_dialog_column(
         return;
     };
 
-    let srv_name = dm.server().servers[srv_idx].name.clone();
     let selected_ch_id = dm.server().selected_server_channel_id;
-    let channels: Vec<_> = dm.server().servers[srv_idx]
-        .channels
-        .iter()
-        .cloned()
-        .collect();
-    let active_ch = channels
-        .iter()
-        .find(|c| Some(c.id) == selected_ch_id)
-        .cloned()
-        .or_else(|| channels.first().cloned());
+    let (srv_name, active_ch) = {
+        let srv = &dm.server().servers[srv_idx];
+        let ch = srv
+            .channels
+            .iter()
+            .find(|c| Some(c.id) == selected_ch_id)
+            .or_else(|| srv.channels.first())
+            .map(|c| (c.id, c.name.clone()));
+        (srv.name.clone(), ch)
+    };
 
-    let Some(ch) = active_ch else {
+    let Some((ch_id, ch_title)) = active_ch else {
         Frame::new()
             .fill(theme.bg_surface)
             .stroke(Stroke::new(1.0, theme.border_subtle))
@@ -690,26 +739,9 @@ pub fn show_server_channel_dialog_column(
         return;
     };
 
-    let ch_id = ch.id;
-    let ch_title = ch.name.clone();
-
     super::message_feed::draw_chat_conversation_pane(
-        ui,
-        state,
-        dm,
-        theme,
-        is_narrow,
-        true,
-        srv_idx,
-        ch_id,
-        ch_title,
-        srv_name,
-        0,
-        String::new(),
-        false,
-        false,
-        false,
-        0,
+        ui, state, dm, theme, is_narrow, true, srv_idx, ch_id, &ch_title, &srv_name, 0, "", false,
+        false, false, 0,
     );
 }
 
@@ -754,7 +786,7 @@ pub fn show_active_dialog_column(
                 c.is_group,
                 c.members.len(),
             ),
-            None => ("Диалог".into(), false, false, false, 0),
+            None => ("Диалог".to_owned(), false, false, false, 0),
         };
     if is_typing {
         state.has_visible_typing = true;
@@ -769,10 +801,10 @@ pub fn show_active_dialog_column(
         false,
         0,
         0,
-        String::new(),
-        String::new(),
+        "",
+        "",
         chat_id,
-        title,
+        &title,
         is_online,
         is_typing,
         is_group,

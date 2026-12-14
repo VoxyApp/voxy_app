@@ -1,29 +1,36 @@
 use crate::voxy_ui::theme::VoxyTheme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, Widget};
+use std::borrow::Cow;
+use std::fmt::Write;
 use std::ops::RangeInclusive;
+use voxy_common::str::StackStr;
 
 pub(crate) struct VoxyPillSlider<'a> {
     value: &'a mut f32,
     range: RangeInclusive<f32>,
-    label: String,
-    suffix: String,
+    label: Cow<'a, str>,
+    suffix: Cow<'a, str>,
     fill_color: Option<Color32>,
     enabled: bool,
 }
 
 impl<'a> VoxyPillSlider<'a> {
-    pub(crate) fn new(value: &'a mut f32, range: RangeInclusive<f32>, label: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        value: &'a mut f32,
+        range: RangeInclusive<f32>,
+        label: impl Into<Cow<'a, str>>,
+    ) -> Self {
         Self {
             value,
             range,
             label: label.into(),
-            suffix: "%".into(),
+            suffix: Cow::Borrowed("%"),
             fill_color: None,
             enabled: true,
         }
     }
 
-    pub(crate) fn suffix(mut self, suffix: impl Into<String>) -> Self {
+    pub(crate) fn suffix(mut self, suffix: impl Into<Cow<'a, str>>) -> Self {
         self.suffix = suffix.into();
         self
     }
@@ -53,7 +60,7 @@ impl<'a> Widget for VoxyPillSlider<'a> {
         let min = *self.range.start();
         let max = *self.range.end();
 
-        if self.enabled && response.dragged() || response.clicked() {
+        if (self.enabled && response.dragged()) || response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
                 *self.value = min + t * (max - min);
@@ -115,15 +122,17 @@ impl<'a> Widget for VoxyPillSlider<'a> {
             painter.text(
                 Pos2::new(rect.left() + 12.0, rect.center().y),
                 Align2::LEFT_CENTER,
-                &self.label,
+                self.label.as_ref(),
                 FontId::proportional(13.0),
                 text_color,
             );
 
+            let mut val_buf = StackStr::<32>::new();
             let val_text = if !self.enabled {
-                "Locked".to_string()
+                "Locked"
             } else {
-                format!("{:.0}{}", *self.value, self.suffix)
+                let _ = write!(val_buf, "{:.0}{}", *self.value, self.suffix.as_ref());
+                val_buf.as_str()
             };
             painter.text(
                 Pos2::new(rect.right() - 12.0, rect.center().y),

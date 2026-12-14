@@ -5,13 +5,17 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, Ui, Vec2,
 };
+use std::fmt::Write;
+use voxy_common::str::StackStr;
 
 pub(crate) fn voxy_unread_badge(ui: &mut Ui, count: u32, muted: bool) -> Response {
     let theme = VoxyTheme::current(ui);
+    let mut label_buf = StackStr::<12>::new();
     let label = if count > 99 {
-        "99+".to_string()
+        "99+"
     } else {
-        count.to_string()
+        let _ = write!(label_buf, "{count}");
+        label_buf.as_str()
     };
     let w = (18.0 + (label.len().saturating_sub(1) as f32) * 5.0).max(18.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 18.0), Sense::hover());
@@ -46,12 +50,7 @@ pub(crate) fn voxy_status_tag(ui: &mut Ui, text: &str, color: Color32) -> Respon
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(6, 2))
         .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .size(10.0)
-                    .strong()
-                    .color(color),
-            );
+            ui.label(egui::RichText::new(text).size(10.0).strong().color(color));
         })
         .response
 }
@@ -72,16 +71,18 @@ pub(crate) fn voxy_avatar_group(
             voxy_presence_avatar(ui, initials, size, status);
         }
         if overflow > 0 {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            let (_, rect) = ui.allocate_space(Vec2::splat(size));
             let painter = ui.painter();
             let c = rect.center();
             let r = size * 0.5;
             painter.circle_filled(c, r, theme.bg_element);
             painter.circle_stroke(c, r, Stroke::new(1.5, theme.bg_canvas));
+            let mut ov_buf = StackStr::<12>::new();
+            let _ = write!(ov_buf, "+{overflow}");
             painter.text(
                 c,
                 Align2::CENTER_CENTER,
-                format!("+{overflow}"),
+                ov_buf.as_str(),
                 FontId::proportional(size * 0.34),
                 theme.text_primary,
             );
@@ -155,21 +156,21 @@ pub(crate) fn voxy_tree_item(
             },
         );
 
-        if let Some(count) = badge {
-            if count > 0 {
-                let b_rect = Rect::from_center_size(
-                    Pos2::new(rect.right() - 16.0, cy),
-                    Vec2::new(18.0, 16.0),
-                );
-                painter.rect_filled(b_rect, CornerRadius::same(8), theme.accent);
-                painter.text(
-                    b_rect.center(),
-                    Align2::CENTER_CENTER,
-                    count.to_string(),
-                    FontId::proportional(10.0),
-                    theme.text_highlight,
-                );
-            }
+        if let Some(count) = badge
+            && count > 0
+        {
+            let b_rect =
+                Rect::from_center_size(Pos2::new(rect.right() - 16.0, cy), Vec2::new(18.0, 16.0));
+            let mut cnt_buf = StackStr::<12>::new();
+            let _ = write!(cnt_buf, "{count}");
+            painter.rect_filled(b_rect, CornerRadius::same(8), theme.accent);
+            painter.text(
+                b_rect.center(),
+                Align2::CENTER_CENTER,
+                cnt_buf.as_str(),
+                FontId::proportional(10.0),
+                theme.text_highlight,
+            );
         }
     }
 

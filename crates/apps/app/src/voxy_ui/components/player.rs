@@ -3,6 +3,8 @@
 //! and a time label. Uses VoxyButton and VoxyPillSlider for consistent styling.
 
 use egui::{Align, Layout};
+use std::fmt::Write;
+use voxy_common::str::StackStr;
 
 use crate::voxy_ui::components::{VoxyButton, VoxyPillSlider};
 use crate::voxy_ui::theme::VoxyTheme;
@@ -128,8 +130,9 @@ pub fn show_player_ui(ui: &mut egui::Ui, state: &mut PlayerUiState) -> bool {
         ui.spacing_mut().item_spacing.x = 12.0;
 
         // time elapsed
+        let mut elapsed_buf = StackStr::<16>::new();
         ui.label(
-            egui::RichText::new(fmt_time(state.elapsed_secs))
+            egui::RichText::new(fmt_time(state.elapsed_secs, &mut elapsed_buf))
                 .size(12.0)
                 .color(theme.text_muted),
         );
@@ -164,8 +167,9 @@ pub fn show_player_ui(ui: &mut egui::Ui, state: &mut PlayerUiState) -> bool {
 
         // duration
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let mut dur_buf = StackStr::<16>::new();
             ui.label(
-                egui::RichText::new(fmt_time(state.duration_secs))
+                egui::RichText::new(fmt_time(state.duration_secs, &mut dur_buf))
                     .size(12.0)
                     .color(theme.text_muted),
             );
@@ -175,10 +179,11 @@ pub fn show_player_ui(ui: &mut egui::Ui, state: &mut PlayerUiState) -> bool {
     state.playing
 }
 
-/// Format seconds as `M:SS`.
-fn fmt_time(secs: f64) -> String {
+/// Format seconds as `M:SS` into a stack buffer without heap allocation.
+fn fmt_time(secs: f64, buf: &mut StackStr<16>) -> &str {
     let s = secs.max(0.0) as i64;
     let m = s / 60;
     let s = s % 60;
-    format!("{m}:{s:02}")
+    let _ = write!(buf, "{m}:{s:02}");
+    buf.as_str()
 }

@@ -6,18 +6,17 @@ use egui::{
     Color32, CornerRadius, CursorIcon, FontId, Frame, Margin, RichText, ScrollArea, Sense, Stroke,
     TextFormat, Ui, Vec2,
 };
+use std::fmt::Write;
 use voxy_common::components::text::GalleyCache;
+use voxy_common::str::StackStr;
 
-/// Visual mapping for a reaction: which icon and which accent color.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ReactionVisual {
-    /// Векторная иконка есть только у исходных пяти реакций; у остальных рисуется эмодзи.
     pub icon: Option<VoxyIcon>,
     pub accent: Color32,
 }
 
 impl ReactionKind {
-    /// Returns the icon and accent color for this reaction.
     pub fn visual(self, theme: &VoxyTheme) -> ReactionVisual {
         use crate::voxy_ui::components::icons::VoxyIcon::*;
         let icon = match self {
@@ -164,6 +163,8 @@ pub fn reaction_row_height(ui: &Ui) -> f32 {
     ui.spacing().interact_size.y + 4.0 + 2.0
 }
 
+/// Рисует плашку реакции. При `interactive == false` не вешает `Sense::click()` и не
+/// регистрирует хитбокс в `egui` — возвращает `false`.
 pub fn draw_reaction_pill(
     ui: &mut Ui,
     kind: ReactionKind,
@@ -171,8 +172,12 @@ pub fn draw_reaction_pill(
     mine: bool,
     is_own: bool,
     theme: &VoxyTheme,
-) -> egui::Response {
-    let ReactionVisual { icon, accent: accent_c } = kind.visual(theme);
+    interactive: bool,
+) -> bool {
+    let ReactionVisual {
+        icon,
+        accent: accent_c,
+    } = kind.visual(theme);
     let bg = if mine {
         accent_c.linear_multiply(0.22)
     } else if is_own {
@@ -181,7 +186,7 @@ pub fn draw_reaction_pill(
         theme.bg_card
     };
     let stroke_col = if mine { accent_c } else { theme.border_subtle };
-    Frame::new()
+    let inner = Frame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0, stroke_col))
         .corner_radius(CornerRadius::same(10))
@@ -191,7 +196,7 @@ pub fn draw_reaction_pill(
                 ui.spacing_mut().item_spacing.x = 4.0;
                 match icon {
                     Some(icon) => {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                        let (_, ir) = ui.allocate_space(Vec2::splat(13.0));
                         paint_icon(
                             ui.painter(),
                             ir,
@@ -203,15 +208,21 @@ pub fn draw_reaction_pill(
                         ui.label(RichText::new(kind.emoji()).size(12.0));
                     }
                 }
-                ui.label(RichText::new(format!("{count}")).size(11.0).color(if mine {
+                let mut cnt_buf = StackStr::<12>::new();
+                let _ = write!(cnt_buf, "{count}");
+                ui.label(RichText::new(cnt_buf.as_str()).size(11.0).color(if mine {
                     theme.text_highlight
                 } else {
                     theme.text_primary
                 }));
             });
-        })
-        .response
-        .interact(Sense::click())
+        });
+
+    if interactive {
+        inner.response.interact(Sense::click()).clicked()
+    } else {
+        false
+    }
 }
 
 pub fn apply_reaction_toggle(reactions: &mut Vec<(ReactionKind, u32, bool)>, kind: ReactionKind) {
@@ -274,7 +285,10 @@ mod tests {
     #[test]
     fn grid_is_seven_columns_wide_and_taller_than_what_is_visible() {
         assert_eq!(REACTION_COLUMNS, 7);
-        assert!(reaction_rows() > REACTION_VISIBLE_ROWS, "есть что прокручивать");
+        assert!(
+            reaction_rows() > REACTION_VISIBLE_ROWS,
+            "есть что прокручивать"
+        );
         assert_eq!(reaction_at(0, 0), Some(ReactionKind::Like));
         assert_eq!(reaction_at(0, 6), Some(ReactionKind::Party));
         assert_eq!(reaction_at(0, 7), None, "восьмой колонки нет");
@@ -284,7 +298,10 @@ mod tests {
             "второй ряд начинается с восьмой реакции"
         );
         let last = reaction_rows() - 1;
-        assert!(reaction_at(last, REACTION_COLUMNS - 1).is_some(), "последний ряд полный");
+        assert!(
+            reaction_at(last, REACTION_COLUMNS - 1).is_some(),
+            "последний ряд полный"
+        );
         assert_eq!(reaction_at(reaction_rows(), 0), None);
     }
 
@@ -317,7 +334,12 @@ mod tests {
                     row as f32 * (CELL.y + GAP) + CELL.y / 2.0,
                 )
         };
-        frame(&ctx, &mut panel, vec![Event::PointerMoved(center(1, 2))], &[]);
+        frame(
+            &ctx,
+            &mut panel,
+            vec![Event::PointerMoved(center(1, 2))],
+            &[],
+        );
         let (picked, _) = frame(&ctx, &mut panel, click(center(1, 2)), &[]);
         assert_eq!(picked, reaction_at(1, 2));
         let (picked, _) = frame(&ctx, &mut panel, click(center(0, 0)), &[]);
@@ -338,7 +360,11 @@ mod tests {
         for _ in 0..3 {
             frame(&ctx, &mut panel, Vec::new(), &[ReactionKind::Like]);
         }
-        assert_eq!(panel.glyphs.stats().misses, misses, "повторные кадры не пересобирают текст");
+        assert_eq!(
+            panel.glyphs.stats().misses,
+            misses,
+            "повторные кадры не пересобирают текст"
+        );
         assert!(panel.glyphs.stats().hits > 0);
     }
 

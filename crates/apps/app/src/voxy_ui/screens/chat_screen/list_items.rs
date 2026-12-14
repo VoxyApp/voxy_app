@@ -1,16 +1,17 @@
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, Response,
-    RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
 };
+use std::fmt::Write;
+use voxy_common::str::StackStr;
 
-use crate::voxy_ui::components::VoxyButton;
 use crate::voxy_ui::components::icons::{VoxyIcon, paint_icon};
 use crate::voxy_ui::theme::Palette;
 use crate::voxy_ui::{ChatPreview, ChatTab, ChatsScreenState, VoxyTheme};
 
 pub fn paint_typing_dots(ui: &mut Ui, color: Color32) {
     let t = ui.input(|i| i.time) as f32;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 14.0), Sense::hover());
+    let (_, rect) = ui.allocate_space(Vec2::new(26.0, 14.0));
     let painter = ui.painter();
     for idx in 0..3 {
         let phase = t * 5.2 - (idx as f32) * 0.75;
@@ -24,9 +25,9 @@ pub fn paint_typing_dots(ui: &mut Ui, color: Color32) {
 
 pub fn show_filter_tabs(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyTheme) {
     let tabs = [
-        (ChatTab::All, "Все", 4),
-        (ChatTab::Personal, "Личные", 2),
-        (ChatTab::Work, "Работа", 2),
+        (ChatTab::All, "Все", 4u32),
+        (ChatTab::Personal, "Личные", 2u32),
+        (ChatTab::Work, "Работа", 2u32),
     ];
 
     Frame::new()
@@ -82,7 +83,7 @@ pub fn show_filter_tabs(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyT
                         let gap = 6.0;
 
                         let galley = painter.layout_no_wrap(
-                            label.to_string(),
+                            label.to_owned(),
                             FontId::proportional(13.0),
                             text_color,
                         );
@@ -113,11 +114,13 @@ pub fn show_filter_tabs(ui: &mut Ui, state: &mut ChatsScreenState, theme: &VoxyT
                             theme.text_muted
                         };
 
+                        let mut cnt_buf = StackStr::<12>::new();
+                        let _ = write!(cnt_buf, "{count}");
                         painter.rect_filled(badge_rect, CornerRadius::same(8), badge_bg);
                         painter.text(
                             badge_rect.center(),
                             Align2::CENTER_CENTER,
-                            count.to_string(),
+                            cnt_buf.as_str(),
                             FontId::proportional(10.0),
                             badge_fg,
                         );
@@ -157,7 +160,7 @@ pub fn show_chat_row(
             painter.text(
                 avatar_center,
                 Align2::CENTER_CENTER,
-                initials,
+                initials.as_str(),
                 FontId::proportional(15.0),
                 theme.text_primary,
             );
@@ -194,20 +197,20 @@ pub fn show_chat_row(
             painter.text(
                 Pos2::new(pill_rect.right() - 7.0, pill_rect.center().y),
                 Align2::RIGHT_CENTER,
-                &chat.timestamp,
+                chat.timestamp.as_str(),
                 FontId::proportional(11.0),
                 theme.text_muted,
             );
             pill_rect.left() - 6.0
         } else {
-            let galley = painter.layout_no_wrap(
-                chat.timestamp.clone(),
+            let galley = painter.text(
+                Pos2::new(right_x, top_y + 6.0),
+                Align2::RIGHT_CENTER,
+                chat.timestamp.as_str(),
                 FontId::proportional(11.0),
                 theme.text_muted,
             );
-            let x = right_x - galley.size().x;
-            painter.galley(Pos2::new(x, top_y), galley, theme.text_muted);
-            x - 6.0
+            right_x - galley.width() - 6.0
         };
 
         match chat.receipt {
@@ -246,28 +249,27 @@ pub fn show_chat_row(
                 theme.text_highlight
             };
 
+            let mut cnt_buf = StackStr::<12>::new();
+            let _ = write!(cnt_buf, "{}", chat.unread_count);
             painter.circle_filled(badge_center, badge_r, badge_bg);
             painter.text(
                 badge_center,
                 Align2::CENTER_CENTER,
-                chat.unread_count.to_string(),
+                cnt_buf.as_str(),
                 FontId::proportional(11.0),
                 badge_fg,
             );
         }
 
         let text_x = rect.left() + avatar_size + 16.0;
-        let title_galley = painter.layout_no_wrap(
-            chat.title.clone(),
+        let title_rect = painter.text(
+            Pos2::new(text_x, top_y - 1.0),
+            Align2::LEFT_TOP,
+            chat.title.as_str(),
             FontId::proportional(14.5),
             theme.text_highlight,
         );
-        let title_end_x = text_x + title_galley.size().x;
-        painter.galley(
-            Pos2::new(text_x, top_y - 1.0),
-            title_galley,
-            theme.text_highlight,
-        );
+        let title_end_x = title_rect.right();
 
         if chat.muted {
             paint_icon(
@@ -295,17 +297,14 @@ pub fn show_chat_row(
         } else {
             let mut cur_x = text_x;
             if let Some(sender) = &chat.sender_prefix {
-                let s_galley = painter.layout_no_wrap(
-                    format!("{} ", sender),
+                let s_rect = painter.text(
+                    Pos2::new(text_x, bot_y - 10.0),
+                    Align2::LEFT_TOP,
+                    sender.as_str(),
                     FontId::proportional(13.0),
                     theme.text_primary,
                 );
-                cur_x += s_galley.size().x;
-                painter.galley(
-                    Pos2::new(text_x, bot_y - 10.0),
-                    s_galley,
-                    theme.text_primary,
-                );
+                cur_x += s_rect.width() + 4.0;
             }
 
             let max_preview_w = (right_x - 28.0 - cur_x).max(40.0);
@@ -336,13 +335,13 @@ pub fn show_floating_bottom_nav(ui: &mut Ui, state: &mut ChatsScreenState, theme
             Some(crate::voxy_ui::BottomNavTab::Chats),
             VoxyIcon::Chat,
             "Чаты",
-            Some(8),
+            Some(8u32),
         ),
         (
             Some(crate::voxy_ui::BottomNavTab::Servers),
             VoxyIcon::Server,
             "Сервера",
-            Some(2),
+            Some(2u32),
         ),
         (None, VoxyIcon::Settings, "Настройки", None),
     ];
@@ -428,11 +427,13 @@ pub fn show_floating_bottom_nav(ui: &mut Ui, state: &mut ChatsScreenState, theme
                                     theme.text_muted
                                 };
 
+                                let mut cnt_buf = StackStr::<12>::new();
+                                let _ = write!(cnt_buf, "{count}");
                                 painter.circle_filled(b_pos, 7.5, b_bg);
                                 painter.text(
                                     b_pos,
                                     Align2::CENTER_CENTER,
-                                    count.to_string(),
+                                    cnt_buf.as_str(),
                                     FontId::proportional(9.5),
                                     b_fg,
                                 );

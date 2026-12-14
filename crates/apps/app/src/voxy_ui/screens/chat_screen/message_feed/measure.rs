@@ -3,7 +3,10 @@ use crate::voxy_ui::{ChatsScreenState, DataManager, ViewFrame, ViewKey};
 use egui::{Align, Layout, Rect, Ui, Vec2};
 use lib_protocol::identifiers::MessageId;
 
-/// Невидимый проход: измеряет сообщения окон, у которых ещё нет высоты.
+const MEASURE_BATCH_CAP: usize = 64;
+
+/// Невидимый проход: измеряет сообщения окон, у которых ещё нет высоты,
+/// без построения `Frame::show`, вложенных `Ui` и интерактивных виджетов.
 pub fn measure_unseen_messages(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
@@ -29,20 +32,30 @@ pub fn measure_unseen_messages(
             .layout(Layout::top_down(Align::Min))
             .invisible(),
     );
-    let mut measured: Vec<(MessageId, f32)> = Vec::new();
+
+    let mut batch = [(MessageId::default(), 0.0_f32); MEASURE_BATCH_CAP];
+    let mut count = 0usize;
+    let mut any_recorded = false;
+
     for msg in frame.messages() {
         if dm.is_height_known(key, msg.id) {
             continue;
         }
-        let top = probe.cursor().min.y;
-        super::bubble::draw_message_bubble(&mut probe, state, dm, msg, theme, None);
-        if msg.is_own {
-            // Как в настоящей ленте: статус доставки входит в высоту строки.
-            super::bubble::draw_delivery_status(&mut probe, dm, key.0, msg.id, theme);
+        let h = super::bubble::measure_message_row_height(&mut probe, state, dm, msg, theme);
+        batch[count] = (msg.id, h);
+        count += 1;
+        any_recorded = true;
+
+        if count == MEASURE_BATCH_CAP {
+            dm.record_heights(key, &batch[..count]);
+            count = 0;
         }
-        probe.add_space(6.0);
-        measured.push((msg.id, probe.cursor().min.y - top));
     }
-    dm.record_heights(key, &measured);
-    dm.refresh_message_view(key, frame);
+
+    if count > 0 {
+        dm.record_heights(key, &batch[..count]);
+    }
+    if any_recorded {
+        dm.refresh_message_view(key, frame);
+    }
 }
