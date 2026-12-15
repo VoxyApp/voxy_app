@@ -55,7 +55,72 @@ pub fn bubble_style_sig(theme: &VoxyTheme, username_hash: u32) -> u32 {
     hasher.finish() as u32
 }
 
-/// Быстрый расчёт высоты строки сообщения в проходе `feed::measure` без построения `Frame::show`,
+/// Проверяет, находится ли курсор в пределах конкретного пузыря (или активен тачскрин).
+/// Только один пузырь под курсором получает `true` и создаёт интерактивные сенсы/выделение.
+fn is_bubble_under_pointer(
+    ui: &Ui,
+    allow_interactive: bool,
+    precise_rect: Option<Rect>,
+    row_height_hint: f32,
+) -> bool {
+    if !allow_interactive {
+        return false;
+    }
+    if ui.input(|i| i.has_touch_screen()) {
+        return true;
+    }
+    let Some(pos) = ui.ctx().pointer_hover_pos() else {
+        return false;
+    };
+    if let Some(rect) = precise_rect {
+        return rect.contains(pos);
+    }
+    let probe_h = if row_height_hint > 0.0 {
+        row_height_hint
+    } else {
+        120.0
+    };
+    let row_probe_rect =
+        Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), probe_h));
+    row_probe_rect.contains(pos)
+}
+
+thread_local! {
+    /// Поправка оценки высоты по классам сообщений (свои/чужие × без вложения/голос/файл).
+    static ROW_HEIGHT_BIAS: std::cell::Cell<[f32; 6]> = const { std::cell::Cell::new([0.0; 6]) };
+    /// Оценки, по которым сообщение ещё не рисовалось по-настоящему.
+    static PENDING_ESTIMATES: std::cell::RefCell<rustc_hash::FxHashMap<lib_protocol::identifiers::MessageId, f32>> =
+        std::cell::RefCell::new(rustc_hash::FxHashMap::default());
+}
+
+fn height_class(msg: &ChatMessageItem) -> usize {
+    let attachment = match msg.attachment {
+        None => 0,
+        Some(MessageAttachment::VoiceNote { .. }) => 1,
+        Some(MessageAttachment::File { .. }) => 2,
+    };
+    attachment * 2 + usize::from(msg.is_own)
+}
+
+/// Сообщает оценщику реальную высоту строки: первое настоящее рисование сообщения, высоту
+/// которого оценили формулой, подтягивает поправку его класса. Дальше оценки точнее.
+pub fn learn_row_height(msg: &ChatMessageItem, real: f32) {
+    let Some(estimated) = PENDING_ESTIMATES.with(|m| m.borrow_mut().remove(&msg.id)) else {
+        return;
+    };
+    let err = real - estimated;
+    if err.abs() <= 0.5 {
+        return;
+    }
+    let class = height_class(msg);
+    ROW_HEIGHT_BIAS.with(|bias| {
+        let mut all = bias.get();
+        all[class] += err * 0.5;
+        bias.set(all);
+    });
+}
+
+/// Быстрый расчёт высоты строки сообщения для прохода `feed::measure`: без `Frame::show`,
 /// вложенных `Ui` и виджетов реакций/вложений.
 pub fn measure_message_row_height(
     ui: &mut Ui,
@@ -116,7 +181,16 @@ pub fn measure_message_row_height(
     if msg.is_own {
         total_h += item_spacing_y + TICK_ROW_H;
     }
-    total_h + item_spacing_y + 6.0
+    let estimate =
+        total_h + item_spacing_y + 6.0 + ROW_HEIGHT_BIAS.with(|b| b.get()[height_class(msg)]);
+    PENDING_ESTIMATES.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert(msg.id, estimate);
+    });
+    estimate
 }
 
 /// Пузырь сообщения. Реакции выбираются в окне, которое лента показывает один раз за кадр
@@ -212,36 +286,6 @@ fn frame_bubble_width(state: &ChatsScreenState, ui: &Ui) -> f32 {
     } else {
         snap_bubble_width(ui.available_width())
     }
-}
-
-/// Проверяет, находится ли курсор в пределах конкретного пузыря (или активен тачскрин).
-/// Только один пузырь под курсором получает `true` и создаёт интерактивные сенсы/выделение.
-fn is_bubble_under_pointer(
-    ui: &Ui,
-    allow_interactive: bool,
-    precise_rect: Option<Rect>,
-    row_height_hint: f32,
-) -> bool {
-    if !allow_interactive {
-        return false;
-    }
-    if ui.input(|i| i.has_touch_screen()) {
-        return true;
-    }
-    let Some(pos) = ui.ctx().pointer_hover_pos() else {
-        return false;
-    };
-    if let Some(rect) = precise_rect {
-        return rect.contains(pos);
-    }
-    let probe_h = if row_height_hint > 0.0 {
-        row_height_hint
-    } else {
-        120.0
-    };
-    let row_probe_rect =
-        Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), probe_h));
-    row_probe_rect.contains(pos)
 }
 
 fn draw_bubble_body(
@@ -484,6 +528,8 @@ fn draw_bubble_body(
         }
         frame.response.rect
     });
+
+    learn_row_height(msg, laid_out.response.rect.height());
 
     BubbleOutcome {
         rect: laid_out.inner,

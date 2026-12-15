@@ -138,6 +138,7 @@ pub fn draw_message_feed(
                 bubble::draw_delivery_status(ui, dm, conv, msg.id, theme);
             }
             ui.add_space(6.0);
+            bubble::learn_row_height(msg, ui.cursor().min.y - top_screen);
             positions.push((msg.id, top, ui.cursor().min.y - origin));
         }
         if frame.below_px > 0.0 {

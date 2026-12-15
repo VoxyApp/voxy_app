@@ -5,8 +5,12 @@ use lib_protocol::identifiers::MessageId;
 
 const MEASURE_BATCH_CAP: usize = 64;
 
-/// Невидимый проход: измеряет сообщения окон, у которых ещё нет высоты,
-/// без построения `Frame::show`, вложенных `Ui` и интерактивных виджетов.
+/// `true`: высота меряется тем же кодом, каким строка рисуется (без рывков, но каждое въехавшее
+/// сообщение рисуется ещё и в невидимом проходе). `false`: формула `measure_message_row_height`
+/// с самокалибровкой по реальным отрисовкам (дешевле по аллокациям, возможны сдвиги в пару px).
+const MEASURE_EXACT: bool = true;
+
+/// Невидимый проход: измеряет сообщения окон, у которых ещё нет высоты.
 pub fn measure_unseen_messages(
     ui: &mut Ui,
     state: &mut ChatsScreenState,
@@ -41,7 +45,19 @@ pub fn measure_unseen_messages(
         if dm.is_height_known(key, msg.id) {
             continue;
         }
-        let h = super::bubble::measure_message_row_height(&mut probe, state, dm, msg, theme);
+        let h = if MEASURE_EXACT {
+            // Меряем тем же кодом, которым строка потом рисуется (пузырь, статус доставки,
+            // интервал), чтобы записанная высота совпадала с настоящей.
+            let top = probe.cursor().min.y;
+            super::bubble::draw_message_bubble(&mut probe, state, dm, msg, theme, None, 0.0);
+            if msg.is_own {
+                super::bubble::draw_delivery_status(&mut probe, dm, key.0, msg.id, theme);
+            }
+            probe.add_space(6.0);
+            probe.cursor().min.y - top
+        } else {
+            super::bubble::measure_message_row_height(&mut probe, state, dm, msg, theme)
+        };
         batch[count] = (msg.id, h);
         count += 1;
         any_recorded = true;

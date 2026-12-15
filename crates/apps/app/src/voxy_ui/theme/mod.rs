@@ -261,5 +261,9 @@ impl VoxyTheme {
         visuals.selection.stroke = Stroke::new(1.0, self.accent);
 
         ctx.set_visuals(visuals);
+        // Подписи не выделяются по умолчанию: выделяемый `Label` — это `Sense::click_and_drag`,
+        // регистрация в плагине выделения и аллокации на каждый вызов, причём они растут, пока
+        // указатель над текстом. Где выделение нужно, включается явно: `.selectable(true)`.
+        ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
     }
 }
