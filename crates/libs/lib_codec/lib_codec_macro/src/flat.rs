@@ -26,6 +26,10 @@ pub fn expand_struct(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct)
     let ident = &input.ident;
     let k = krate(model);
     let fs = FieldSet::parse(&data.fields, &[], false)?;
+    let is_tuple = matches!(data.fields, syn::Fields::Unnamed(_));
+    if model.transparent && fs.total() != 1 {
+        return Err(Error::new(input.span(), "`transparent` requires a struct with a single field"));
+    }
     if fs.total() == 0 {
         return Err(Error::new(input.span(), "flat models need at least one field"));
     }
@@ -86,8 +90,14 @@ pub fn expand_struct(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct)
         quote!(0usize #(+ #terms)*)
     };
 
+    let binders: Vec<_> = fs.list.iter().map(|f| &f.binder).collect();
+    let construct = if is_tuple {
+        quote!(Self(#(#binders),*))
+    } else {
+        quote!(Self { #(#binders),* })
+    };
+
     let markers = flat_field_markers(input, &fs, &k);
-    let names: Vec<_> = fs.list.iter().map(|f| &f.binder).collect();
 
     // ---- Стековые to_bytes / from_bytes (без Reader/Writer и аллокаций) ----
     let (to_bytes_impl, from_bytes_impl) = if all_fixed {
@@ -123,7 +133,7 @@ pub fn expand_struct(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct)
                     let mut off: usize = 0;
                     #(#reads)*
                     #(#decode_checks)*
-                    let __model = Self { #(#names),* };
+                    let __model = #construct;
                     #(#hooks_decode)*
                     Ok(__model)
                 }
@@ -201,12 +211,14 @@ pub fn expand_struct(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct)
             fn flat_decode(r: &mut #k::Reader<'_>) -> #k::WireResult<Self> {
                 #(#dec)*
                 #(#decode_checks)*
-                let __model = Self { #(#names),* };
+                let __model = #construct;
                 #(#hooks_decode)*
                 Ok(__model)
             }
         }
     };
+
+    let tests = flat_tests(model, ident, &k, all_fixed)?;
 
     Ok(quote! {
         impl #k::FlatEncode for #ident {
@@ -223,16 +235,17 @@ pub fn expand_struct(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct)
         #to_bytes_impl
         #from_bytes_impl
         #markers
+        #tests
     })
 }
 
 fn const_write_field(k: &TokenStream2, f: &crate::fields::Field<'_>) -> TokenStream2 {
-    let id = &f.binder;
+    let member = &f.member;
     let ty = &f.ty;
     quote! {
         {
             const W: usize = <#ty as #k::FlatModel>::LEN;
-            <#ty as #k::FixedFlat<W>>::encode_fixed(&self.#id, #k::write_array::<W>(&mut b, off));
+            <#ty as #k::FixedFlat<W>>::encode_fixed(&self.#member, #k::write_array::<W>(&mut b, off));
             off += W;
         }
     }
@@ -351,22 +364,22 @@ fn encode_field_value(k: &TokenStream2, f: &crate::fields::Field<'_>) -> TokenSt
 }
 
 fn encode_field(k: &TokenStream2, f: &crate::fields::Field<'_>) -> TokenStream2 {
-    let id = &f.binder;
+    let member = &f.member;
     let ty = &f.ty;
     let s = quote::quote!(#ty).to_string().replace(' ', "");
     match s.as_str() {
-        "u8" => quote!(w.write_u8_flat(self.#id);),
-        "i8" => quote!(w.write_i8_flat(self.#id as i8);),
-        "u16" => quote!(w.write_u16_flat(self.#id);),
-        "i16" => quote!(w.write_i16_flat(self.#id);),
-        "u32" => quote!(w.write_u32_flat(self.#id);),
-        "i32" => quote!(w.write_i32_flat(self.#id);),
-        "u64" => quote!(w.write_u64_flat(self.#id);),
-        "i64" => quote!(w.write_i64_flat(self.#id);),
-        "bool" => quote!(w.write_bool_flat(self.#id);),
-        "f32" => quote!(w.write_f32_flat(self.#id);),
-        "f64" => quote!(w.write_f64_flat(self.#id);),
-        _ => quote!(<#ty as #k::FlatEncode>::flat_encode(&self.#id, w)?;),
+        "u8" => quote!(w.write_u8_flat(self.#member);),
+        "i8" => quote!(w.write_i8_flat(self.#member as i8);),
+        "u16" => quote!(w.write_u16_flat(self.#member);),
+        "i16" => quote!(w.write_i16_flat(self.#member);),
+        "u32" => quote!(w.write_u32_flat(self.#member);),
+        "i32" => quote!(w.write_i32_flat(self.#member);),
+        "u64" => quote!(w.write_u64_flat(self.#member);),
+        "i64" => quote!(w.write_i64_flat(self.#member);),
+        "bool" => quote!(w.write_bool_flat(self.#member);),
+        "f32" => quote!(w.write_f32_flat(self.#member);),
+        "f64" => quote!(w.write_f64_flat(self.#member);),
+        _ => quote!(<#ty as #k::FlatEncode>::flat_encode(&self.#member, w)?;),
     }
 }
 
@@ -394,4 +407,85 @@ fn decode_field(k: &TokenStream2, f: &crate::fields::Field<'_>) -> TokenStream2 
     let ty = &f.ty;
     let read = decode_field_expr(k, f);
     quote! { let #id: #ty = #read?; }
+}
+
+fn flat_tests(
+    model: &ModelAttrs,
+    ident: &syn::Ident,
+    k: &TokenStream2,
+    all_fixed: bool,
+) -> syn::Result<TokenStream2> {
+    let mut specs: Vec<(TokenStream2, &syn::Path)> = Vec::new();
+    if let Some(cases) = &model.test_cases {
+        specs.push((quote!(#ident), cases));
+    }
+    for t in &model.tests {
+        let (Some(ty), Some(cases)) = (&t.ty, &t.cases) else {
+            return Err(Error::new(
+                ident.span(),
+                "flat model tests use `test_cases = path` or `test(ty = Type, cases = path)`",
+            ));
+        };
+        specs.push((quote!(#ty), cases));
+    }
+
+    let mut out = Vec::new();
+    for (i, (ty_ts, cases)) in specs.into_iter().enumerate() {
+        let mod_name = quote::format_ident!("__flat_tests_{}_{}", to_snake(&ident.to_string()), i);
+
+        let fixed_checks = if all_fixed {
+            quote! {
+                let arr = item.to_bytes();
+                assert_eq!(arr.len(), <#ty_ts as #k::FlatModel>::LEN);
+                let arr_bytes = #k::bytes::Bytes::copy_from_slice(&arr);
+                let mut r_arr = #k::Reader::new(&arr_bytes);
+                let back_arr = <#ty_ts as #k::FlatDecode>::flat_decode(&mut r_arr).expect("flat decode from array");
+                assert_eq!(back_arr, item, "flat array roundtrip mismatch");
+
+                let back_slice = <#ty_ts>::from_bytes(&arr).expect("from_bytes");
+                assert_eq!(back_slice, item, "from_bytes roundtrip mismatch");
+
+                for cut in 0..arr.len() {
+                    assert!(
+                        <#ty_ts>::from_bytes(&arr[..cut]).is_err(),
+                        "from_bytes must reject truncation at {cut}"
+                    );
+                }
+            }
+        } else {
+            quote! {}
+        };
+
+        out.push(quote! {
+            #[cfg(test)]
+            #[allow(non_snake_case, unused_imports)]
+            mod #mod_name {
+                use super::*;
+
+                fn __cases() -> ::std::vec::Vec<#ty_ts> {
+                    let v: ::std::vec::Vec<#ty_ts> = ::core::iter::IntoIterator::into_iter(#cases()).collect();
+                    assert!(!v.is_empty(), "test_cases returned empty vec");
+                    v
+                }
+
+                #[test]
+                fn flat_roundtrip_and_truncation() {
+                    for item in __cases() {
+                        let mut w = #k::Writer::new();
+                        <#ty_ts as #k::FlatEncode>::flat_encode(&item, &mut w).expect("flat_encode");
+                        let bytes = w.into_bytes();
+
+                        let mut r = #k::Reader::new(&bytes);
+                        let back = <#ty_ts as #k::FlatDecode>::flat_decode(&mut r).expect("flat_decode");
+                        r.finish().expect("trailing bytes after flat_decode");
+                        assert_eq!(back, item, "flat Writer/Reader roundtrip mismatch");
+
+                        #fixed_checks
+                    }
+                }
+            }
+        });
+    }
+
+    Ok(quote!(#(#out)*))
 }

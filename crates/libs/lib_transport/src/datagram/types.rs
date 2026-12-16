@@ -67,8 +67,9 @@ impl lib_codec::FlatDecode for DatagramType {
         r.read_u8_flat().map(Self::from_byte)
     }
 }
-
 #[repr(transparent)]
+#[derive(lib_codec::Codec)]
+#[codec(mp, flat, transparent)]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
@@ -129,29 +130,6 @@ impl DatagramFlags {
     #[inline(always)]
     pub const fn has_fec(&self) -> bool {
         self.contains(Self::FEC)
-    }
-}
-
-impl lib_codec::FlatModel for DatagramFlags {
-    const LEN: usize = 1;
-}
-impl lib_codec::FixedFlat<1> for DatagramFlags {
-    #[inline(always)]
-    fn encode_fixed(&self, dst: &mut [u8; 1]) { dst[0] = self.bits(); }
-    #[inline(always)]
-    fn decode_fixed(src: &[u8; 1]) -> lib_codec::WireResult<Self> { Ok(Self::from_bits_truncate(src[0])) }
-}
-impl lib_codec::FlatEncode for DatagramFlags {
-    #[inline]
-    fn flat_encode(&self, w: &mut lib_codec::Writer) -> lib_codec::WireResult<()> {
-        w.write_u8_flat(self.bits());
-        Ok(())
-    }
-}
-impl lib_codec::FlatDecode for DatagramFlags {
-    #[inline]
-    fn flat_decode(r: &mut lib_codec::Reader<'_>) -> lib_codec::WireResult<Self> {
-        r.read_u8_flat().map(Self::from_bits_truncate)
     }
 }
 

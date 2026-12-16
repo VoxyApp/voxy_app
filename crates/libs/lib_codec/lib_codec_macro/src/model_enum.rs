@@ -59,24 +59,26 @@ pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataEnum) -> Resul
         return dispatched(model, ident, &variants, &k, &label);
     }
 
-    let (encode_arms, decode_value, consts, schema_variants) = match repr {
-        Repr::Integer => integer(model, ident, &variants, &k)?,
-        Repr::TaggedArray => tagged_array(model, &variants, &k, &label)?,
-        Repr::NameMap => name_map(model, &variants, &k, &label)?,
-        Repr::Dispatched => unreachable!("handled above"),
-    };
+    let mut out = TokenStream2::new();
+    if model.gen_mp {
+        let (encode_arms, decode_value, consts, schema_variants) = match repr {
+            Repr::Integer => integer(model, ident, &variants, &k)?,
+            Repr::TaggedArray => tagged_array(model, &variants, &k, &label)?,
+            Repr::NameMap => name_map(model, &variants, &k, &label)?,
+            Repr::Dispatched => unreachable!("handled above"),
+        };
 
-    let ctx_ty = model.context.as_ref();
-    let hooks_encode = hooks::calls(&k, &label, &model.hooks, false, None, ctx_ty.is_some())?;
-    let hooks_decode = hooks::calls(&k, &label, &model.hooks, true, None, ctx_ty.is_some())?;
-    let version = model.version;
+        let ctx_ty = model.context.as_ref();
+        let hooks_encode = hooks::calls(&k, &label, &model.hooks, false, None, ctx_ty.is_some())?;
+        let hooks_decode = hooks::calls(&k, &label, &model.hooks, true, None, ctx_ty.is_some())?;
+        let version = model.version;
 
-    let decode_body = quote! {
-        let at = r.position();
-        let __model: Self = { #decode_value };
-        #(#hooks_decode)*
-        Ok(__model)
-    };
+        let decode_body = quote! {
+            let at = r.position();
+            let __model: Self = { #decode_value };
+            #(#hooks_decode)*
+            Ok(__model)
+        };
     let decode_impls = match ctx_ty {
         None => quote! {
             impl #ident {
@@ -122,40 +124,197 @@ pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataEnum) -> Resul
         TokenStream2::new()
     };
 
-    Ok(quote! {
-        #consts
+        out.extend(quote! {
+            #consts
 
+            impl #ident {
+                #[inline]
+                pub fn encode_to_bytes(&self) -> #k::WireResult<#k::bytes::Bytes> {
+                    #k::encode(self)
+                }
+
+                #[inline]
+                pub fn encode_into(&self, buf: &mut #k::bytes::BytesMut) -> #k::WireResult<()> {
+                    #k::encode_into(self, buf)
+                }
+            }
+
+            impl #k::WireEncode for #ident {
+                fn encode_wire(&self, w: &mut #k::Writer) -> #k::WireResult<()> {
+                    #(#hooks_encode)*
+                    match self { #(#encode_arms)* }
+                }
+            }
+
+            #decode_impls
+
+            impl #k::WireModel for #ident {
+                const SCHEMA: #k::Schema = #k::Schema {
+                    name: #label,
+                    version: #version,
+                    fields: &[],
+                    variants: &[ #(#schema_variants),* ],
+                };
+            }
+
+            #tests
+        })
+    }
+    if model.gen_flat {
+        out.extend(expand_flat_enum(input, model, &variants, repr, &k)?);
+    }
+    Ok(out)
+}
+
+fn expand_flat_enum(
+    input: &DeriveInput,
+    model: &ModelAttrs,
+    variants: &[Variant<'_>],
+    repr: Repr,
+    k: &TokenStream2,
+) -> Result<TokenStream2> {
+    let ident = &input.ident;
+    if repr != Repr::Integer {
+        return Err(Error::new(ident.span(), "Codec flat enums currently require `enum_repr = EnumRepr::Integer`"));
+    }
+    let Some(disc) = model.discriminant else {
+        return Err(Error::new(ident.span(), "Codec flat integer enum requires `discriminant = Discriminant::U8..U64 | I8..I64`"));
+    };
+    for v in variants {
+        if v.fs.total() != 0 {
+            return Err(Error::new(v.ident.span(), "Codec flat integer enum variants cannot carry fields"));
+        }
+    }
+
+    let (disc_ty, width): (TokenStream2, usize) = match disc {
+        Disc::U8 => (quote!(u8), 1),
+        Disc::U16 => (quote!(u16), 2),
+        Disc::U32 => (quote!(u32), 4),
+        Disc::U64 => (quote!(u64), 8),
+        Disc::I8 => (quote!(i8), 1),
+        Disc::I16 => (quote!(i16), 2),
+        Disc::I32 => (quote!(i32), 4),
+        Disc::I64 => (quote!(i64), 8),
+    };
+
+    let label = model.name.clone().unwrap_or_else(|| to_snake(&ident.to_string()));
+    let hooks_encode = hooks::calls(k, &label, &model.hooks, false, None, false)?;
+    let hooks_decode = hooks::calls(k, &label, &model.hooks, true, None, false)?;
+
+    let tests = flat_enum_tests(model, ident, width, k)?;
+
+    let to_arms = variants.iter().map(|v| {
+        let v_id = v.ident;
+        let val = v.disc.as_ref().expect("flat integer enum variant must have explicit discriminant");
+        quote!(Self::#v_id => (#val) as #disc_ty,)
+    });
+    let from_arms = variants.iter().map(|v| {
+        let v_id = v.ident;
+        let val = v.disc.as_ref().expect("flat integer enum variant must have explicit discriminant");
+        quote!(x if x == ((#val) as #disc_ty) => Ok(Self::#v_id),)
+    });
+
+    Ok(quote! {
         impl #ident {
             #[inline]
-            pub fn encode_to_bytes(&self) -> #k::WireResult<#k::bytes::Bytes> {
-                #k::encode(self)
+            pub fn to_bytes(&self) -> [u8; #width] {
+                #(#hooks_encode)*
+                let raw: #disc_ty = match self { #(#to_arms)* };
+                raw.to_le_bytes()
             }
 
             #[inline]
-            pub fn encode_into(&self, buf: &mut #k::bytes::BytesMut) -> #k::WireResult<()> {
-                #k::encode_into(self, buf)
+            pub fn from_bytes(bytes: &[u8]) -> #k::WireResult<Self> {
+                if bytes.len() < #width {
+                    return Err(#k::WireError::new(#k::WireErrorKind::UnexpectedEof, 0));
+                }
+                let raw = #disc_ty::from_le_bytes(*#k::read_array::<#width>(bytes, 0));
+                let __model = match raw {
+                    #(#from_arms)*
+                    _ => return Err(#k::WireError::new(
+                        #k::WireErrorKind::UnknownVariant { enum_name: #label, tag: raw as i64 },
+                        0,
+                    )),
+                };
+                #(#hooks_decode)*
+                Ok(__model)
             }
         }
 
-        impl #k::WireEncode for #ident {
-            fn encode_wire(&self, w: &mut #k::Writer) -> #k::WireResult<()> {
-                #(#hooks_encode)*
-                match self { #(#encode_arms)* }
+        impl #k::FlatModel for #ident {
+            const LEN: usize = #width;
+        }
+
+        impl #k::FixedFlat<#width> for #ident {
+            #[inline(always)]
+            fn encode_fixed(&self, dst: &mut [u8; #width]) { *dst = self.to_bytes(); }
+            #[inline(always)]
+            fn decode_fixed(src: &[u8; #width]) -> #k::WireResult<Self> { Self::from_bytes(src.as_slice()) }
+        }
+
+        impl #k::FlatEncode for #ident {
+            #[inline]
+            fn flat_encode(&self, w: &mut #k::Writer) -> #k::WireResult<()> {
+                w.write_raw_value(&self.to_bytes());
+                Ok(())
             }
         }
 
-        #decode_impls
-
-        impl #k::WireModel for #ident {
-            const SCHEMA: #k::Schema = #k::Schema {
-                name: #label,
-                version: #version,
-                fields: &[],
-                variants: &[ #(#schema_variants),* ],
-            };
+        impl #k::FlatDecode for #ident {
+            const COMPLETE: bool = true;
+            #[inline]
+            fn flat_decode(r: &mut #k::Reader<'_>) -> #k::WireResult<Self> {
+                let v = Self::from_bytes(r.remaining_slice())?;
+                r.skip_bytes(#width)?;
+                Ok(v)
+            }
         }
 
         #tests
+    })
+}
+
+fn flat_enum_tests(
+    model: &ModelAttrs,
+    ident: &syn::Ident,
+    width: usize,
+    k: &TokenStream2,
+) -> Result<TokenStream2> {
+    let Some(cases) = &model.test_cases else {
+        return Ok(TokenStream2::new());
+    };
+    let mod_name = quote::format_ident!("__flat_enum_tests_{}", to_snake(&ident.to_string()));
+    Ok(quote! {
+        #[cfg(test)]
+        #[allow(non_snake_case, unused_imports)]
+        mod #mod_name {
+            use super::*;
+
+            #[test]
+            fn flat_enum_roundtrip_and_truncation() {
+                let items: ::std::vec::Vec<#ident> = ::core::iter::IntoIterator::into_iter(#cases()).collect();
+                assert!(!items.is_empty(), "test_cases returned empty vec");
+
+                for item in items {
+                    let arr = item.to_bytes();
+                    assert_eq!(arr.len(), #width);
+                    let back = #ident::from_bytes(&arr).expect("flat enum from_bytes");
+                    assert_eq!(back, item);
+
+                    let mut w = #k::Writer::new();
+                    <#ident as #k::FlatEncode>::flat_encode(&item, &mut w).expect("flat enum encode");
+                    let bytes = w.into_bytes();
+                    let mut r = #k::Reader::new(&bytes);
+                    let back_wire = <#ident as #k::FlatDecode>::flat_decode(&mut r).expect("flat enum decode");
+                    r.finish().expect("trailing bytes");
+                    assert_eq!(back_wire, item);
+
+                    for cut in 0..#width {
+                        assert!(#ident::from_bytes(&arr[..cut]).is_err());
+                    }
+                }
+            }
+        }
     })
 }
 

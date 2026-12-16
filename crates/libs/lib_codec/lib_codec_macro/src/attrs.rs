@@ -100,8 +100,10 @@ pub struct ModelAttrs {
     pub dispatch_key: Option<Type>,
     /// Newtype: кодируется как единственное поле (как `#[serde(transparent)]`/newtype-struct).
     pub transparent: bool,
-    /// `#[codec(mp)]` / `#[codec(flat)]` на модели; None = не указан → mp.
-    pub codec: Option<CodecFormat>,
+    /// Генерировать MessagePack (`WireEncode`/`WireDecode`/`WireModel`).
+    pub gen_mp: bool,
+    /// Генерировать Flat (`FlatEncode`/`FlatDecode`/`FlatModel`/`FixedFlat`).
+    pub gen_flat: bool,
 }
 
 /// Последний сегмент пути вида `Prefix::Name` (или просто `Name`).
@@ -132,8 +134,11 @@ impl ModelAttrs {
             context: None,
             dispatch_key: None,
             transparent: false,
-            codec: None,
+            gen_mp: true,
+            gen_flat: false,
         };
+        let mut explicit_mp = false;
+        let mut explicit_flat = false;
         for attr in input
             .attrs
             .iter()
@@ -222,24 +227,31 @@ impl ModelAttrs {
                         },
                     );
                 } else if p.is_ident("flat") {
-                    if out.codec.is_some() {
-                        return Err(Error::new(p.span(), "duplicate `codec` attribute"));
+                    if explicit_flat {
+                        return Err(Error::new(p.span(), "duplicate `flat` attribute"));
                     }
-                    out.codec = Some(CodecFormat::Flat);
+                    explicit_flat = true;
                 } else if p.is_ident("mp") {
-                    if out.codec.is_some() {
-                        return Err(Error::new(p.span(), "duplicate `codec` attribute"));
+                    if explicit_mp {
+                        return Err(Error::new(p.span(), "duplicate `mp` attribute"));
                     }
-                    out.codec = Some(CodecFormat::Mp);
+                    explicit_mp = true;
                 } else if p.is_ident("codec") || p.is_ident("format") {
                     let val = meta.value()?.parse::<LitStr>()?.value();
-                    if let Some(fmt) = CodecFormat::parse_str(&val) {
-                        if out.codec.is_some() {
-                            return Err(Error::new(p.span(), "duplicate `codec` attribute"));
+                    match CodecFormat::parse_str(&val) {
+                        Some(CodecFormat::Flat) => {
+                            if explicit_flat {
+                                return Err(Error::new(p.span(), "duplicate `flat` attribute"));
+                            }
+                            explicit_flat = true;
                         }
-                        out.codec = Some(fmt);
-                    } else {
-                        return Err(Error::new(p.span(), "codec must be \"mp\" or \"flat\""));
+                        Some(CodecFormat::Mp) => {
+                            if explicit_mp {
+                                return Err(Error::new(p.span(), "duplicate `mp` attribute"));
+                            }
+                            explicit_mp = true;
+                        }
+                        None => return Err(Error::new(p.span(), "codec must be \"mp\" or \"flat\"")),
                     }
                 } else if p.is_ident("validate") {
                     match meta.value()?.parse::<Expr>()? {
@@ -271,11 +283,11 @@ impl ModelAttrs {
                 out.hooks.push(Hook { call, on });
             }
         }
+        out.gen_flat = explicit_flat;
+        out.gen_mp = explicit_mp || !explicit_flat;
         Ok(out)
     }
 }
-
-/// `#[messagepack(tag = N)]` на варианте `TaggedArray`-enum.
 pub struct VariantAttrs {
     pub tag: Option<u64>,
     /// `key = expr` — значение ключа диспетчеризации (`EnumRepr::Dispatched`).

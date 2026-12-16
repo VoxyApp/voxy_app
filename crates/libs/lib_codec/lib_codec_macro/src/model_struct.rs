@@ -4,33 +4,42 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{parse_quote, spanned::Spanned, DataStruct, DeriveInput, Error, Ident, Path, Result};
 
-use crate::attrs::{CodecFormat, FieldAttrs, ModelAttrs};
+use crate::attrs::{FieldAttrs, ModelAttrs};
 use crate::common::{krate, marker_mod_ident, mentions_param, to_snake};
 use crate::fields::{constraint_expr, FieldSet};
 use crate::{flat, flat_projection, hooks, projection, tests_gen, view};
 
 pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct) -> Result<TokenStream2> {
-    if model.codec == Some(CodecFormat::Flat) && model.of.is_some() {
-        return flat_projection::expand(input, model, data);
-    }
     if model.of.is_some() {
+        if model.gen_flat && model.gen_mp {
+            return Err(Error::new(
+                input.span(),
+                "projection (`of = ...`) cannot combine `mp` and `flat` on the same type",
+            ));
+        }
+        if model.gen_flat {
+            return flat_projection::expand(input, model, data);
+        }
         return projection::expand(input, model, data);
     }
-    if model.transparent {
-        return transparent(input, model, data);
-    }
-    let mut any_input = false;
-    for f in &data.fields {
-        any_input |= FieldAttrs::parse(f)?.input.is_some();
-    }
+
+    let any_input = data.fields.iter().any(|f| FieldAttrs::parse(f).map(|a| a.input.is_some()).unwrap_or(false));
     if any_input {
         return view::expand(input, model, data);
     }
-    let is_flat = model.codec == Some(CodecFormat::Flat);
-    if is_flat {
-        return flat::expand_struct(input, model, data);
+
+    let mut out = TokenStream2::new();
+    if model.gen_mp {
+        if model.transparent {
+            out.extend(transparent(input, model, data)?);
+        } else {
+            out.extend(regular(input, model, data)?);
+        }
     }
-    regular(input, model, data)
+    if model.gen_flat {
+        out.extend(flat::expand_struct(input, model, data)?);
+    }
+    Ok(out)
 }
 
 fn regular(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct) -> Result<TokenStream2> {

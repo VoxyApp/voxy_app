@@ -1,4 +1,5 @@
 #[derive(lib_codec::Codec)]
+#[codec(mp, flat, transparent)]
 #[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
@@ -27,6 +28,7 @@ impl Ssrc {
 }
 
 #[derive(lib_codec::Codec)]
+#[codec(mp, flat, transparent)]
 #[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
@@ -65,6 +67,7 @@ impl std::fmt::Display for Slot {
 }
 
 #[derive(lib_codec::Codec)]
+#[codec(mp, flat)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
 pub struct Identity(pub Ssrc, pub Slot);
 
@@ -129,87 +132,5 @@ impl std::fmt::Display for Identity {
             self.ssrc().0,
             self.slot().0
         )
-    }
-}
-
-impl lib_codec::FlatEncode for Ssrc {
-    #[inline]
-    fn flat_encode(&self, w: &mut lib_codec::Writer) -> lib_codec::WireResult<()> {
-        w.write_u32_flat(self.0);
-        Ok(())
-    }
-}
-impl lib_codec::FlatDecode for Ssrc {
-    #[inline]
-    fn flat_decode(r: &mut lib_codec::Reader<'_>) -> lib_codec::WireResult<Self> {
-        r.read_u32_flat().map(Self)
-    }
-}
-impl lib_codec::FlatModel for Ssrc {
-    const LEN: usize = 4;
-}
-impl lib_codec::FixedFlat<4> for Ssrc {
-    #[inline(always)]
-    fn encode_fixed(&self, dst: &mut [u8; 4]) {
-        *dst = self.to_le_bytes();
-    }
-    #[inline(always)]
-    fn decode_fixed(src: &[u8; 4]) -> lib_codec::WireResult<Self> {
-        Ok(Self::from_le_bytes(*src))
-    }
-}
-
-impl lib_codec::FlatEncode for Slot {
-    #[inline]
-    fn flat_encode(&self, w: &mut lib_codec::Writer) -> lib_codec::WireResult<()> {
-        w.write_u16_flat(self.0);
-        Ok(())
-    }
-}
-impl lib_codec::FlatDecode for Slot {
-    #[inline]
-    fn flat_decode(r: &mut lib_codec::Reader<'_>) -> lib_codec::WireResult<Self> {
-        r.read_u16_flat().map(Self)
-    }
-}
-impl lib_codec::FlatModel for Slot {
-    const LEN: usize = 2;
-}
-impl lib_codec::FixedFlat<2> for Slot {
-    #[inline(always)]
-    fn encode_fixed(&self, dst: &mut [u8; 2]) {
-        *dst = self.to_le_bytes();
-    }
-    #[inline(always)]
-    fn decode_fixed(src: &[u8; 2]) -> lib_codec::WireResult<Self> {
-        Ok(Self::from_le_bytes(*src))
-    }
-}
-
-impl lib_codec::FlatEncode for Identity {
-    #[inline]
-    fn flat_encode(&self, w: &mut lib_codec::Writer) -> lib_codec::WireResult<()> {
-        self.0.flat_encode(w)?;
-        self.1.flat_encode(w)?;
-        Ok(())
-    }
-}
-impl lib_codec::FlatDecode for Identity {
-    #[inline]
-    fn flat_decode(r: &mut lib_codec::Reader<'_>) -> lib_codec::WireResult<Self> {
-        Ok(Self(Ssrc::flat_decode(r)?, Slot::flat_decode(r)?))
-    }
-}
-impl lib_codec::FlatModel for Identity {
-    const LEN: usize = Ssrc::LEN + Slot::LEN;
-}
-impl lib_codec::FixedFlat<{ Identity::SIZE }> for Identity {
-    #[inline(always)]
-    fn encode_fixed(&self, dst: &mut [u8; Identity::SIZE]) {
-        *dst = self.to_le_bytes();
-    }
-    #[inline(always)]
-    fn decode_fixed(src: &[u8; Identity::SIZE]) -> lib_codec::WireResult<Self> {
-        Ok(Self::from_le_bytes(*src))
     }
 }

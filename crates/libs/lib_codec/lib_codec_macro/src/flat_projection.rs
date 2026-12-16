@@ -27,7 +27,7 @@ pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct) -> Res
     if !model.hooks.is_empty() || model.golden.is_some() || model.test_cases.is_some() || model.context.is_some() {
         return Err(Error::new(input.span(), "flat projection: only `of`, `name`, `flat`, `encode_as_full`, `test` are allowed"));
     }
-    if model.codec != Some(crate::attrs::CodecFormat::Flat) {
+    if !model.gen_flat {
         return Err(Error::new(input.span(), "flat projection needs `#[codec(flat)]`"));
     }
     let syn::Fields::Named(named) = &data.fields else {

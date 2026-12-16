@@ -9,7 +9,7 @@ use lib_codec::{Codec, FlatDecode, FlatEncode, FlatModel, Reader, WireErrorKind,
 // 5 байт: u8 + u16 + u16 — тот же профиль, что планировался под FrameHeader,
 // но это приватный тестовый тип, а не публичный orphan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Codec)]
-#[codec(flat)]
+#[codec(flat, test_cases = flat5_cases)]
 pub struct Flat5 {
     pub version: u8,
     pub service: u16,
