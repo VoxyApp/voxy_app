@@ -31,6 +31,56 @@ macro_rules! int_impl {
 uint_impl!(u8, u16, u32, u64);
 int_impl!(i8, i16, i32, i64);
 
+impl WireEncode for u128 {
+    #[inline]
+    fn encode_wire(&self, w: &mut Writer) -> WireResult<()> {
+        let hi = (*self >> 64) as u64;
+        let lo = *self as u64;
+        w.write_array_len(2);
+        w.write_u64(hi);
+        w.write_u64(lo);
+        Ok(())
+    }
+}
+impl WireDecode for u128 {
+    #[inline]
+    fn decode_wire(r: &mut Reader<'_>) -> WireResult<Self> {
+        let n = r.read_array_len()? as usize;
+        if n != 2 {
+            return Err(WireError::new(WireErrorKind::LengthMismatch { expected: 2, found: n }, r.position()));
+        }
+        let hi: u64 = r.read_uint()?;
+        let lo: u64 = r.read_uint()?;
+        Ok(((hi as u128) << 64) | (lo as u128))
+    }
+}
+
+impl WireEncode for i128 {
+    #[inline]
+    fn encode_wire(&self, w: &mut Writer) -> WireResult<()> {
+        let val = *self as u128;
+        let hi = (val >> 64) as u64;
+        let lo = val as u64;
+        w.write_array_len(2);
+        w.write_u64(hi);
+        w.write_u64(lo);
+        Ok(())
+    }
+}
+impl WireDecode for i128 {
+    #[inline]
+    fn decode_wire(r: &mut Reader<'_>) -> WireResult<Self> {
+        let n = r.read_array_len()? as usize;
+        if n != 2 {
+            return Err(WireError::new(WireErrorKind::LengthMismatch { expected: 2, found: n }, r.position()));
+        }
+        let hi: u64 = r.read_uint()?;
+        let lo: u64 = r.read_uint()?;
+        let val: u128 = ((hi as u128) << 64) | (lo as u128);
+        Ok(val as i128)
+    }
+}
+
 impl WireEncode for bool {
     #[inline]
     fn encode_wire(&self, w: &mut Writer) -> WireResult<()> {

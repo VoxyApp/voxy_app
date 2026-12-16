@@ -13,6 +13,7 @@ members = [
     "crates/libs/lib_codec/lib_codec_macro",
     "crates/libs/lib_utils",
     "crates/libs/lib_token",
+    "crates/libs/lib_token_codec",
     "crates/libs/lib_auth",
     "crates/libs/lib_transport",
     "crates/libs/lib_nats",
@@ -107,6 +108,7 @@ lib_media = { path = "crates/libs/lib_media", default-features = false }
 lib_protocol = { path = "crates/libs/lib_protocol", default-features = false }
 lib_utils = { path = "crates/libs/lib_utils", default-features = false }
 lib_token = { path = "crates/libs/lib_token", default-features = false }
+lib_token_codec = { path = "crates/libs/lib_token_codec", default-features = false }
 lib_auth = { path = "crates/libs/lib_auth", default-features = false }
 lib_transport = { path = "crates/libs/lib_transport", default-features = false }
 lib_nats = { path = "crates/libs/lib_nats", default-features = false }

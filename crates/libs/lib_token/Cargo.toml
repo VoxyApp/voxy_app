@@ -11,12 +11,12 @@ repository.workspace = true
 [[bench]]
 name = "token_bench"
 harness = false
-features = ["bench"]
+features = ["bench", "b64"]
 
 [features]
 default = []
 bench = ["b64", "json"]
-b64 = ["dep:grapple_utils"]
+b64 = ["grapple_utils/b64"]
 json = ["dep:serde_json"]
 file = ["lib_utils/file"]
 
@@ -25,7 +25,11 @@ workspace = true
 
 [dependencies]
 # -- My libs
-lib_protocol = { workspace = true, features = [ "identifiers", "types", "codec", ] }
+lib_protocol = { workspace = true, features = [
+    "identifiers",
+    "types",
+    "codec",
+] }
 lib_utils = { workspace = true, default-features = false }
 grapple_utils = { workspace = true, optional = true }
 
@@ -49,7 +53,9 @@ thiserror = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
-getrandom_04 = { package = "getrandom", version = "0.4", features = [ "wasm_js", ] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = [
+    "wasm_js",
+] }
 
 
 [dev-dependencies]

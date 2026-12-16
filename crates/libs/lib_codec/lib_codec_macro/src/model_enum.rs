@@ -211,9 +211,8 @@ fn expand_flat_enum(
     let from_arms = variants.iter().map(|v| {
         let v_id = v.ident;
         let val = v.disc.as_ref().expect("flat integer enum variant must have explicit discriminant");
-        quote!(x if x == ((#val) as #disc_ty) => Ok(Self::#v_id),)
+        quote!(x if x == ((#val) as #disc_ty) => Self::#v_id,)
     });
-
     Ok(quote! {
         impl #ident {
             #[inline]
@@ -232,9 +231,9 @@ fn expand_flat_enum(
                 let __model = match raw {
                     #(#from_arms)*
                     _ => return Err(#k::WireError::new(
-                        #k::WireErrorKind::UnknownVariant { enum_name: #label, tag: raw as i64 },
+                        #k::WireErrorKind::UnknownDiscriminant(raw as u64),
                         0,
-                    )),
+                    ).in_model(#label)),
                 };
                 #(#hooks_decode)*
                 Ok(__model)

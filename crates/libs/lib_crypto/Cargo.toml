@@ -15,6 +15,7 @@ workspace = true
 # -- Serialization
 grapple_utils = { workspace = true, features = ["b64"] }
 lib_utils = { workspace = true }
+lib_codec = { path = "../lib_codec" }
 serde = { workspace = true }
 rmp-serde = { workspace = true }
 

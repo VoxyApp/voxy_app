@@ -468,9 +468,9 @@ impl std::fmt::Debug for ConnectionId {
     }
 }
 
-#[derive(lib_codec::Codec)]
-#[messagepack(transparent)]
 #[repr(transparent)]
+#[derive(lib_codec::Codec)]
+#[codec(mp, flat, transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct KeyId(pub u8);
 

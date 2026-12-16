@@ -4015,6 +4015,7 @@ dependencies = [
  "ed25519-dalek",
  "grapple_utils",
  "hex",
+ "lib_codec",
  "lib_utils",
  "rand 0.10.4",
  "rmp-serde",
@@ -4198,6 +4199,30 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio_with_wasm",
+ "tracing",
+]
+
+[[package]]
+name = "lib_token_codec"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "criterion",
+ "ed25519-dalek",
+ "getrandom 0.2.17",
+ "getrandom 0.4.4",
+ "grapple_utils",
+ "hex",
+ "lib_codec",
+ "lib_protocol",
+ "lib_token",
+ "lib_utils",
+ "rand 0.10.4",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

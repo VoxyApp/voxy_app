@@ -11,6 +11,30 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::random::TryRandom;
 
+impl<const N: usize> lib_codec::WireEncode for Secret<N> {
+    #[inline]
+    fn encode_wire(&self, w: &mut lib_codec::Writer) -> lib_codec::WireResult<()> {
+        w.write_bin(&self.0);
+        Ok(())
+    }
+}
+
+impl<const N: usize> lib_codec::WireDecode for Secret<N> {
+    #[inline]
+    fn decode_wire(r: &mut lib_codec::Reader<'_>) -> lib_codec::WireResult<Self> {
+        let bytes = r.read_bin()?;
+        if bytes.len() != N {
+            return Err(lib_codec::WireError::new(
+                lib_codec::WireErrorKind::UnexpectedEof,
+                r.position(),
+            ));
+        }
+        let mut secret = Self::zeroed();
+        secret.0.copy_from_slice(&bytes);
+        Ok(secret)
+    }
+}
+
 pub type Secret8 = Secret<8>;
 pub type Secret16 = Secret<16>;
 pub type Secret32 = Secret<32>;
