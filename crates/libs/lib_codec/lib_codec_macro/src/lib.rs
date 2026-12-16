@@ -10,6 +10,7 @@
 mod attrs;
 mod common;
 mod fields;
+mod flat;
 mod hooks;
 mod model_enum;
 mod model_struct;

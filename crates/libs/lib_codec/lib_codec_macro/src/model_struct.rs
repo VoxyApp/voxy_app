@@ -4,10 +4,10 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{parse_quote, spanned::Spanned, DataStruct, DeriveInput, Error, Ident, Path, Result};
 
-use crate::attrs::{FieldAttrs, ModelAttrs};
+use crate::attrs::{CodecFormat, FieldAttrs, ModelAttrs};
 use crate::common::{krate, marker_mod_ident, mentions_param, to_snake};
 use crate::fields::{constraint_expr, FieldSet};
-use crate::{hooks, projection, tests_gen, view};
+use crate::{flat, hooks, projection, tests_gen, view};
 
 pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct) -> Result<TokenStream2> {
     if model.of.is_some() {
@@ -22,6 +22,10 @@ pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct) -> Res
     }
     if any_input {
         return view::expand(input, model, data);
+    }
+    let is_flat = model.codec == Some(CodecFormat::Flat);
+    if is_flat {
+        return flat::expand_struct(input, model, data);
     }
     regular(input, model, data)
 }

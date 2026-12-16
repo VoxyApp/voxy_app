@@ -402,9 +402,89 @@ impl<'a> Reader<'a> {
     pub fn read_str_ref(&mut self) -> WireResult<&'a str> {
         let (n, p) = str_len_at(self.data, self.pos)?;
         self.pos = p;
-        let body_at = self.pos;
-        let s = self.take_ref(n)?;
-        core::str::from_utf8(s).map_err(|_| WireError::new(WireErrorKind::InvalidUtf8, body_at))
+        let bytes = self.take_ref(n)?;
+        std::str::from_utf8(bytes).map_err(|_| WireError::new(WireErrorKind::InvalidUtf8, self.pos))
+    }
+
+    // ---- flat fixed-width LE reads (НЕ используют mp varint-пути) ----
+
+    /// Ровно 1 байт, без тега.
+    #[inline]
+    pub fn read_u8_flat(&mut self) -> WireResult<u8> {
+        let b = byte_at(self.data, self.pos)?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    /// Ровно 1 байт, без тега (i8 диапазон не проверяется — байт как есть).
+    #[inline]
+    pub fn read_i8_flat(&mut self) -> WireResult<i8> {
+        let b = byte_at(self.data, self.pos)? as i8;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    /// 2 байта LE, без тега.
+    #[inline]
+    pub fn read_u16_flat(&mut self) -> WireResult<u16> {
+        Ok(u16::from_le_bytes(self.le::<2>()?))
+    }
+
+    /// 2 байта LE, без тега.
+    #[inline]
+    pub fn read_i16_flat(&mut self) -> WireResult<i16> {
+        Ok(i16::from_le_bytes(self.le::<2>()?))
+    }
+
+    /// 4 байта LE, без тега.
+    #[inline]
+    pub fn read_u32_flat(&mut self) -> WireResult<u32> {
+        Ok(u32::from_le_bytes(self.le::<4>()?))
+    }
+
+    /// 4 байта LE, без тега.
+    #[inline]
+    pub fn read_i32_flat(&mut self) -> WireResult<i32> {
+        Ok(i32::from_le_bytes(self.le::<4>()?))
+    }
+
+    /// 8 байт LE, без тега.
+    #[inline]
+    pub fn read_u64_flat(&mut self) -> WireResult<u64> {
+        Ok(u64::from_le_bytes(self.le::<8>()?))
+    }
+
+    /// 8 байт LE, без тега.
+    #[inline]
+    pub fn read_i64_flat(&mut self) -> WireResult<i64> {
+        Ok(i64::from_le_bytes(self.le::<8>()?))
+    }
+
+    /// Ровно 1 байт bool (0/1), без тега.
+    #[inline]
+    pub fn read_bool_flat(&mut self) -> WireResult<bool> {
+        let at = self.pos;
+        let b = byte_at(self.data, self.pos)?;
+        self.pos += 1;
+        match b {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(mismatch_at("flat bool (0/1)", b, at)),
+        }
+    }
+
+    #[inline]
+    fn le<const N: usize>(&mut self) -> WireResult<[u8; N]> {
+        let data: &'a [u8] = self.data;
+        match self.pos.checked_add(N).and_then(|e| data.get(self.pos..e).map(|s| (s, e))) {
+            Some((s, e)) => {
+                let mut out = [0u8; N];
+                out.copy_from_slice(s);
+                self.pos = e;
+                Ok(out)
+            }
+            None => Err(eof_at(self.pos)),
+        }
     }
 
     /// `str` → валидированный UTF-8 срез исходного буфера.

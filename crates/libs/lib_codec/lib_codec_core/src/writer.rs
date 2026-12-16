@@ -191,4 +191,51 @@ impl Writer {
     pub fn write_raw_value(&mut self, encoded: &[u8]) {
         self.buf.extend_from_slice(encoded);
     }
+
+    // ---- flat fixed-width LE writes (без тегов, без varint) ----
+
+    #[inline]
+    pub fn write_u8_flat(&mut self, v: u8) {
+        self.put1(v);
+    }
+
+    #[inline]
+    pub fn write_i8_flat(&mut self, v: i8) {
+        self.put1(v as u8);
+    }
+
+    #[inline]
+    pub fn write_u16_flat(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn write_i16_flat(&mut self, v: i16) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn write_u32_flat(&mut self, v: u32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn write_i32_flat(&mut self, v: i32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn write_u64_flat(&mut self, v: u64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn write_i64_flat(&mut self, v: i64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn write_bool_flat(&mut self, v: bool) {
+        self.put1(if v { 1 } else { 0 });
+    }
 }

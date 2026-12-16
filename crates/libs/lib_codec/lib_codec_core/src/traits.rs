@@ -1,18 +1,34 @@
 use crate::error::WireResult;
 use crate::{Reader, Writer};
 
-/// Кодирование значения в Codec.
+/// Кодирование значения в MessagePack.
 pub trait WireEncode {
     fn encode_wire(&self, w: &mut Writer) -> WireResult<()>;
 }
 
-/// Декодирование значения из Codec.
+/// Декодирование значения из MessagePack.
 pub trait WireDecode: Sized {
     /// `false` у частичных проекций: `decode` не требует конца буфера
     /// (проверка непрочитанного суффикса — не гарантия проекции).
     const COMPLETE: bool = true;
 
     fn decode_wire(r: &mut Reader<'_>) -> WireResult<Self>;
+}
+
+/// Кодирование значения в strict flat wire (fixed-width LE, no tags).
+pub trait FlatEncode {
+    fn flat_encode(&self, w: &mut Writer) -> WireResult<()>;
+}
+
+/// Декодирование значения из strict flat wire (fixed-width LE, no tags).
+pub trait FlatDecode: Sized {
+    const COMPLETE: bool = true;
+    fn flat_decode(r: &mut Reader<'_>) -> WireResult<Self>;
+}
+
+/// Модель с фиксированной шириной flat-представления.
+pub trait FlatModel {
+    const LEN: usize;
 }
 
 /// Явный адаптер поля (`#[messagepack(with = Codec)]`), в духе `serde_with`.

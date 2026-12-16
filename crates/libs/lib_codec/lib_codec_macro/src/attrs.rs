@@ -226,6 +226,16 @@ impl ModelAttrs {
                             }
                         },
                     );
+                } else if p.is_ident("flat") {
+                    if out.codec.is_some() {
+                        return Err(Error::new(p.span(), "duplicate `codec` attribute"));
+                    }
+                    out.codec = Some(CodecFormat::Flat);
+                } else if p.is_ident("mp") {
+                    if out.codec.is_some() {
+                        return Err(Error::new(p.span(), "duplicate `codec` attribute"));
+                    }
+                    out.codec = Some(CodecFormat::Mp);
                 } else if p.is_ident("codec") || p.is_ident("format") {
                     let val = meta.value()?.parse::<LitStr>()?.value();
                     if let Some(fmt) = CodecFormat::parse_str(&val) {
@@ -286,7 +296,7 @@ impl VariantAttrs {
             key: None,
             rename: None,
         };
-        for attr in v.attrs.iter().filter(|a| a.path().is_ident("messagepack")) {
+        for attr in v.attrs.iter().filter(|a| a.path().is_ident("messagepack") || a.path().is_ident("codec")) {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("tag") {
                     out.tag = Some(meta.value()?.parse::<LitInt>()?.base10_parse()?);
@@ -297,8 +307,15 @@ impl VariantAttrs {
                 } else if meta.path.is_ident("rename") {
                     out.rename = Some(meta.value()?.parse::<LitStr>()?.value());
                     Ok(())
+                } else if meta.path.is_ident("flat") {
+                    if out.tag.is_some() || out.key.is_some() {
+                        return Err(meta.error("flat/tag/key conflict on variant"));
+                    }
+                    Ok(())
+                } else if meta.path.is_ident("mp") {
+                    Ok(())
                 } else {
-                    Err(meta.error("unknown messagepack variant attribute (expected `tag = N` or `key = expr`)"))
+                    Err(meta.error("unknown messagepack/codec variant attribute (expected `tag = N` or `key = expr`)"))
                 }
             })?;
         }
@@ -399,14 +416,21 @@ impl FieldAttrs {
                                 .error("payload(service = field, kind = field) needs both keys"))
                         }
                     }
+                } else if p.is_ident("flat") {
+                    if out.codec.is_some() {
+                        return Err(Error::new(p.span(), "duplicate `codec` attribute on field"));
+                    }
+                    out.codec = Some(CodecFormat::Flat);
+                } else if p.is_ident("mp") {
+                    if out.codec.is_some() {
+                        return Err(Error::new(p.span(), "duplicate `codec` attribute on field"));
+                    }
+                    out.codec = Some(CodecFormat::Mp);
                 } else if p.is_ident("codec") || p.is_ident("format") {
                     let val = meta.value()?.parse::<LitStr>()?.value();
                     if let Some(fmt) = CodecFormat::parse_str(&val) {
                         if out.codec.is_some() {
-                            return Err(Error::new(
-                                p.span(),
-                                "duplicate `codec` attribute on field",
-                            ));
+                            return Err(Error::new(p.span(), "duplicate `codec` attribute on field"));
                         }
                         out.codec = Some(fmt);
                     } else {

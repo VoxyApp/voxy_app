@@ -14,8 +14,8 @@ pub use bytes;
 pub use error::{WireError, WireErrorKind, WireResult};
 pub use reader::Reader;
 pub use traits::{
-    const_max, Dispatch, FieldCodec, FieldSchema, Measured, Schema, SourceField, ValidationError,
-    VariantSchema, WireDecode, WireDecodeCtx, WireEncode, WireModel,
+    const_max, Dispatch, FieldCodec, FieldSchema, FlatDecode, FlatEncode, FlatModel, Measured, Schema,
+    SourceField, ValidationError, VariantSchema, WireDecode, WireDecodeCtx, WireEncode, WireModel,
 };
 pub use writer::Writer;
 
