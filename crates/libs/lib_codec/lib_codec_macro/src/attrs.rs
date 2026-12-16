@@ -7,16 +7,11 @@ use syn::{
     Result, Type,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum CodecFormat {
+    #[default]
     Mp,
     Flat,
-}
-
-impl Default for CodecFormat {
-    fn default() -> Self {
-        CodecFormat::Mp
-    }
 }
 
 impl CodecFormat {
@@ -342,6 +337,8 @@ pub struct FieldAttrs {
     pub input: Option<ExprRange>,
     /// `#[codec(mp)]` / `#[codec(flat)]` на поле; None = наследует модель.
     pub codec: Option<CodecFormat>,
+    /// `#[codec(rest)]` — trailing payload flat-кадра (только flat, последнее поле, `Bytes`/`Vec<u8>`).
+    pub rest: bool,
 }
 
 impl FieldAttrs {
@@ -416,6 +413,12 @@ impl FieldAttrs {
                                 .error("payload(service = field, kind = field) needs both keys"))
                         }
                     }
+                } else if p.is_ident("rest") {
+                    if out.codec.is_some() && out.codec != Some(CodecFormat::Flat) {
+                        return Err(Error::new(p.span(), "`rest` is only valid on flat fields"));
+                    }
+                    out.codec = Some(CodecFormat::Flat);
+                    out.rest = true;
                 } else if p.is_ident("flat") {
                     if out.codec.is_some() {
                         return Err(Error::new(p.span(), "duplicate `codec` attribute on field"));

@@ -14,12 +14,25 @@ pub use bytes;
 pub use error::{WireError, WireErrorKind, WireResult};
 pub use reader::Reader;
 pub use traits::{
-    const_max, Dispatch, FieldCodec, FieldSchema, FlatDecode, FlatEncode, FlatModel, Measured, Schema,
+    const_max, Dispatch, FieldCodec, FieldSchema, FixedFlat, FlatDecode, FlatEncode, FlatModel, FlatSourceField, Measured, Schema,
     SourceField, ValidationError, VariantSchema, WireDecode, WireDecodeCtx, WireEncode, WireModel,
 };
 pub use writer::Writer;
 
 use bytes::{Bytes, BytesMut};
+
+/// Стековое чтение фикс. блока из среза по смещению (после единой проверки длины на входе).
+/// `unwrap` здесь невозможен по построению: границы уже проверены вызывающим.
+#[inline(always)]
+pub fn read_array<const N: usize>(buf: &[u8], offset: usize) -> &[u8; N] {
+    buf[offset..offset + N].try_into().unwrap()
+}
+
+/// Стековая запись фикс. блока в срез по смещению (после единой проверки длины на входе).
+#[inline(always)]
+pub fn write_array<const N: usize>(buf: &mut [u8], offset: usize) -> &mut [u8; N] {
+    (&mut buf[offset..offset + N]).try_into().unwrap()
+}
 
 /// Кодирует значение в новый `Bytes`.
 #[inline]

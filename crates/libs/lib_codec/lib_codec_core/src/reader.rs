@@ -231,6 +231,30 @@ impl<'a> Reader<'a> {
         self.data.len() - self.pos
     }
 
+    /// Неизменяемый срез оставшейся части буфера (для `FlatDecode::from_bytes` проекций
+    /// и `#[codec(rest)]` payload — zero-copy, без аллокации).
+    #[inline(always)]
+    pub fn remaining_slice(&self) -> &'a [u8] {
+        &self.data[self.pos..]
+    }
+
+    /// Владелец `Bytes`, из которого взят срез — для zero-copy payload.
+    #[inline]
+    pub fn owner(&self) -> &Bytes {
+        self.owner
+    }
+
+    /// Пропуск ровно `n` байт без разбора тегов (raw flat payload).
+    #[inline]
+    pub fn skip_bytes(&mut self, n: usize) -> WireResult<()> {
+        let end = self.pos.checked_add(n).ok_or_else(|| WireError::new(WireErrorKind::UnexpectedEof, self.pos))?;
+        if end > self.data.len() {
+            return Err(WireError::new(WireErrorKind::UnexpectedEof, self.pos));
+        }
+        self.pos = end;
+        Ok(())
+    }
+
     /// Строгое завершение: после значения не должно остаться байт.
     pub fn finish(&self) -> WireResult<()> {
         if self.remaining() == 0 {
@@ -274,7 +298,7 @@ impl<'a> Reader<'a> {
     }
 
     #[inline]
-    fn take_bytes(&mut self, n: usize) -> WireResult<Bytes> {
+    pub(crate) fn take_bytes(&mut self, n: usize) -> WireResult<Bytes> {
         let start = self.pos;
         self.take_ref(n)?;
         Ok(self.owner.slice(start..self.pos))
@@ -401,9 +425,10 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn read_str_ref(&mut self) -> WireResult<&'a str> {
         let (n, p) = str_len_at(self.data, self.pos)?;
+        let body_at = self.pos;
         self.pos = p;
         let bytes = self.take_ref(n)?;
-        std::str::from_utf8(bytes).map_err(|_| WireError::new(WireErrorKind::InvalidUtf8, self.pos))
+        std::str::from_utf8(bytes).map_err(|_| WireError::new(WireErrorKind::InvalidUtf8, body_at))
     }
 
     // ---- flat fixed-width LE reads (НЕ используют mp varint-пути) ----
@@ -471,6 +496,18 @@ impl<'a> Reader<'a> {
             1 => Ok(true),
             _ => Err(mismatch_at("flat bool (0/1)", b, at)),
         }
+    }
+
+    /// 4 байта LE, без тега.
+    #[inline]
+    pub fn read_f32_flat(&mut self) -> WireResult<f32> {
+        Ok(f32::from_le_bytes(self.le::<4>()?))
+    }
+
+    /// 8 байт LE, без тега.
+    #[inline]
+    pub fn read_f64_flat(&mut self) -> WireResult<f64> {
+        Ok(f64::from_le_bytes(self.le::<8>()?))
     }
 
     #[inline]

@@ -16,6 +16,64 @@ pub struct Flat5 {
     pub kind: u16,
 }
 
+// Составная flat-структура с вложенным фиксированным типом (Flat5 как поле).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Codec)]
+#[codec(flat)]
+pub struct FlatComposite {
+    pub inner: Flat5,
+    pub tag: u8,
+}
+
+// Flat-структура с #[codec(rest)] на Bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Codec)]
+#[codec(flat)]
+pub struct FlatWithRestBytes {
+    pub version: u8,
+    #[codec(rest)]
+    pub payload: Bytes,
+}
+
+// Flat-структура с #[codec(rest)] на Bytes.
+
+// Source для проекции: 5 полей fixed-width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Codec)]
+#[codec(flat, name = "proj_source")]
+pub struct ProjSource {
+    pub typ: u8,
+    pub flags: u8,
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+}
+
+// Плотная префиксная проекция: первые 3 поля ProjSource (typ, flags, a).
+// to_bytes/from_bytes пишутся по OFFSET/LEN источника; порядок полей не важен.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Codec)]
+#[codec(flat, of = ProjSource)]
+pub struct ProjPrefix {
+    pub typ: u8,
+    pub flags: u8,
+    pub a: u32,
+}
+
+// Перетасованная проекция: поля объявлены в обратном порядке (c, a, typ).
+// to_bytes кладёт каждое поле на его OFFSET в источнике: c на 10..14, a на 2..6, typ на 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Codec)]
+#[codec(flat, of = ProjSource)]
+pub struct ProjShuffled {
+    pub c: u32,
+    pub a: u32,
+    pub typ: u8,
+}
+
+// Разреженная проекция: typ + c (не подряд). to_bytes пишет по OFFSET, дыры остаются нулями.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Codec)]
+#[codec(flat, of = ProjSource)]
+pub struct ProjSparse {
+    pub typ: u8,
+    pub c: u32,
+}
+
 fn flat5_cases() -> Vec<Flat5> {
     vec![
         Flat5 { version: 1, service: 0, kind: 0 },
@@ -66,7 +124,6 @@ fn flat_const_len_is_five_and_compile_time_assert() {
 }
 
 #[test]
-#[test]
 fn flat_truncations_are_rejected() {
     let full = encode_manual(&flat5_cases()[0]);
     let full: Bytes = Bytes::copy_from_slice(&full[..]);
@@ -76,4 +133,82 @@ fn flat_truncations_are_rejected() {
         let err = Flat5::flat_decode(&mut r).unwrap_err();
         assert!(matches!(err.kind, WireErrorKind::UnexpectedEof));
     }
+}
+
+#[test]
+fn flat_composite_roundtrip() {
+    let v = FlatComposite { inner: Flat5 { version: 7, service: 0x1234, kind: 0x5678 }, tag: 0xAB };
+    let bytes = v.flat_to_bytes();
+    assert_eq!(bytes.len(), FlatComposite::LEN);
+    let back = FlatComposite::flat_from_bytes(&bytes).expect("flat composite decode");
+    assert_eq!(back, v);
+}
+
+#[test]
+fn flat_sparse_projection_from_bytes_only() {
+    let src = ProjSource { typ: 0x11, flags: 0x22, a: 0x03040506, b: 0x10203040, c: 0x50607080 };
+    let sparse = ProjSparse { typ: src.typ, c: src.c };
+    let mut w = Writer::new();
+    src.flat_encode(&mut w).expect("encode source");
+    let src_bytes = w.into_bytes();
+    let sparse_back = ProjSparse::from_bytes(&src_bytes).expect("sparse from_bytes");
+    assert_eq!(sparse_back.typ, src.typ);
+    assert_eq!(sparse_back.c, src.c);
+    assert_eq!(ProjSparse::MIN_LEN, 14);
+}
+
+#[test]
+fn flat_rest_bytes_roundtrip() {
+    let payload = Bytes::copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+    let v = FlatWithRestBytes { version: 0x01, payload: payload.clone() };
+    let mut w = Writer::new();
+    v.flat_encode(&mut w).expect("flat encode rest-bytes");
+    let bytes = w.into_bytes();
+    let mut r = Reader::new(&bytes);
+    let back = FlatWithRestBytes::flat_decode(&mut r).expect("flat decode rest-bytes");
+    assert_eq!(back.version, v.version);
+    assert_eq!(back.payload, payload);
+}
+
+#[test]
+fn flat_shuffled_projection_to_bytes_matches_source_offsets() {
+    // c(10..14)=0x50607080, a(2..6)=0x03040506, typ(0)=0x11; дыры flags/b — 0.
+    let src = ProjSource { typ: 0x11, flags: 0x22, a: 0x03040506, b: 0x10203040, c: 0x50607080 };
+    let shuffled = ProjShuffled { c: src.c, a: src.a, typ: src.typ };
+    let bytes = shuffled.to_bytes();
+    assert_eq!(bytes.len(), ProjShuffled::MIN_LEN);
+    assert_eq!(bytes[0], 0x11);
+    assert_eq!(bytes[1], 0x00, "flags gap must be zero");
+    assert_eq!(&bytes[2..6], &src.a.to_le_bytes());
+    assert_eq!(&bytes[6..10], &[0u8; 4], "b gap must be zero");
+    assert_eq!(&bytes[10..14], &src.c.to_le_bytes());
+    let back = ProjShuffled::from_bytes(&bytes).expect("shuffled from_bytes");
+    assert_eq!(back, shuffled);
+}
+
+#[test]
+fn flat_sparse_projection_to_bytes_zeros_in_gaps() {
+    let src = ProjSource { typ: 0x11, flags: 0x22, a: 0x03040506, b: 0x10203040, c: 0x50607080 };
+    let sparse = ProjSparse { typ: src.typ, c: src.c };
+    let bytes = sparse.to_bytes();
+    // typ на 0, c на 10..14; байты 1..10 — нули (невыбранные поля).
+    let expected = [0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x70, 0x60, 0x50];
+    assert_eq!(bytes, expected);
+    assert_eq!(bytes.len(), ProjSparse::MIN_LEN);
+    let back = ProjSparse::from_bytes(&bytes).expect("sparse from_bytes");
+    assert_eq!(back, sparse);
+}
+
+#[test]
+fn flat_prefix_projection_to_bytes_and_from_bytes() {
+    let src = ProjSource { typ: 0x11, flags: 0x22, a: 0x03040506, b: 0x10203040, c: 0x50607080 };
+    let prefix = ProjPrefix { typ: src.typ, flags: src.flags, a: src.a };
+    let bytes = prefix.to_bytes();
+    assert_eq!(bytes.len(), ProjPrefix::MIN_LEN);
+    let mut w = Writer::new();
+    src.flat_encode(&mut w).expect("encode source");
+    let src_bytes = w.into_bytes();
+    assert_eq!(&bytes[..], &src_bytes.as_ref()[..ProjPrefix::MIN_LEN]);
+    let back = ProjPrefix::from_bytes(&bytes).expect("prefix from_bytes");
+    assert_eq!(back, prefix);
 }

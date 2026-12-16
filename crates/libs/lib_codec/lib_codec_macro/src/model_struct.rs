@@ -7,9 +7,12 @@ use syn::{parse_quote, spanned::Spanned, DataStruct, DeriveInput, Error, Ident, 
 use crate::attrs::{CodecFormat, FieldAttrs, ModelAttrs};
 use crate::common::{krate, marker_mod_ident, mentions_param, to_snake};
 use crate::fields::{constraint_expr, FieldSet};
-use crate::{flat, hooks, projection, tests_gen, view};
+use crate::{flat, flat_projection, hooks, projection, tests_gen, view};
 
 pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataStruct) -> Result<TokenStream2> {
+    if model.codec == Some(CodecFormat::Flat) && model.of.is_some() {
+        return flat_projection::expand(input, model, data);
+    }
     if model.of.is_some() {
         return projection::expand(input, model, data);
     }

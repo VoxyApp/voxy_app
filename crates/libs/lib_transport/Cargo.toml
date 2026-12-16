@@ -47,6 +47,7 @@ workspace = true
 
 [dependencies]
 # -- My libs
+lib_codec = { path = "../lib_codec" }
 lib_protocol = { workspace = true, features = [
     "types",
     "envelope",
@@ -104,3 +105,7 @@ getrandom_04 = { package = "getrandom", version = "0.4", features = [
     "wasm_js",
 ] }
 futures-util = "0.3.34"
+
+[[bench]]
+name = "datagram_header_codec"
+harness = false

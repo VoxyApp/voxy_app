@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 pub mod fragmentation;
 pub mod header;
+pub mod header_codec;
 pub mod jitter;
 pub mod packet;
 pub mod receiver;
@@ -19,6 +20,7 @@ pub mod bus;
 
 pub use fragmentation::FragmentAssembler;
 pub use header::{DATAGRAM_HEADER_SIZE, DatagramHeader, MAX_PAYLOAD_SIZE};
+pub use header_codec::{DatagramHeaderFlat, DatagramRouteFlat, DatagramWireFlat};
 pub use packet::ReceivedDatagram;
 pub use receiver::DatagramReceiver;
 pub use sender::DatagramSender;

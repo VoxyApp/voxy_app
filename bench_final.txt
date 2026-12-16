@@ -1,0 +1,224 @@
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   C:\Users\green\projects\voxy_app\crates\libs\lib_thread\Cargo.toml
+workspace: C:\Users\green\projects\voxy_app\Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   C:\Users\green\projects\voxy_app\crates\libs\vibraudio\crates\libs\vibraudio-thread\Cargo.toml
+workspace: C:\Users\green\projects\voxy_app\Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   C:\Users\green\projects\voxy_app\crates\libs\vibraudio\crates\libs\vibraudio-web\Cargo.toml
+workspace: C:\Users\green\projects\voxy_app\Cargo.toml
+warning: profiles for the non root package will be ignored, specify profiles at the workspace root:
+package:   C:\Users\green\projects\voxy_app\crates\libs\vibraudio\crates\libs\vibraudio-wasapi\Cargo.toml
+workspace: C:\Users\green\projects\voxy_app\Cargo.toml
+warning: crates\libs\lib_token\Cargo.toml: unused manifest key: bench.0.features
+warning: `lib_token` (manifest) generated 1 warning
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling serde_core v1.0.229
+   Compiling zeroize v1.9.2
+   Compiling windows-link v0.2.1
+   Compiling cpufeatures v0.2.17
+   Compiling zerofrom v0.1.8
+   Compiling stable_deref_trait v1.2.1
+   Compiling subtle v2.6.1
+   Compiling once_cell v1.21.4
+   Compiling pin-project-lite v0.2.19
+   Compiling smallvec v1.16.6
+   Compiling getrandom v0.2.17
+   Compiling rand_core v0.10.1
+   Compiling cpufeatures v0.3.1
+   Compiling opaque-debug v0.3.1
+   Compiling yoke v0.8.4
+   Compiling num-traits v0.2.19
+   Compiling windows-sys v0.61.2
+   Compiling derive_more v1.0.0
+   Compiling rand_core v0.6.4
+   Compiling tracing-core v0.1.36
+   Compiling futures-core v0.3.34
+   Compiling getrandom v0.4.4
+   Compiling chacha20 v0.10.2
+   Compiling writeable v0.6.4
+   Compiling zerovec v0.11.9
+   Compiling utf_types v1.0.0
+   Compiling regex-syntax v0.8.12
+   Compiling litemap v0.8.3
+   Compiling zerotrie v0.2.5
+   Compiling rand v0.10.4
+   Compiling equivalent v1.0.3
+   Compiling utf8_iter v1.1.0
+   Compiling log v0.4.35
+   Compiling tracing v0.1.44
+   Compiling futures-task v0.3.34
+   Compiling hashbrown v0.17.2
+   Compiling slab v0.4.12
+   Compiling signature v2.2.0
+   Compiling constant_time_eq v0.6.2
+   Compiling rmp v0.8.15
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling futures-util v0.3.34
+   Compiling data-encoding v2.11.1
+   Compiling generic-array v0.14.7
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling arrayvec v0.7.9
+   Compiling base58 v0.2.0
+   Compiling thiserror v2.0.21
+   Compiling blake3 v1.8.9
+   Compiling winapi v0.3.9
+   Compiling icu_properties_data v2.4.0
+   Compiling indexmap v2.14.2
+   Compiling crypto-common v0.1.7
+   Compiling inout v0.1.4
+   Compiling universal-hash v0.5.1
+   Compiling block-buffer v0.10.4
+   Compiling cipher v0.4.4
+   Compiling digest v0.10.7
+   Compiling polyval v0.6.2
+   Compiling aead v0.5.2
+   Compiling regex-automata v0.4.19
+   Compiling chacha20 v0.9.1
+   Compiling sha2 v0.10.9
+   Compiling curve25519-dalek v4.1.3
+   Compiling aes v0.8.4
+   Compiling icu_provider v2.4.0
+   Compiling serde v1.0.229
+   Compiling uuid v1.29.3
+   Compiling ctr v0.9.2
+   Compiling ghash v0.5.1
+   Compiling poly1305 v0.8.0
+   Compiling rustls-pki-types v1.16.0
+   Compiling grapple_utils v0.2.0
+   Compiling aes-gcm v0.10.3
+   Compiling bytes v1.12.2
+   Compiling ed25519 v2.2.3
+   Compiling chacha20poly1305 v0.10.1
+   Compiling rmp-serde v1.3.1
+   Compiling chrono v0.4.45
+   Compiling ed25519-dalek v2.2.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling scopeguard v1.2.0
+   Compiling hex v0.4.3
+   Compiling lazy_static v1.5.1
+   Compiling lib_sqlx_core v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_sqlx\lib_sqlx_core)
+   Compiling untrusted v0.9.0
+   Compiling zerocopy v0.8.66
+   Compiling sharded-slab v0.1.7
+   Compiling lock_api v0.5.0
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling serde_bytes v0.11.19
+   Compiling nu-ansi-term v0.50.3
+   Compiling tokio v1.54.1
+   Compiling lib_codec_core v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_codec\lib_codec_core)
+   Compiling tracing-log v0.2.0
+   Compiling aws-lc-sys v0.47.0
+   Compiling parking_lot_core v0.10.0
+   Compiling lib_codec v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_codec)
+   Compiling thread_local v1.1.10
+   Compiling lib_sqlx v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_sqlx)
+   Compiling parking_lot v0.13.0
+   Compiling zmij v1.0.23
+   Compiling winapi-util v0.1.11
+   Compiling deranged v0.5.9
+   Compiling pointers v0.4.0
+   Compiling aws-lc-rs v1.19.0
+   Compiling memchr v2.8.4
+   Compiling itoa v1.0.19
+   Compiling anstyle v1.0.15
+   Compiling matchers v0.2.0
+   Compiling ciborium-io v0.2.2
+   Compiling powerfmt v0.2.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling idna_adapter v1.2.2
+   Compiling crossfire-utils v0.1.1
+   Compiling percent-encoding v2.3.2
+   Compiling clap_lex v1.1.2
+   Compiling num-conv v0.2.2
+   Compiling either v1.19.0
+   Compiling time-core v0.1.9
+   Compiling clap_builder v4.6.10
+   Compiling form_urlencoded v1.2.3
+   Compiling serde_json v1.0.157
+   Compiling itertools v0.13.0
+   Compiling crossfire v3.1.23
+   Compiling idna v1.1.0
+   Compiling same-file v1.0.6
+   Compiling time v0.3.55
+   Compiling base64 v0.23.1
+   Compiling lib_thread v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_thread)
+   Compiling rustls-webpki v0.103.17
+   Compiling cast v0.3.0
+   Compiling yasna v0.6.0
+   Compiling tinytemplate v1.2.1
+   Compiling pem v4.0.0
+   Compiling url v2.5.9
+   Compiling rustls v0.23.48
+   Compiling clap v4.6.10
+   Compiling criterion-plot v0.8.2
+   Compiling walkdir v2.5.1
+   Compiling lib_utils v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_utils)
+   Compiling alloca v0.4.0
+   Compiling half v2.7.1
+   Compiling ring v0.17.14
+   Compiling lib_crypto v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_crypto)
+   Compiling regex v1.13.2
+   Compiling rustls-pemfile v2.2.0
+   Compiling ciborium-ll v0.2.2
+   Compiling page_size v0.6.0
+   Compiling lib_protocol v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_protocol)
+   Compiling ciborium v0.2.2
+   Compiling anes v0.1.6
+   Compiling oorandom v11.1.5
+   Compiling rustc-hash v2.1.4
+   Compiling anyhow v1.0.105
+   Compiling criterion v0.8.2
+   Compiling rcgen v0.14.11
+   Compiling lib_bus v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_bus)
+   Compiling lib_models v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_models)
+   Compiling lib_transport v0.1.0 (C:\Users\green\projects\voxy_app\crates\libs\lib_transport)
+    Finished `bench` profile [optimized] target(s) in 1m 09s
+     Running benches\datagram_header_codec.rs (target\release\build\lib_transport/1207860a4c59faae\out\datagram_header_codec-1207860a4c59faae.exe)
+Benchmarking datagram_header_manual_encode
+Benchmarking datagram_header_manual_encode: Warming up for 3.0000 s
+Benchmarking datagram_header_manual_encode: Collecting 20 samples in estimated 5.0000 s (1.6B iterations)
+Benchmarking datagram_header_manual_encode: Analyzing
+datagram_header_manual_encode
+                        time:   [3.0036 ns 3.0174 ns 3.0328 ns]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+
+Benchmarking datagram_header_projection_encode
+Benchmarking datagram_header_projection_encode: Warming up for 3.0000 s
+Benchmarking datagram_header_projection_encode: Collecting 20 samples in estimated 5.0000 s (45M iterations)
+Benchmarking datagram_header_projection_encode: Analyzing
+datagram_header_projection_encode
+                        time:   [109.68 ns 109.96 ns 110.27 ns]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high severe
+
+Benchmarking datagram_header_manual_decode
+Benchmarking datagram_header_manual_decode: Warming up for 3.0000 s
+Benchmarking datagram_header_manual_decode: Collecting 20 samples in estimated 5.0000 s (761M iterations)
+Benchmarking datagram_header_manual_decode: Analyzing
+datagram_header_manual_decode
+                        time:   [6.5645 ns 6.5759 ns 6.5908 ns]
+
+Benchmarking datagram_header_projection_decode
+Benchmarking datagram_header_projection_decode: Warming up for 3.0000 s
+Benchmarking datagram_header_projection_decode: Collecting 20 samples in estimated 5.0000 s (93M iterations)
+Benchmarking datagram_header_projection_decode: Analyzing
+datagram_header_projection_decode
+                        time:   [53.642 ns 54.503 ns 55.597 ns]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+
+Benchmarking datagram_wire_encode_header_plus_payload
+Benchmarking datagram_wire_encode_header_plus_payload: Warming up for 3.0000 s
+Benchmarking datagram_wire_encode_header_plus_payload: Collecting 20 samples in estimated 5.0000 s (43M iterations)
+Benchmarking datagram_wire_encode_header_plus_payload: Analyzing
+datagram_wire_encode_header_plus_payload
+                        time:   [116.41 ns 118.41 ns 121.51 ns]
+Found 3 outliers among 20 measurements (15.00%)
+  3 (15.00%) high severe
+

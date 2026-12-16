@@ -31,6 +31,13 @@ pub trait FlatModel {
     const LEN: usize;
 }
 
+/// Стековое кодирование/декодирование фиксированной ширины напрямую в `[u8; N]`,
+/// без `Reader`/`Writer` и без аллокаций. `N` обязан совпадать с `FlatModel::LEN`.
+pub trait FixedFlat<const N: usize>: Sized {
+    fn encode_fixed(&self, dst: &mut [u8; N]);
+    fn decode_fixed(src: &[u8; N]) -> WireResult<Self>;
+}
+
 /// Явный адаптер поля (`#[messagepack(with = Codec)]`), в духе `serde_with`.
 /// Это тип, а не строка: разрешается при компиляции.
 pub trait FieldCodec<T> {
@@ -76,6 +83,20 @@ pub struct VariantSchema {
 
 pub trait WireModel {
     const SCHEMA: Schema;
+}
+
+/// Поле flat-источника: позиция, тип и flat-декодер (для flat-проекций).
+/// Генерируется `#[codec(flat)]` источника в `__mp_fields_<имя>`; проекции
+/// ссылаются на него через компилятор.
+pub trait FlatSourceField {
+    const POS: usize;
+    /// Смещение поля от начала flat-кадра (сумма ширин предыдущих полей источника).
+    const OFFSET: usize;
+    /// Ширина поля в flat-кадре (0 для variable-width, напр. raw payload / `#[codec(rest)]`).
+    const LEN: usize;
+    type Ty;
+    fn flat_decode(r: &mut Reader<'_>) -> WireResult<Self::Ty>;
+    fn flat_encode(value: &Self::Ty, w: &mut Writer) -> WireResult<()>;
 }
 
 /// Поле схемы-источника: позиция, тип и декодер с адаптером источника.

@@ -238,4 +238,14 @@ impl Writer {
     pub fn write_bool_flat(&mut self, v: bool) {
         self.put1(if v { 1 } else { 0 });
     }
+
+    #[inline]
+    pub fn write_f32_flat(&mut self, v: f32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn write_f64_flat(&mut self, v: f64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
 }
