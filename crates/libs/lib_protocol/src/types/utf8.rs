@@ -182,7 +182,7 @@ mod tests {
     fn serde_binary_roundtrip_and_validation() {
         let text = Utf8Bytes::from_static("hello 世界");
         let encoded = rmp_serde::to_vec(&text).unwrap();
-        // MessagePack bin8, not a string or an array of integers.
+        // Codec bin8, not a string or an array of integers.
         assert_eq!(encoded[0], 0xc4);
         let decoded: Utf8Bytes = rmp_serde::from_slice(&encoded).unwrap();
         assert_eq!(decoded, text);

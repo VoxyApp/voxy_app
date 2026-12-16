@@ -2,7 +2,7 @@
 //!
 //! Both `Sha256Hash` and `Blake3Hash` are 32-byte fixed-size values with:
 //! - constant-time comparison (`ct_eq`)
-//! - serde support (hex for JSON, raw bytes for MessagePack)
+//! - serde support (hex for JSON, raw bytes for Codec)
 //! - `from_secret` / `verify` for HMAC-style usage
 
 mod bench;

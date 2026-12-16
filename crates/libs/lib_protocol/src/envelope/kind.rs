@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Сырой u16 kind в `Envelope`.
 ///
 /// `#[repr(transparent)]` — layout совпадает с `u16`. Wire-размер зависит от
-/// MessagePack-тега: fixint (1 байт) для команд 0..=127, uint8 (2 байта) для
+/// Codec-тега: fixint (1 байт) для команд 0..=127, uint8 (2 байта) для
 /// команд 128..=255 и событий 0..=127, uint16 (3 байта) для событий 128..=255.
 ///
 /// Раскладка:

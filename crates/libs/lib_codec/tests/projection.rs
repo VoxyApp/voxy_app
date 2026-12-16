@@ -1,7 +1,7 @@
 use bytes::Bytes;
-use lib_codec::{MessagePack, WireDecode, WireErrorKind};
+use lib_codec::{Codec, WireDecode, WireErrorKind};
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 pub struct Env<T> {
     pub request_id: u64,
     pub ts: i64,
@@ -10,14 +10,14 @@ pub struct Env<T> {
     pub payload: T,
 }
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 pub struct Body {
     pub text: String,
     pub n: Vec<u8>,
 }
 
 /// Префиксная проекция: первые четыре поля.
-#[derive(Debug, Clone, Copy, PartialEq, MessagePack)]
+#[derive(Debug, Clone, Copy, PartialEq, Codec)]
 #[messagepack(of = Env)]
 pub struct Header {
     pub request_id: u64,
@@ -27,7 +27,7 @@ pub struct Header {
 }
 
 /// Разреженная проекция, порядок объявления отличается от порядка в байтах.
-#[derive(Debug, Clone, Copy, PartialEq, MessagePack)]
+#[derive(Debug, Clone, Copy, PartialEq, Codec)]
 #[messagepack(of = Env)]
 pub struct Route {
     pub kind: u16,
@@ -35,7 +35,7 @@ pub struct Route {
 }
 
 /// Полный вид с raw-payload.
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(of = Env)]
 pub struct EnvBytes {
     pub request_id: u64,

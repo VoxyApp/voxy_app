@@ -1,4 +1,4 @@
-//! IndexedDB v3 mechanics. MessagePack payloads use structured-cloned binary fields.
+//! IndexedDB v3 mechanics. Codec payloads use structured-cloned binary fields.
 //! Only safe integer metadata crosses JS numbers; requests stay in IDB callbacks.
 use super::{MAX_PAGE_BYTES, MAX_PAYLOAD_BYTES, Row};
 use js_sys::{Array, ArrayBuffer, Object, Promise, Reflect, Uint8Array};
@@ -83,7 +83,7 @@ fn encode<T: Record>(value: &T) -> Result<JsValue, String> {
 fn decode<T: Record>(value: &JsValue) -> Result<T, String> {
     T::from_js(value)
 }
-// RecoveryCursor stays String at the API boundary, but carries hex MessagePack, not JSON.
+// RecoveryCursor stays String at the API boundary, but carries hex Codec, not JSON.
 fn encode_cursor(value: &(&String, &String, &String)) -> Result<String, String> {
     use std::fmt::Write;
     let bytes = codec::encode(value).map_err(|e| e.to_string())?;

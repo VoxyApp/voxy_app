@@ -1,5 +1,5 @@
 //! # lib_protocol
-//! Единый бинарный протокол для Voxy на базе MessagePack
+//! Единый бинарный протокол для Voxy на базе Codec
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

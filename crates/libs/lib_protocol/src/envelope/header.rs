@@ -1,4 +1,4 @@
-//! Разбор `EnvelopeHeader` из MessagePack-байт.
+//! Разбор `EnvelopeHeader` из Codec-байт.
 
 use lib_utils::time::Timestamp;
 use thiserror::Error;
@@ -181,7 +181,7 @@ fn parse_optional_uuid_field(
     }
 }
 
-/// Парсинг MessagePack integer.
+/// Парсинг Codec integer.
 fn parse_integer(bytes: &[u8]) -> Result<(i64, usize), EnvelopeHeaderError> {
     if bytes.is_empty() {
         return Err(EnvelopeHeaderError::EmptyInteger);

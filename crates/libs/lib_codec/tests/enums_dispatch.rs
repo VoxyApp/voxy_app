@@ -1,10 +1,10 @@
 use bytes::Bytes;
-use lib_codec::{Dispatch, MessagePack, Reader, WireDecode, WireEncode, WireError, WireErrorKind, WireResult, Writer};
+use lib_codec::{Dispatch, Codec, Reader, WireDecode, WireEncode, WireError, WireErrorKind, WireResult, Writer};
 use serde::{Deserialize, Serialize};
 
 // ---------- enum_repr = NameMap против rmp-serde ----------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, MessagePack)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Codec)]
 #[messagepack(enum_repr = NameMap)]
 pub enum Target {
     Channel(u64),
@@ -12,7 +12,7 @@ pub enum Target {
     Guild(u8),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Codec)]
 #[messagepack(enum_repr = NameMap, test_cases = kind_cases)]
 pub enum Kind {
     Direct,
@@ -52,7 +52,7 @@ fn name_map_rejects_unknown_variant_wrong_shape_and_arity() {
 
 // ---------- dispatch по внешнему ключу ----------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, MessagePack)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Codec)]
 #[messagepack(enum_repr = NameMap)]
 pub enum Svc {
     Chat,
@@ -97,7 +97,7 @@ impl Dispatch<(u8, u16)> for Body {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 pub struct Env<T> {
     pub id: u64,
     pub service: u8,
@@ -107,7 +107,7 @@ pub struct Env<T> {
 }
 
 /// Проекция по ключу не нужна: проверяем и маршрутизацию без payload.
-#[derive(Debug, Clone, Copy, PartialEq, MessagePack)]
+#[derive(Debug, Clone, Copy, PartialEq, Codec)]
 #[messagepack(of = Env)]
 pub struct Route {
     pub id: u64,

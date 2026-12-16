@@ -1,10 +1,33 @@
-//! Разбор `#[messagepack(...)]` на модели, варианте и поле.
+//! Разбор `#[messagepack(...)]` / `#[codec(...)]` на модели, варианте и поле.
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{
-    spanned::Spanned, DeriveInput, Error, Expr, ExprCall, ExprRange, Ident, LitInt, LitStr, Path, Result, Type,
+    spanned::Spanned, DeriveInput, Error, Expr, ExprCall, ExprRange, Ident, LitInt, LitStr, Path,
+    Result, Type,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CodecFormat {
+    Mp,
+    Flat,
+}
+
+impl Default for CodecFormat {
+    fn default() -> Self {
+        CodecFormat::Mp
+    }
+}
+
+impl CodecFormat {
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "mp" => Some(CodecFormat::Mp),
+            "flat" => Some(CodecFormat::Flat),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -82,6 +105,8 @@ pub struct ModelAttrs {
     pub dispatch_key: Option<Type>,
     /// Newtype: кодируется как единственное поле (как `#[serde(transparent)]`/newtype-struct).
     pub transparent: bool,
+    /// `#[codec(mp)]` / `#[codec(flat)]` на модели; None = не указан → mp.
+    pub codec: Option<CodecFormat>,
 }
 
 /// Последний сегмент пути вида `Prefix::Name` (или просто `Name`).
@@ -112,8 +137,13 @@ impl ModelAttrs {
             context: None,
             dispatch_key: None,
             transparent: false,
+            codec: None,
         };
-        for attr in input.attrs.iter().filter(|a| a.path().is_ident("messagepack")) {
+        for attr in input
+            .attrs
+            .iter()
+            .filter(|a| a.path().is_ident("messagepack") || a.path().is_ident("codec"))
+        {
             let mut call: Option<ExprCall> = None;
             let mut on = Direction::Both;
             attr.parse_nested_meta(|meta| {
@@ -141,7 +171,11 @@ impl ModelAttrs {
                 } else if p.is_ident("dispatch_key") {
                     out.dispatch_key = Some(meta.value()?.parse()?);
                 } else if p.is_ident("test") {
-                    let mut t = TestSpec { ty: None, source: None, cases: None };
+                    let mut t = TestSpec {
+                        ty: None,
+                        source: None,
+                        cases: None,
+                    };
                     meta.parse_nested_meta(|m| {
                         if m.path.is_ident("ty") {
                             t.ty = Some(m.value()?.parse()?);
@@ -150,33 +184,58 @@ impl ModelAttrs {
                         } else if m.path.is_ident("cases") {
                             t.cases = Some(m.value()?.parse()?);
                         } else {
-                            return Err(m.error("test(ty = .., cases = ..) or test(source = .., cases = ..)"));
+                            return Err(m.error(
+                                "test(ty = .., cases = ..) or test(source = .., cases = ..)",
+                            ));
                         }
                         Ok(())
                     })?;
                     out.tests.push(t);
                 } else if p.is_ident("enum_repr") {
                     let path: Path = meta.value()?.parse()?;
-                    out.enum_repr = Some(match closed_path(&path, "EnumRepr")?.to_string().as_str() {
-                        "Integer" => Repr::Integer,
-                        "TaggedArray" => Repr::TaggedArray,
-                        "NameMap" => Repr::NameMap,
-                        "Dispatched" => Repr::Dispatched,
-                        _ => return Err(Error::new(path.span(), "EnumRepr::Integer | TaggedArray | NameMap | Dispatched")),
-                    });
+                    out.enum_repr =
+                        Some(match closed_path(&path, "EnumRepr")?.to_string().as_str() {
+                            "Integer" => Repr::Integer,
+                            "TaggedArray" => Repr::TaggedArray,
+                            "NameMap" => Repr::NameMap,
+                            "Dispatched" => Repr::Dispatched,
+                            _ => {
+                                return Err(Error::new(
+                                    path.span(),
+                                    "EnumRepr::Integer | TaggedArray | NameMap | Dispatched",
+                                ))
+                            }
+                        });
                 } else if p.is_ident("discriminant") {
                     let path: Path = meta.value()?.parse()?;
-                    out.discriminant = Some(match closed_path(&path, "Discriminant")?.to_string().as_str() {
-                        "U8" => Disc::U8,
-                        "U16" => Disc::U16,
-                        "U32" => Disc::U32,
-                        "U64" => Disc::U64,
-                        "I8" => Disc::I8,
-                        "I16" => Disc::I16,
-                        "I32" => Disc::I32,
-                        "I64" => Disc::I64,
-                        _ => return Err(Error::new(path.span(), "Discriminant::U8..U64 | I8..I64")),
-                    });
+                    out.discriminant = Some(
+                        match closed_path(&path, "Discriminant")?.to_string().as_str() {
+                            "U8" => Disc::U8,
+                            "U16" => Disc::U16,
+                            "U32" => Disc::U32,
+                            "U64" => Disc::U64,
+                            "I8" => Disc::I8,
+                            "I16" => Disc::I16,
+                            "I32" => Disc::I32,
+                            "I64" => Disc::I64,
+                            _ => {
+                                return Err(Error::new(
+                                    path.span(),
+                                    "Discriminant::U8..U64 | I8..I64",
+                                ))
+                            }
+                        },
+                    );
+                } else if p.is_ident("codec") || p.is_ident("format") {
+                    let val = meta.value()?.parse::<LitStr>()?.value();
+                    if let Some(fmt) = CodecFormat::parse_str(&val) {
+                        if out.codec.is_some() {
+                            return Err(Error::new(p.span(), "duplicate `codec` attribute"));
+                        }
+                        out.codec = Some(fmt);
+                    } else {
+                        return Err(Error::new(p.span(), "codec must be \"mp\" or \"flat\""));
+                    }
                 } else if p.is_ident("validate") {
                     match meta.value()?.parse::<Expr>()? {
                         Expr::Call(c) => call = Some(c),
@@ -199,7 +258,7 @@ impl ModelAttrs {
                         return Err(Error::new(path.span(), "on = Decode | Encode | Both"));
                     };
                 } else {
-                    return Err(meta.error("unknown messagepack attribute"));
+                    return Err(meta.error("unknown messagepack/codec attribute"));
                 }
                 Ok(())
             })?;
@@ -222,7 +281,11 @@ pub struct VariantAttrs {
 
 impl VariantAttrs {
     pub fn parse(v: &syn::Variant) -> Result<Self> {
-        let mut out = VariantAttrs { tag: None, key: None, rename: None };
+        let mut out = VariantAttrs {
+            tag: None,
+            key: None,
+            rename: None,
+        };
         for attr in v.attrs.iter().filter(|a| a.path().is_ident("messagepack")) {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("tag") {
@@ -260,16 +323,25 @@ pub struct FieldAttrs {
     pub payload: Option<(Ident, Ident)>,
     /// `input = ..` / `input = a..b` — срез входа целиком (decode-only view).
     pub input: Option<ExprRange>,
+    /// `#[codec(mp)]` / `#[codec(flat)]` на поле; None = наследует модель.
+    pub codec: Option<CodecFormat>,
 }
 
 impl FieldAttrs {
     pub fn has_constraints(&self) -> bool {
-        self.range.is_some() || self.values.is_some() || self.max_bytes.is_some() || self.max_len.is_some()
+        self.range.is_some()
+            || self.values.is_some()
+            || self.max_bytes.is_some()
+            || self.max_len.is_some()
     }
 
     pub fn parse(field: &syn::Field) -> Result<Self> {
         let mut out = FieldAttrs::default();
-        for attr in field.attrs.iter().filter(|a| a.path().is_ident("messagepack")) {
+        for attr in field
+            .attrs
+            .iter()
+            .filter(|a| a.path().is_ident("messagepack") || a.path().is_ident("codec"))
+        {
             attr.parse_nested_meta(|meta| {
                 let p = &meta.path;
                 if p.is_ident("default") {
@@ -285,12 +357,22 @@ impl FieldAttrs {
                 } else if p.is_ident("range") {
                     match meta.value()?.parse::<Expr>()? {
                         Expr::Range(r) => out.range = Some(r),
-                        other => return Err(Error::new(other.span(), "range expects a Rust range, e.g. 1..=100")),
+                        other => {
+                            return Err(Error::new(
+                                other.span(),
+                                "range expects a Rust range, e.g. 1..=100",
+                            ))
+                        }
                     }
                 } else if p.is_ident("input") {
                     match meta.value()?.parse::<Expr>()? {
                         Expr::Range(r) => out.input = Some(r),
-                        other => return Err(Error::new(other.span(), "input expects a range: `..` or `a..b`")),
+                        other => {
+                            return Err(Error::new(
+                                other.span(),
+                                "input expects a range: `..` or `a..b`",
+                            ))
+                        }
                     }
                 } else if p.is_ident("values") {
                     out.values = Some(meta.value()?.parse()?);
@@ -312,10 +394,26 @@ impl FieldAttrs {
                     })?;
                     match (a, b) {
                         (Some(a), Some(b)) => out.payload = Some((a, b)),
-                        _ => return Err(meta.error("payload(service = field, kind = field) needs both keys")),
+                        _ => {
+                            return Err(meta
+                                .error("payload(service = field, kind = field) needs both keys"))
+                        }
+                    }
+                } else if p.is_ident("codec") || p.is_ident("format") {
+                    let val = meta.value()?.parse::<LitStr>()?.value();
+                    if let Some(fmt) = CodecFormat::parse_str(&val) {
+                        if out.codec.is_some() {
+                            return Err(Error::new(
+                                p.span(),
+                                "duplicate `codec` attribute on field",
+                            ));
+                        }
+                        out.codec = Some(fmt);
+                    } else {
+                        return Err(Error::new(p.span(), "codec must be \"mp\" or \"flat\""));
                     }
                 } else {
-                    return Err(meta.error("unknown messagepack field attribute"));
+                    return Err(meta.error("unknown messagepack/codec field attribute"));
                 }
                 Ok(())
             })?;

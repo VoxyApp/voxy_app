@@ -2,7 +2,7 @@
 //!
 //! Живёт между запросами в URL как `packed=<base64url(encrypted)>`.
 //! Stateless: никаких БД-записей. Целостность защищена:
-//! - `StateCrypto` шифрует MessagePack-представление (AES-GCM / ChaCha20).
+//! - `StateCrypto` шифрует Codec-представление (AES-GCM / ChaCha20).
 //! - `cookie_hash` связывает state с cookie `auth_secret`, которая
 //!   генерируется на первом `/authorize` и живёт 10 минут.
 //! - `rnd_nonce` делает каждый packed-блоб уникальным.

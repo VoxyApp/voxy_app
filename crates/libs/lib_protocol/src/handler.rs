@@ -17,7 +17,7 @@ impl Role for ClientRole {}
 /// Handler for typed messages that are wrapped in Envelope
 ///
 /// Use this for: Control, Chat, File, Notification, Presence, etc.
-/// Messages are automatically deserialized from MessagePack.
+/// Messages are automatically deserialized from Codec.
 pub trait Handler: Sized + Send + 'static {
     type Error: std::error::Error + Send;
     type Message: Send;
@@ -107,7 +107,7 @@ pub trait Handler: Sized + Send + 'static {
 /// Sync Handler for typed messages that are wrapped in Envelope
 ///
 /// Use this for: Control, Chat, File, Notification, Presence, etc.
-/// Messages are automatically deserialized from MessagePack.
+/// Messages are automatically deserialized from Codec.
 pub trait HandlerSync: Sized + Send + 'static {
     type Error: std::error::Error + Send;
     type Message: Send;

@@ -1,7 +1,7 @@
 //! Оракул на реальных протокольных типах: `lib_codec` ↔ текущий serde/rmp-путь.
 
 use bytes::Bytes;
-use lib_codec::MessagePack;
+use lib_codec::Codec;
 use lib_protocol::codec_adapters::TimestampMicros;
 use lib_protocol::envelope::EnvelopeHeader;
 use lib_protocol::identifiers::{IdUuid, MessageId, UserId};
@@ -9,7 +9,7 @@ use lib_protocol::types::Utf8Bytes;
 use lib_utils::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Codec)]
 #[messagepack(name = "chat_message", version = 1, test_cases = cases)]
 struct ChatMessageShadow {
     id: MessageId,
@@ -97,7 +97,7 @@ fn handwritten_header_parser_tag_audit() {
 
 mod envelope_oracle {
     use bytes::Bytes;
-    use lib_codec::MessagePack;
+    use lib_codec::Codec;
     use lib_protocol::envelope::wire::{
         Keyed, WireEnvelope, WireEnvelopeBytes, WireHeader, WireRoute,
     };
@@ -105,7 +105,7 @@ mod envelope_oracle {
     use lib_protocol::identifiers::{IdUuid, RequestId};
     use lib_utils::time::Timestamp;
 
-    #[derive(Debug, Clone, PartialEq, MessagePack)]
+    #[derive(Debug, Clone, PartialEq, Codec)]
     struct Payload {
         n: u64,
         s: String,

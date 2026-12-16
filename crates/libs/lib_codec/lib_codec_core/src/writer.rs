@@ -1,6 +1,6 @@
 use bytes::{Bytes, BytesMut};
 
-/// Писатель MessagePack. Всегда выбирает минимальную форму.
+/// Писатель Codec. Всегда выбирает минимальную форму.
 ///
 /// Горячий путь: все методы `#[inline]`, а тег и данные записываются одним
 /// `extend_from_slice` (одна проверка ёмкости, один memcpy константного размера),
@@ -186,7 +186,7 @@ impl Writer {
         self.buf.extend_from_slice(b);
     }
 
-    /// Вставляет уже закодированное MessagePack-значение как есть (без bin-обёртки).
+    /// Вставляет уже закодированное Codec-значение как есть (без bin-обёртки).
     #[inline]
     pub fn write_raw_value(&mut self, encoded: &[u8]) {
         self.buf.extend_from_slice(encoded);

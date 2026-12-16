@@ -1,4 +1,4 @@
-//! Кодек для MessagePack с поддержкой streaming
+//! Кодек для Codec с поддержкой streaming
 
 use bytes::{BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};

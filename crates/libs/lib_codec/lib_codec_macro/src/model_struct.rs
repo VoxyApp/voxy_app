@@ -1,4 +1,4 @@
-//! `#[derive(MessagePack)]` для структур.
+//! `#[derive(Codec)]` для структур.
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;

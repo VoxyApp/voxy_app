@@ -15,7 +15,7 @@ pub trait StreamKind {
 }
 
 /// Wire-level stream kind discriminant.
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -61,7 +61,7 @@ impl std::fmt::Display for Kind {
 }
 
 /// A stream requested during the gateway handshake.
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WantedStream {
@@ -79,7 +79,7 @@ impl From<Kind> for WantedStream {
 }
 
 /// A stream opened by the server during the gateway handshake.
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenedStream {

@@ -11,7 +11,7 @@ impl ResumeHash {
     }
 }
 
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn secret_serde_roundtrip_binary() {
-        // MessagePack: Secret32 сериализуется как bin8(32), ResumeSecret — как newtype,
+        // Codec: Secret32 сериализуется как bin8(32), ResumeSecret — как newtype,
         // то есть тот же bin8(32) на проводе.
         let secret = ResumeSecret::generate().unwrap();
         let bytes = rmp_serde::to_vec(&secret).unwrap();

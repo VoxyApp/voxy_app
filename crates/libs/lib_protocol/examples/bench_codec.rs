@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
-use lib_codec::MessagePack;
+use lib_codec::Codec;
 use lib_protocol::codec_adapters::TimestampMicros;
 use lib_protocol::envelope::wire::{Keyed, WireEnvelope, WireEnvelopeBytes, WireHeader, WireRoute};
 use lib_protocol::envelope::{Envelope, EnvelopeHeader, EnvelopeKind, ServiceKind};
@@ -13,7 +13,7 @@ use lib_protocol::types::Utf8Bytes;
 use lib_utils::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Codec)]
 struct ChatMessage {
     id: MessageId,
     user_id: UserId,
@@ -24,7 +24,7 @@ struct ChatMessage {
     reply_to: Option<MessageId>,
 }
 
-#[derive(Debug, Clone, MessagePack)]
+#[derive(Debug, Clone, Codec)]
 struct Payload {
     n: u64,
     s: String,

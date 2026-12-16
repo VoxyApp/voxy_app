@@ -4,13 +4,13 @@
 //! декодирующие проекции той же схемы, `WireEnvelopeBytes` — полный вид с raw-payload.
 //! Раскладка байт совпадает с текущей (`Envelope` через serde и `EnvelopeHeader::from_bytes`).
 
-use lib_codec::MessagePack;
+use lib_codec::Codec;
 use lib_utils::time::Timestamp;
 
 use super::{kind::EnvelopeKind, ServiceKind};
 use crate::{codec_adapters::TimestampMicros, identifiers::RequestId};
 
-#[derive(Debug, Clone, MessagePack)]
+#[derive(Debug, Clone, Codec)]
 #[messagepack(name = "envelope", version = 1)]
 pub struct WireEnvelope<T> {
     pub request_id: RequestId,
@@ -24,7 +24,7 @@ pub struct WireEnvelope<T> {
 }
 
 /// Префиксная проекция: пять полей до payload.
-#[derive(Debug, Clone, Copy, MessagePack)]
+#[derive(Debug, Clone, Copy, Codec)]
 #[messagepack(of = WireEnvelope)]
 pub struct WireHeader {
     pub request_id: RequestId,
@@ -35,15 +35,15 @@ pub struct WireHeader {
 }
 
 /// Разреженная проекция для роутинга.
-#[derive(Debug, Clone, Copy, MessagePack)]
+#[derive(Debug, Clone, Copy, Codec)]
 #[messagepack(of = WireEnvelope)]
 pub struct WireRoute {
     pub kind: EnvelopeKind,
     pub request_id: RequestId,
 }
 
-/// Полный вид: payload — закодированное MessagePack-значение, делящее буфер кадра.
-#[derive(Debug, Clone, MessagePack)]
+/// Полный вид: payload — закодированное Codec-значение, делящее буфер кадра.
+#[derive(Debug, Clone, Codec)]
 #[messagepack(of = WireEnvelope)]
 pub struct WireEnvelopeBytes {
     pub request_id: RequestId,

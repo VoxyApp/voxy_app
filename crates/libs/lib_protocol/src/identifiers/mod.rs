@@ -175,7 +175,7 @@ macro_rules! id_type {
                         // Для JSON и других человеко-читаемых форматов
                         serializer.serialize_str(&self.to_string())
                     } else {
-                        // Для бинарных форматов (MessagePack, etc.)
+                        // Для бинарных форматов (Codec, etc.)
                         serializer.serialize_bytes(&self.as_bytes())
                     }
                 }
@@ -195,7 +195,7 @@ macro_rules! id_type {
                             formatter.write_str("UUID as string or 16 bytes")
                         }
 
-                        // Для бинарных форматов (MessagePack)
+                        // Для бинарных форматов (Codec)
                         fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
                         where
                             E: serde::de::Error,
@@ -355,7 +355,7 @@ impl TokenId {
     }
 }
 
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Hash)]
 #[repr(transparent)]
 pub struct TenantId {
@@ -429,7 +429,7 @@ impl fmt::Display for TenantId {
     }
 }
 
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConnectionId(UserId, SessionId);
@@ -468,7 +468,7 @@ impl std::fmt::Debug for ConnectionId {
     }
 }
 
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[messagepack(transparent)]
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -546,10 +546,10 @@ mod tests {
     fn test_id_serialization_binary() {
         let id = UserId::now_v7();
 
-        // Сериализуем в MessagePack
+        // Сериализуем в Codec
         let bytes = to_vec(&id).unwrap();
 
-        println!("MessagePack bytes: {:02x?}", bytes);
+        println!("Codec bytes: {:02x?}", bytes);
 
         // Проверяем что это bin8 или bin16
         assert!(

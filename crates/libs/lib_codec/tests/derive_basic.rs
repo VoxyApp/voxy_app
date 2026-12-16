@@ -1,7 +1,7 @@
 use bytes::Bytes;
-use lib_codec::{MessagePack, ValidationError, WireModel};
+use lib_codec::{Codec, ValidationError, WireModel};
 
-#[derive(Debug, Clone, Default, PartialEq, MessagePack)]
+#[derive(Debug, Clone, Default, PartialEq, Codec)]
 pub struct Basic {
     pub a: u8,
     pub b: i64,
@@ -24,7 +24,7 @@ fn basic_cases() -> Vec<Basic> {
     }]
 }
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(test_cases = ranged_cases, name = "ranged", version = 3)]
 pub struct Ranged {
     #[messagepack(range = 1..=100)]
@@ -51,7 +51,7 @@ fn validate_period(start: &u64, end: &u64) -> Result<(), PeriodError> {
     if start > end { Err(PeriodError) } else { Ok(()) }
 }
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(validate = validate_period(start, end), test_cases = period_cases)]
 pub struct Period {
     pub start: u64,
@@ -134,7 +134,7 @@ fn encode_into_appends_without_clearing() {
 }
 
 // Регрессия: при `ignore_extra` лишние значения пропускаются ПОСЛЕ чтения известных полей.
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(ignore_extra)]
 struct Evolving {
     a: u8,
@@ -153,11 +153,11 @@ fn ignore_extra_reads_known_fields_first_then_skips_unknown_future_fields() {
 }
 
 // `transparent`: newtype кодируется как внутреннее значение (как у serde).
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, MessagePack)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, Codec)]
 #[messagepack(transparent)]
 struct Ssrc(u32);
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, MessagePack)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Codec)]
 struct Identity(Ssrc, u16);
 
 #[test]

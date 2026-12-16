@@ -2,10 +2,10 @@
 //! `rmp-serde`, и читать его вывод. Плюс codec-level self-test с литеральными байтами.
 
 use bytes::Bytes;
-use lib_codec::MessagePack;
+use lib_codec::Codec;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Codec)]
 struct Shadow {
     u8_: u8,
     u16_: u16,
@@ -92,7 +92,7 @@ fn options_flags_and_nesting() {
 
 // ---- codec-level self-test: ожидаемые байты написаны литерально, не из генератора ----
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 struct Golden {
     id: u64,
     delta: i32,

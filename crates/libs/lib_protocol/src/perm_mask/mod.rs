@@ -46,7 +46,7 @@ pub use activity::ActivityView;
 /// 128-битная маска разрешений
 ///
 /// Хранится как u128 для эффективных битовых операций.
-/// Сериализуется как 16 байт для MessagePack и как число для JSON.
+/// Сериализуется как 16 байт для Codec и как число для JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PermMask(pub u128);
 
@@ -241,7 +241,7 @@ impl Serialize for PermMask {
             // Для JSON - hex строка из LE байт
             serializer.serialize_str(&hex::encode(self.to_bytes())) // ← LE!
         } else {
-            // Для MessagePack - как 16 байт LE
+            // Для Codec - как 16 байт LE
             serializer.serialize_bytes(&self.to_bytes())
         }
     }
@@ -430,9 +430,9 @@ mod tests {
     fn test_serialization_messagepack() {
         let mask = PermMask::from_bits(0xDEADBEEFDEADBEEF);
 
-        // Сериализуем в MessagePack
+        // Сериализуем в Codec
         let bytes = to_vec(&mask).unwrap();
-        println!("MessagePack bytes: {:02x?}", bytes);
+        println!("Codec bytes: {:02x?}", bytes);
 
         // Проверяем что это bin8 (0xC4) с длиной 16
         assert_eq!(bytes[0], 0xC4, "Should be bin8 type");

@@ -1,12 +1,12 @@
 use crate::error::WireResult;
 use crate::{Reader, Writer};
 
-/// Кодирование значения в MessagePack.
+/// Кодирование значения в Codec.
 pub trait WireEncode {
     fn encode_wire(&self, w: &mut Writer) -> WireResult<()>;
 }
 
-/// Декодирование значения из MessagePack.
+/// Декодирование значения из Codec.
 pub trait WireDecode: Sized {
     /// `false` у частичных проекций: `decode` не требует конца буфера
     /// (проверка непрочитанного суффикса — не гарантия проекции).

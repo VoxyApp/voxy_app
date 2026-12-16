@@ -246,7 +246,7 @@ impl Serialize for UserDataMask {
                 serializer.serialize_str(&format!("0x{:04x}", self.0))
             }
         } else {
-            // Для бинарных форматов (MessagePack) - 2 байта
+            // Для бинарных форматов (Codec) - 2 байта
             serializer.serialize_bytes(&self.to_le_bytes())
         }
     }
@@ -266,7 +266,7 @@ impl<'de> Deserialize<'de> for UserDataMask {
                 formatter.write_str("16-bit permission mask as number, hex string, or 2 bytes")
             }
 
-            // Для бинарных форматов (MessagePack)
+            // Для бинарных форматов (Codec)
             fn visit_bytes<E>(self, v: &[u8]) -> Result<UserDataMask, E>
             where
                 E: serde::de::Error,
@@ -478,7 +478,7 @@ mod tests {
         let mask = UserDataMask::NAME | UserDataMask::EMAIL;
 
         let bytes = to_vec(&mask).unwrap();
-        println!("MessagePack bytes: {:02x?}", bytes);
+        println!("Codec bytes: {:02x?}", bytes);
 
         assert_eq!(bytes[0], 0xC4, "bin8 type");
         assert_eq!(bytes[1], 2, "2 bytes");

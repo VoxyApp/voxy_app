@@ -1,7 +1,7 @@
 use lib_sqlx::{AsDb, FromDb};
 use serde::{Deserialize, Serialize};
 
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[messagepack(transparent)]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[repr(transparent)]

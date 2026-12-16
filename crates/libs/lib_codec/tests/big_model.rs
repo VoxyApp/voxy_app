@@ -4,7 +4,7 @@
 
 use bytes::Bytes;
 use lib_codec::{
-    Dispatch, FieldCodec, MessagePack, Reader, ValidationError, WireDecode, WireEncode, WireErrorKind, WireModel,
+    Dispatch, FieldCodec, Codec, Reader, ValidationError, WireDecode, WireEncode, WireErrorKind, WireModel,
     WireResult, Writer,
 };
 
@@ -14,7 +14,7 @@ use lib_codec::{
 mod other {
     use super::*;
 
-    #[derive(Debug, Clone, PartialEq, MessagePack)]
+    #[derive(Debug, Clone, PartialEq, Codec)]
     #[messagepack(test_cases = model_b_cases)]
     pub struct ModelB {
         #[messagepack(range = 1..=10)]
@@ -32,7 +32,7 @@ mod other {
         ]
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, MessagePack)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Codec)]
     #[messagepack(enum_repr = EnumRepr::Integer, discriminant = Discriminant::U8, test_cases = enum_b_cases)]
     pub enum EnumB {
         X = 1,
@@ -65,7 +65,7 @@ fn default_name() -> String {
     "anonymous".into()
 }
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(test_cases = model_d_cases)]
 pub struct ModelD {
     // порядок и сочетание атрибутов отличаются от соседних моделей
@@ -89,7 +89,7 @@ fn model_d_cases() -> Vec<ModelD> {
 // ---------------------------------------------------------------------------------------------
 // EnumA: unit / newtype / struct-вариант с вложенными моделью и enum — три представления
 // ---------------------------------------------------------------------------------------------
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(enum_repr = EnumRepr::TaggedArray, test_cases = enum_a_cases, name = "enum_a")]
 pub enum EnumA {
     #[messagepack(tag = 0)]
@@ -118,7 +118,7 @@ fn enum_a_cases() -> Vec<EnumA> {
 }
 
 /// Те же формы в режиме совместимости с serde (`{"Имя": значение}`).
-#[derive(Debug, Clone, PartialEq, MessagePack, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Codec, serde::Serialize, serde::Deserialize)]
 #[messagepack(enum_repr = EnumRepr::NameMap, test_cases = nm_cases)]
 pub enum Nm {
     Nothing,
@@ -171,7 +171,7 @@ fn default_extra() -> u16 {
     42
 }
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(
     name = "everything",
     version = 7,
@@ -225,7 +225,7 @@ fn everything_cases() -> Vec<Everything> {
 // ---------------------------------------------------------------------------------------------
 // Dispatch-конверт: payload выбирается по (service, kind), без тега внутри тела
 // ---------------------------------------------------------------------------------------------
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(name = "envelope", test(ty = Envelope<Cmd>, cases = envelopes))]
 pub struct Envelope<T> {
     pub request_id: u64,
@@ -285,7 +285,7 @@ fn envelopes() -> Vec<Envelope<Cmd>> {
 }
 
 /// Prefix-проекция (+ автотест против источника).
-#[derive(Debug, Clone, Copy, PartialEq, MessagePack)]
+#[derive(Debug, Clone, Copy, PartialEq, Codec)]
 #[messagepack(of = Envelope, test(source = Envelope<Cmd>, cases = envelopes))]
 pub struct Header {
     pub request_id: u64,
@@ -296,7 +296,7 @@ pub struct Header {
 }
 
 /// Sparse + порядок объявления не совпадает с порядком байт.
-#[derive(Debug, Clone, Copy, PartialEq, MessagePack)]
+#[derive(Debug, Clone, Copy, PartialEq, Codec)]
 #[messagepack(of = Envelope, test(source = Envelope<Cmd>, cases = envelopes))]
 pub struct Route {
     pub kind: u16,
@@ -304,7 +304,7 @@ pub struct Route {
 }
 
 /// Полный вид с raw-payload и записью в порядке источника.
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(of = Envelope, encode_as_full)]
 pub struct EnvFull {
     pub request_id: u64,
@@ -317,7 +317,7 @@ pub struct EnvFull {
 }
 
 /// То же, но поля объявлены вперемешку: запись всё равно идёт в порядке источника.
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(of = Envelope, encode_as_full)]
 pub struct EnvShuffled {
     #[messagepack(raw)]
@@ -332,7 +332,7 @@ pub struct EnvShuffled {
 // ---------------------------------------------------------------------------------------------
 // byte-view и контекст
 // ---------------------------------------------------------------------------------------------
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 pub struct FrameView {
     #[messagepack(input = ..)]
     pub whole: Bytes,
@@ -360,7 +360,7 @@ fn verify(v: &Verifier, kind: &u8) -> Result<(), VerifyError> {
     if *kind == v.allowed { Ok(()) } else { Err(VerifyError) }
 }
 
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(context = Verifier, validate = verify(context, kind), on = Decode)]
 pub struct Signed {
     pub kind: u8,
@@ -370,7 +370,7 @@ pub struct Signed {
 // ---------------------------------------------------------------------------------------------
 // generic с тестами на конкретных типах
 // ---------------------------------------------------------------------------------------------
-#[derive(Debug, Clone, PartialEq, MessagePack)]
+#[derive(Debug, Clone, PartialEq, Codec)]
 #[messagepack(test(ty = Batch<ModelB>, cases = batch_b), test(ty = Batch<EnumB>, cases = batch_e))]
 pub struct Batch<T> {
     pub seq: u64,

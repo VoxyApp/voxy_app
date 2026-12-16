@@ -467,7 +467,7 @@ mod tests {
         let original = State::try_rand().unwrap();
 
         let bytes = to_vec(&original).unwrap();
-        println!("State MessagePack bytes: {:02x?}", bytes);
+        println!("State Codec bytes: {:02x?}", bytes);
 
         // Должно быть bin8 (0xc4) с 16 байтами
         assert_eq!(bytes[0], 0xc4, "Expected bin8");
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(challenge, serde_json::from_str(&challenge_json).unwrap());
         assert_eq!(secret, serde_json::from_str(&secret_json).unwrap());
 
-        // MessagePack roundtrip
+        // Codec roundtrip
         let state_mp = to_vec(&state).unwrap();
         let code_mp = to_vec(&code).unwrap();
         let nonce_mp = to_vec(&nonce).unwrap();

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(lib_codec::MessagePack)]
+#[derive(lib_codec::Codec)]
 #[messagepack(enum_repr = EnumRepr::NameMap)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[repr(u8)]

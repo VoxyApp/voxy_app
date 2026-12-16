@@ -143,7 +143,7 @@ impl SenderId {
     }
 }
 
-// ========== MessagePack теги для SenderId ==========
+// ========== Codec теги для SenderId ==========
 //
 // Формат сериализации:
 //   None          -> 0x00                              (1 байт)
@@ -151,7 +151,7 @@ impl SenderId {
 //   User(uuid)    -> 0x92 0x01 0xc4 0x10 <16 bytes>    (20 байт)
 //   Service(svc)  -> 0x92 0x02 <svc u16>               (4 байта)
 //
-// 0x92 = MessagePack fixarray(2)
+// 0x92 = Codec fixarray(2)
 //
 const SENDER_TAG_USER: u8 = 0x01;
 const SENDER_TAG_SERVICE: u8 = 0x02;
@@ -485,7 +485,7 @@ impl<T, S: MessageState> NatsMessage<T, S> {
     }
 }
 
-/// Распаковывает MessagePack bin8/bin16/bin32 если payload обёрнут
+/// Распаковывает Codec bin8/bin16/bin32 если payload обёрнут
 #[inline]
 fn unpack_bin_payload(payload: Bytes) -> Result<Bytes, NatsHeaderError> {
     match payload.first() {

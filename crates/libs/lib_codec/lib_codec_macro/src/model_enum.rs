@@ -1,4 +1,4 @@
-//! `#[derive(MessagePack)]` для enum.
+//! `#[derive(Codec)]` для enum.
 //!
 //! Разбор enum не имеет своей логики полей: каждый вариант — это обычный `FieldSet`
 //! (unit / tuple / struct), тот же, что у структуры, со всеми теми же атрибутами
@@ -27,12 +27,12 @@ struct Variant<'a> {
 pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataEnum) -> Result<TokenStream2> {
     let ident = &input.ident;
     if !input.generics.params.is_empty() {
-        return Err(Error::new(input.generics.span(), "MessagePack: generic enums are not supported"));
+        return Err(Error::new(input.generics.span(), "Codec: generic enums are not supported"));
     }
     let Some(repr) = model.enum_repr else {
         return Err(Error::new(
             ident.span(),
-            "MessagePack enums need `enum_repr = EnumRepr::Integer | TaggedArray | NameMap`",
+            "Codec enums need `enum_repr = EnumRepr::Integer | TaggedArray | NameMap`",
         ));
     };
     let k = krate(model);
@@ -52,7 +52,7 @@ pub fn expand(input: &DeriveInput, model: &ModelAttrs, data: &DataEnum) -> Resul
         });
     }
     if variants.is_empty() {
-        return Err(Error::new(ident.span(), "MessagePack: empty enums cannot be encoded"));
+        return Err(Error::new(ident.span(), "Codec: empty enums cannot be encoded"));
     }
 
     if repr == Repr::Dispatched {

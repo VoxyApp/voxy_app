@@ -202,7 +202,7 @@ fn skip_at(buf: &[u8], mut pos: usize) -> WireResult<usize> {
     Ok(pos)
 }
 
-/// Проверяющий читатель MessagePack поверх `Bytes`.
+/// Проверяющий читатель Codec поверх `Bytes`.
 ///
 /// Заимствует владельца: срезы (`read_bin`, `read_raw_value`) делят исходную
 /// аллокацию без копирования, а refcount трогают только они. Каждая арифметика

@@ -43,7 +43,7 @@ macro_rules! define_service_command {
         // 1. Payload enum — struct variants
         // Кодек `lib_codec`: тело без тега, вариант выбирает ключ (service, kind) из заголовка.
         // Атрибуты полей (`#[messagepack(max_bytes = ..)]` и т.д.) применяются как у обычных моделей.
-        #[derive(lib_protocol::lib_codec::MessagePack)]
+        #[derive(lib_protocol::lib_codec::Codec)]
         #[messagepack(
             crate_path = "lib_protocol::lib_codec",
             enum_repr = EnumRepr::Dispatched,
@@ -206,7 +206,7 @@ macro_rules! define_service_event {
         // 1. Payload enum
         // Кодек `lib_codec`: тело без тега, вариант выбирает ключ (service, kind) из заголовка.
         // Атрибуты полей (`#[messagepack(max_bytes = ..)]` и т.д.) применяются как у обычных моделей.
-        #[derive(lib_protocol::lib_codec::MessagePack)]
+        #[derive(lib_protocol::lib_codec::Codec)]
         #[messagepack(
             crate_path = "lib_protocol::lib_codec",
             enum_repr = EnumRepr::Dispatched,
