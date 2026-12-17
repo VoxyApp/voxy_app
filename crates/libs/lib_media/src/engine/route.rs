@@ -1,64 +1,108 @@
+//! Таблица маршрутизации (`RouteTable`), спецификации портов (`PortSpec`) и валидация схемы.
+//!
+//! Вся проверка типов портов, флага шифрования и ацикличности выполняется
+//! исключительно на control-потоке при вызове [`RouteTable::validate`].
+//! Результат топологической сортировки сохраняется в [`RouteTable::exec_order`],
+//! чтобы RT-поток мог просто итерироваться по готовому срезу `&[NodeId]`.
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bus::{NodeId, Subscription, TopicId};
 
-/// Тип медиа-данных на порту (используется только при валидации схемы, на RT-пути не участвует).
+/// Тип медиа-данных на порту.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaKind {
+    /// Несжатый PCM (`PcmFrame`).
     Pcm,
+    /// Сжатый аудиокадр Opus.
     Opus,
+    /// Телеметрия / метрики сигнала (например, RMS или VAD).
     Metrics,
+    /// Управляющие команды.
     Command,
 }
 
 /// Спецификация порта с явной пометкой шифрования.
+///
+/// Гарантирует, что зашифрованный поток нельзя случайно подключить к узлу,
+/// ожидающему открытые данные, без явного `Decrypt`-узла между ними.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PortSpec {
+    /// Тип данных на порту.
     pub media: MediaKind,
+    /// `true`, если данные на порту зашифрованы.
     pub encrypted: bool,
 }
 
 impl PortSpec {
+    /// Открытый несжатый PCM.
     pub const PCM_PLAIN: Self = Self {
         media: MediaKind::Pcm,
         encrypted: false,
     };
+    /// Открытый сжатый Opus.
     pub const OPUS_PLAIN: Self = Self {
         media: MediaKind::Opus,
         encrypted: false,
     };
+    /// Зашифрованный сжатый Opus.
     pub const OPUS_ENCRYPTED: Self = Self {
         media: MediaKind::Opus,
         encrypted: true,
     };
+    /// Незашифрованный поток метрик.
     pub const METRICS: Self = Self {
         media: MediaKind::Metrics,
         encrypted: false,
     };
+    /// Незашифрованный поток команд.
     pub const COMMAND: Self = Self {
         media: MediaKind::Command,
         encrypted: false,
     };
 }
 
-/// Ошибки валидации схемы графа (собираются все за один проход).
+/// Ошибки валидации схемы графа. Собираются все за один проход [`RouteTable::validate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaError {
+    /// В графе обнаружен цикл зависимостей.
     CycleDetected,
+    /// Узел подписан на топик, которого нет в таблице маршрутизации.
     MissingTopic {
+        /// Узел-подписчик.
         subscriber: NodeId,
+        /// Несуществующий топик.
         topic: TopicId,
     },
-    IncompatiblePort {
+    /// Узел-источник (`inputs: &[]`) подписан на входящий топик.
+    UnexpectedInput {
+        /// Узел-источник.
         subscriber: NodeId,
+        /// Лишний входящий топик.
         topic: TopicId,
-        expected: PortSpec,
+        /// Спецификация порта этого топика.
         actual: PortSpec,
     },
-    EncryptionMismatch {
+    /// Тип данных (`MediaKind`) на выходе источника несовместим со входами подписчика.
+    IncompatiblePort {
+        /// Узел-подписчик.
         subscriber: NodeId,
+        /// Входящий топик.
         topic: TopicId,
+        /// Ожидаемый тип порта (первый в списке входов подписчика).
+        expected: PortSpec,
+        /// Фактический тип порта топика.
+        actual: PortSpec,
+    },
+    /// Тип данных совпадает, но не совпадает флаг `encrypted`.
+    EncryptionMismatch {
+        /// Узел-подписчик.
+        subscriber: NodeId,
+        /// Входящий топик.
+        topic: TopicId,
+        /// Ожидаемый флаг шифрования.
         expected_encrypted: bool,
+        /// Фактический флаг шифрования на топике.
         actual_encrypted: bool,
     },
 }
@@ -67,7 +111,7 @@ pub enum SchemaError {
 /// пригодная для copy-on-write подмены через `watch<Arc<RouteTable>>`.
 #[derive(Debug, Clone, Default)]
 pub struct RouteTable {
-    /// Топик -> все подписки на него.
+    /// Топик -> список всех подписок на него.
     pub topics: FxHashMap<TopicId, Vec<Subscription>>,
     /// Узел -> его выходной топик (если `output.is_some()`).
     pub topic_of: FxHashMap<NodeId, TopicId>,
@@ -77,9 +121,12 @@ pub struct RouteTable {
     pub topic_port: FxHashMap<TopicId, PortSpec>,
     /// Допустимые типы входных портов для каждого узла.
     pub node_inputs: FxHashMap<NodeId, Vec<PortSpec>>,
+    /// Предрасчитанный топологический порядок выполнения узлов (обновляется при [`Self::validate`]).
+    pub exec_order: Vec<NodeId>,
 }
 
 impl RouteTable {
+    /// Создаёт пустую таблицу маршрутизации.
     pub fn new() -> Self {
         Self::default()
     }
@@ -93,7 +140,7 @@ impl RouteTable {
         self.subs_of.entry(node).or_default();
     }
 
-    /// Регистрирует узел вместе с типами входных/выходных портов.
+    /// Регистрирует узел вместе с типами входных и выходного портов.
     pub fn register_node_with_ports(
         &mut self,
         node: NodeId,
@@ -108,7 +155,7 @@ impl RouteTable {
         self.node_inputs.insert(node, inputs.to_vec());
     }
 
-    /// Добавляет подписку узла на топик (если такой подписки ещё нет).
+    /// Добавляет подписку узла на топик (дубликаты игнорируются).
     pub fn add_subscription(&mut self, sub: Subscription) {
         let Some(topic) = sub.resolved_topic() else {
             return;
@@ -142,7 +189,7 @@ impl RouteTable {
         }
     }
 
-    /// Убирает мёртвые подписки (на несуществующие топики или удалённые узлы).
+    /// Удаляет мёртвые подписки и метаданные для несуществующих узлов и топиков.
     pub fn normalize(&mut self) {
         let live_topics: FxHashSet<TopicId> = self.topic_of.values().copied().collect();
         let live_nodes: FxHashSet<NodeId> = self.subs_of.keys().copied().collect();
@@ -164,17 +211,55 @@ impl RouteTable {
         }
     }
 
-    /// Полная валидация схемы (для `draft.validate()` и перед коммитом в `working`).
+    /// Проверяет совместимость одного ребра `topic -> subscriber`.
+    fn validate_edge(
+        subscriber: NodeId,
+        topic: TopicId,
+        actual: PortSpec,
+        expected_list: &[PortSpec],
+    ) -> Option<SchemaError> {
+        if expected_list.is_empty() {
+            return Some(SchemaError::UnexpectedInput {
+                subscriber,
+                topic,
+                actual,
+            });
+        }
+
+        if expected_list.iter().any(|&exp| exp == actual) {
+            return None;
+        }
+
+        if let Some(&same_media) = expected_list.iter().find(|exp| exp.media == actual.media) {
+            return Some(SchemaError::EncryptionMismatch {
+                subscriber,
+                topic,
+                expected_encrypted: same_media.encrypted,
+                actual_encrypted: actual.encrypted,
+            });
+        }
+
+        Some(SchemaError::IncompatiblePort {
+            subscriber,
+            topic,
+            expected: expected_list[0],
+            actual,
+        })
+    }
+
+    /// Выполняет полную валидацию схемы и пересчитывает [`Self::exec_order`].
+    ///
     /// Не прерывается на первой ошибке — возвращает все найденные проблемы сразу.
-    pub fn validate(&self) -> Result<(), Vec<SchemaError>> {
+    pub fn validate(&mut self) -> Result<(), Vec<SchemaError>> {
         let mut errors = Vec::new();
 
-        if !self.is_acyclic() {
-            errors.push(SchemaError::CycleDetected);
+        match self.compute_topo_order() {
+            Some(order) => self.exec_order = order,
+            None => errors.push(SchemaError::CycleDetected),
         }
 
         for (&subscriber, topics) in &self.subs_of {
-            let expected_inputs = self.node_inputs.get(&subscriber);
+            let expected_list = self.node_inputs.get(&subscriber);
 
             for &topic in topics {
                 if !self.topics.contains_key(&topic) {
@@ -182,43 +267,13 @@ impl RouteTable {
                     continue;
                 }
 
-                let Some(&actual) = self.topic_port.get(&topic) else {
+                let (Some(&actual), Some(expected)) = (self.topic_port.get(&topic), expected_list)
+                else {
                     continue;
                 };
 
-                if let Some(expected_list) = expected_inputs {
-                    if expected_list.is_empty() {
-                        if let Some(&first_exp) = expected_list.first() {
-                            errors.push(SchemaError::IncompatiblePort {
-                                subscriber,
-                                topic,
-                                expected: first_exp,
-                                actual,
-                            });
-                        }
-                        continue;
-                    }
-
-                    let matches_any = expected_list.iter().any(|&exp| exp == actual);
-                    if !matches_any {
-                        if let Some(&same_media) =
-                            expected_list.iter().find(|exp| exp.media == actual.media)
-                        {
-                            errors.push(SchemaError::EncryptionMismatch {
-                                subscriber,
-                                topic,
-                                expected_encrypted: same_media.encrypted,
-                                actual_encrypted: actual.encrypted,
-                            });
-                        } else if let Some(&first_exp) = expected_list.first() {
-                            errors.push(SchemaError::IncompatiblePort {
-                                subscriber,
-                                topic,
-                                expected: first_exp,
-                                actual,
-                            });
-                        }
-                    }
+                if let Some(err) = Self::validate_edge(subscriber, topic, actual, expected) {
+                    errors.push(err);
                 }
             }
         }
@@ -230,15 +285,20 @@ impl RouteTable {
         }
     }
 
-    /// Возвращает индексный путь до топика в стабильном отсортированном порядке (по `TopicId`).
+    /// Возвращает стабильный индекс топика в отсортированном по `TopicId` списке.
     pub fn path_to_topic(&self, target: TopicId) -> Option<usize> {
         let mut keys: Vec<_> = self.topics.keys().copied().collect();
         keys.sort_by_key(|t| t.0.as_u128());
         keys.iter().position(|t| *t == target)
     }
 
-    /// Проверяет отсутствие push-циклов в зависимостях узлов (DFS).
+    /// Возвращает `true`, если в графе нет циклов.
     pub fn is_acyclic(&self) -> bool {
+        self.compute_topo_order().is_some()
+    }
+
+    /// Вычисляет топологический порядок узлов (производители раньше потребителей).
+    fn compute_topo_order(&self) -> Option<Vec<NodeId>> {
         let owner_of: FxHashMap<TopicId, NodeId> = self
             .topic_of
             .iter()
@@ -247,12 +307,14 @@ impl RouteTable {
 
         let mut state: FxHashMap<NodeId, u8> =
             FxHashMap::with_capacity_and_hasher(self.subs_of.len(), Default::default());
+        let mut order = Vec::with_capacity(self.subs_of.len());
 
         fn dfs(
             node: NodeId,
             subs_of: &FxHashMap<NodeId, Vec<TopicId>>,
             owner_of: &FxHashMap<TopicId, NodeId>,
             state: &mut FxHashMap<NodeId, u8>,
+            order: &mut Vec<NodeId>,
         ) -> bool {
             match state.get(&node).copied().unwrap_or(0) {
                 1 => return false,
@@ -264,7 +326,7 @@ impl RouteTable {
             if let Some(topics) = subs_of.get(&node) {
                 for topic in topics {
                     if let Some(&producer) = owner_of.get(topic) {
-                        if !dfs(producer, subs_of, owner_of, state) {
+                        if !dfs(producer, subs_of, owner_of, state, order) {
                             return false;
                         }
                     }
@@ -272,17 +334,19 @@ impl RouteTable {
             }
 
             state.insert(node, 2);
+            order.push(node);
             true
         }
 
         for &node in self.subs_of.keys() {
-            if state.get(&node).copied().unwrap_or(0) == 0 {
-                if !dfs(node, &self.subs_of, &owner_of, &mut state) {
-                    return false;
-                }
+            if state.get(&node).copied().unwrap_or(0) == 0
+                && !dfs(node, &self.subs_of, &owner_of, &mut state, &mut order)
+            {
+                return None;
             }
         }
-        true
+
+        Some(order)
     }
 }
 
@@ -348,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_detects_encryption_and_media_mismatch() {
+    fn validate_detects_encryption_media_and_unexpected_input() {
         let mut rt = RouteTable::new();
         let net_in = NodeId::from_u128(1);
         let opus_dec = NodeId::from_u128(2);
@@ -361,6 +425,7 @@ mod tests {
 
         rt.add_subscription(Subscription::audio(opus_dec, t_enc));
         rt.add_subscription(Subscription::audio(mix, t_enc));
+        rt.add_subscription(Subscription::audio(net_in, t_enc));
 
         let errs = rt.validate().expect_err("schema must fail validation");
         assert!(errs.contains(&SchemaError::EncryptionMismatch {
@@ -373,6 +438,11 @@ mod tests {
             subscriber: mix,
             topic: t_enc,
             expected: PortSpec::PCM_PLAIN,
+            actual: PortSpec::OPUS_ENCRYPTED,
+        }));
+        assert!(errs.contains(&SchemaError::UnexpectedInput {
+            subscriber: net_in,
+            topic: t_enc,
             actual: PortSpec::OPUS_ENCRYPTED,
         }));
     }

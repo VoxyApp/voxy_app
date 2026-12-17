@@ -1,3 +1,12 @@
+//! Пул аудиокадров (`FramePool`) с O(1) выделением слотов по битовой маске.
+//!
+//! Основные инварианты:
+//! - До 64 слотов в одном пуле (одно `AtomicU64`).
+//! - На горячем RT-пути (`produce`, `clone`, `drop`) нет аллокаций и лишних
+//!   клонов `Arc<SlotMeta>`.
+//! - Слот возвращается в пул автоматически при `Drop` последнего внешнего клона
+//!   (`Arc::strong_count == 2`).
+
 use std::ops::Deref;
 use std::sync::{
     Arc,
@@ -8,7 +17,6 @@ use lib_protocol::Identity;
 use vibraudio::core::Channels;
 
 /// Приватное хранилище битовой маски занятости слотов.
-/// Снаружи нельзя напрямую модифицировать `busy_mask`.
 struct SlotMeta {
     busy_mask: AtomicU64,
     valid_mask: u64,
@@ -29,7 +37,6 @@ impl SlotMeta {
         })
     }
 
-    /// Возвращает индекс первого свободного валидного слота (O(1)).
     #[inline]
     fn find_free(&self) -> Option<usize> {
         let busy = self.busy_mask.load(Ordering::Acquire);
@@ -41,7 +48,16 @@ impl SlotMeta {
         }
     }
 
-    /// Создаёт защищённый токен доступа ровно к одному биту.
+    #[inline]
+    fn mark_busy_bit(&self, bit: u64) {
+        self.busy_mask.fetch_or(bit, Ordering::AcqRel);
+    }
+
+    #[inline]
+    fn mark_free_bit(&self, bit: u64) {
+        self.busy_mask.fetch_and(!bit, Ordering::Release);
+    }
+
     fn token_for(self: &Arc<Self>, idx: usize) -> SlotBit {
         let bit = 1u64 << idx;
         debug_assert_ne!(bit & self.valid_mask, 0, "bit outside valid_mask");
@@ -53,24 +69,15 @@ impl SlotMeta {
 }
 
 /// Защищённый токен для одного конкретного слота.
-/// Может менять в `SlotMeta` только собственный бит `self.bit`.
-#[derive(Clone)]
 struct SlotBit {
     meta: Arc<SlotMeta>,
     bit: u64,
 }
 
 impl SlotBit {
-    /// Помечает свой бит занятым.
-    #[inline]
-    fn mark_busy(&self) {
-        self.meta.busy_mask.fetch_or(self.bit, Ordering::AcqRel);
-    }
-
-    /// Помечает свой бит свободным.
     #[inline]
     fn mark_free(&self) {
-        self.meta.busy_mask.fetch_and(!self.bit, Ordering::Release);
+        self.meta.mark_free_bit(self.bit);
     }
 }
 
@@ -79,25 +86,30 @@ struct SlotInner {
     bit: SlotBit,
 }
 
-/// Умная ссылка на слот из пула.
-/// Когда последний внешний клон умирает, `bit.mark_free()` сбрасывает только свой бит.
+/// Умная ссылка на сэмплы из `FramePool`.
+///
+/// Клонирование дёшево (инкремент счётчика `Arc`). При уничтожении последнего
+/// внешнего клона слот автоматически помечается свободным в битовой маске пула.
 pub struct PooledSamples {
     inner: Option<Arc<SlotInner>>,
     len: usize,
 }
 
 impl PooledSamples {
+    /// Возвращает срез валидных сэмплов текущего кадра.
     #[inline]
     pub fn as_slice(&self) -> &[f32] {
         let inner = self.inner.as_ref().expect("slot already released");
         &inner.data[..self.len]
     }
 
+    /// Количество сэмплов в кадре.
     #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
+    /// Возвращает `true`, если кадр не содержит сэмплов.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -128,9 +140,8 @@ impl Drop for PooledSamples {
         if let Some(arc) = self.inner.take() {
             // 2 ссылки: текущая + ссылка в `FramePool::slots`.
             if Arc::strong_count(&arc) == 2 {
-                let bit = arc.bit.clone();
-                drop(arc); // сначала отпускаем ссылку, чтобы `Arc::get_mut` сразу сработал
-                bit.mark_free();
+                // Без `arc.bit.clone()` — экономим лишний fetch_add/fetch_sub на каждый кадр.
+                arc.bit.mark_free();
             }
         }
     }
@@ -139,17 +150,23 @@ impl Drop for PooledSamples {
 /// Канонический аудиокадр внутри `lib_media::engine`.
 #[derive(Clone)]
 pub struct PcmFrame {
+    /// Сэмплы, размещённые в слоте `FramePool`.
     pub samples: PooledSamples,
+    /// Частота дискретизации (Гц).
     pub sample_rate: u32,
+    /// Конфигурация каналов.
     pub channels: Channels,
+    /// Временная метка кадра в сэмплах.
     pub timestamp: u64,
+    /// Монотонный порядковый номер кадра.
     pub seq: u32,
     /// Идентификатор **выхода** узла-публикатора (проставляется движком до `Node::process`).
     pub identity: Identity,
 }
 
-/// Выделенный (per-producer) пул с O(1) поиском свободного слота по битовой маске.
-/// Вмещает до 64 слотов.
+/// Предвыделенный (per-producer) пул аудиослотов с O(1) поиском свободного слота.
+///
+/// Вмещает от 1 до 64 слотов. Не производит heap-аллокаций после создания.
 pub struct FramePool {
     slots: Box<[Arc<SlotInner>]>,
     meta: Arc<SlotMeta>,
@@ -158,6 +175,10 @@ pub struct FramePool {
 }
 
 impl FramePool {
+    /// Создаёт пул из `slot_count` (`1..=64`) слотов длиной `slot_samples` сэмплов каждый.
+    ///
+    /// # Panics
+    /// Паникует, если `slot_count` вне диапазона `1..=64` или `slot_samples == 0`.
     pub fn new(slot_count: usize, slot_samples: usize) -> Self {
         assert!((1..=64).contains(&slot_count), "slot_count must be 1..=64");
         assert!(slot_samples > 0, "slot_samples must be > 0");
@@ -182,7 +203,9 @@ impl FramePool {
         }
     }
 
-    /// O(1) получение свободного слота через `SlotMeta::find_free()`.
+    /// Занимает свободный слот и заполняет его через замыкание `fill` без аллокаций.
+    ///
+    /// Если все слоты заняты, инкрементирует счётчик `exhausted_count()` и возвращает `None`.
     #[inline]
     pub fn produce<F>(&mut self, len: usize, fill: F) -> Option<PooledSamples>
     where
@@ -196,10 +219,10 @@ impl FramePool {
                 break;
             };
 
-            let slot = &mut self.slots[idx];
-            let bit = slot.bit.clone();
-            bit.mark_busy();
+            let bit = 1u64 << idx;
+            self.meta.mark_busy_bit(bit);
 
+            let slot = &mut self.slots[idx];
             if let Some(inner) = Arc::get_mut(slot) {
                 fill(&mut inner.data[..actual_len]);
                 return Some(PooledSamples {
@@ -208,14 +231,15 @@ impl FramePool {
                 });
             }
 
-            // Редкая гонка при одновременном drop в другом потоке — откатываем только свой бит.
-            bit.mark_free();
+            // Редкая гонка при одновременном drop в другом потоке — откатываем свой бит.
+            self.meta.mark_free_bit(bit);
         }
 
         self.exhausted.fetch_add(1, Ordering::Relaxed);
         None
     }
 
+    /// Удобная обёртка над [`Self::produce`], сразу возвращающая [`PcmFrame`].
     #[inline]
     pub fn produce_frame<F>(
         &mut self,
@@ -239,16 +263,19 @@ impl FramePool {
         })
     }
 
+    /// Максимальное число сэмплов в одном слоте пула.
     #[inline]
     pub fn slot_samples(&self) -> usize {
         self.slot_samples
     }
 
+    /// Общее количество слотов в пуле.
     #[inline]
     pub fn total_slots(&self) -> usize {
         self.slots.len()
     }
 
+    /// Количество попыток `produce`, когда свободных слотов не оказалось.
     #[inline]
     pub fn exhausted_count(&self) -> usize {
         self.exhausted.load(Ordering::Relaxed)
@@ -260,7 +287,6 @@ mod tests {
     use lib_utils::alloc::tracker::{CountingAllocator, measure_allocs};
 
     use super::*;
-    use std::alloc::{GlobalAlloc, Layout, System};
 
     #[global_allocator]
     static GLOBAL: CountingAllocator = CountingAllocator;

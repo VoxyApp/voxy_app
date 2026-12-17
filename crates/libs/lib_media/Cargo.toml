@@ -11,9 +11,14 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[[bench]]
+name = "engine_bench"
+harness = false
+
 [features]
 default = []
 mp3 = ["vibraudio/mp3"]
+
 [dependencies]
 # -- External
 vibraudio = { workspace = true }
@@ -29,19 +34,8 @@ lib_thread = { workspace = true }
 lib_bus = { workspace = true }
 lib_utils = { workspace = true }
 
-# -- Internal App Libs
-# -- Async
-futures = { workspace = true }
-
 # -- Tracing
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-
-# -- JSON
-serde = { workspace = true }
-serde_json = { workspace = true }
-serde_qs = { workspace = true }
-serde_with = { workspace = true }
 
 # -- Audio
 opus-rs = "0.1.22"
@@ -51,13 +45,6 @@ rubato = "3.0.0"
 
 # -- Other
 thiserror = { workspace = true }
-derive_more = { workspace = true }
-serde_repr = { workspace = true }
-serde_bytes = { workspace = true }
-paste = { workspace = true }
-
-#Other
-enum_dispatch = { workspace = true }
 crossfire = { workspace = true }
 rustc-hash = { workspace = true }
 
@@ -74,3 +61,5 @@ tokio_with_wasm = { workspace = true, features = ["sync"] }
 [dev-dependencies]
 anyhow = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tracing-subscriber = { workspace = true }
+criterion = { workspace = true }

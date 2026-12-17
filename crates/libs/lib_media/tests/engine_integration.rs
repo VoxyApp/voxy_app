@@ -1,6 +1,6 @@
 use lib_media::engine::{
-    CaptureSource, CommitError, Engine, FramePool, Node, NodeId, NodeSpec, ParamId, PcmFrame,
-    PlaybackSink, PortSpec, ProcessCtx, SchemaError, SimClock, TopicId,
+    CaptureSource, Engine, FramePool, Node, NodeId, NodeSpec, ParamId, PcmFrame, PlaybackSink,
+    PortSpec, ProcessCtx, SchemaError, SimClock, TopicId,
 };
 use lib_protocol::{Identity, Slot, Ssrc};
 use lib_utils::alloc::tracker::{CountingAllocator, measure_allocs};
@@ -107,8 +107,8 @@ fn end_to_end_capture_gain_mix_playback() {
     let t_gain = TopicId::from_u128(30);
     let t_mix = TopicId::from_u128(40);
 
-    let mut editor = engine.edit();
-    editor
+    let mut draft = engine.draft();
+    draft
         .add_node(n_src_a, TestAudioNode::Gain { factor: 1.0 }, Some(t_src_a))
         .add_node(n_src_b, TestAudioNode::Gain { factor: 1.0 }, Some(t_src_b))
         .add_node(n_gain, TestAudioNode::Gain { factor: 0.5 }, Some(t_gain))
@@ -120,17 +120,20 @@ fn end_to_end_capture_gain_mix_playback() {
             },
             Some(t_mix),
         )
-        .subscribe_created(n_gain, 0) // t_src_a -> n_gain
-        .subscribe_created(n_mix, 2) // t_gain -> n_mix
-        .subscribe_created(n_mix, 1); // t_src_b -> n_mix
+        .subscribe_created(n_gain, 0)
+        .subscribe_created(n_mix, 2)
+        .subscribe_created(n_mix, 1);
 
-    let report = engine.commit(editor).expect("graph commit must succeed");
+    let report = engine
+        .apply_draft(draft)
+        .expect("graph draft must apply cleanly");
     assert_eq!(report.created, 4);
     assert_eq!(report.skipped, 0);
     assert_eq!(engine.node_count(), 4);
 
-    // Проверяем, что маршрут ацикличен и доступен без клона Arc
-    let is_ok = engine.with_route(|rt| rt.is_acyclic() && rt.topics.contains_key(&t_mix));
+    let is_ok = engine.with_route(|rt| {
+        rt.exec_order.len() == 4 && rt.is_acyclic() && rt.topics.contains_key(&t_mix)
+    });
     assert!(is_ok);
 
     let mut cap_a = CaptureSource::new(
@@ -157,7 +160,6 @@ fn end_to_end_capture_gain_mix_playback() {
         .capture_slice(&[0.3, 0.9, -0.5, 0.0])
         .expect("cap_b frame");
 
-    // 1. Прогоняем Gain на frame_a: 0.8 * 0.5 = 0.4
     let ctx_gain = ProcessCtx {
         sample_rate: SR,
         channels: Channels::Mono,
@@ -176,8 +178,6 @@ fn end_to_end_capture_gain_mix_playback() {
         )
         .expect("gain frame");
 
-    // 2. Прогоняем Mix(gained, frame_b):
-    // [0.4+0.3, 0.4+0.9, 0.4-0.5, 0.4+0.0] -> clamp -> [0.7, 1.0, -0.1, 0.4]
     let ctx_mix = ProcessCtx {
         sample_rate: SR,
         channels: Channels::Mono,
@@ -196,7 +196,6 @@ fn end_to_end_capture_gain_mix_playback() {
         )
         .expect("mix frame");
 
-    // 3. Playback: обычный кадр + один underrun
     let mut out_buf = [0.0f32; FRAME_LEN];
     sink.render(Some(&mixed), &mut out_buf);
     assert!((out_buf[0] - 0.7).abs() < 1e-6);
@@ -225,9 +224,9 @@ fn hot_tick_zero_allocs() {
     let n_gain = NodeId::from_u128(1);
     let t_gain = TopicId::from_u128(10);
 
-    let mut editor = engine.edit();
-    editor.add_node(n_gain, TestAudioNode::Gain { factor: 0.5 }, Some(t_gain));
-    engine.commit(editor).expect("commit ok");
+    let mut draft = engine.draft();
+    draft.add_node(n_gain, TestAudioNode::Gain { factor: 0.5 }, Some(t_gain));
+    engine.apply_draft(draft).expect("apply ok");
 
     let mut cap = CaptureSource::new(
         engine.create_pool(),
@@ -282,7 +281,7 @@ fn hot_tick_zero_allocs() {
 }
 
 #[test]
-fn dynamic_recommit_cycle_rollback_and_subgraph_clear() {
+fn draft_cycle_rollback_and_subgraph_clear() {
     let mut engine: Engine<TestAudioNode> = Engine::builder().build();
     let a = NodeId::from_u128(1);
     let b = NodeId::from_u128(2);
@@ -291,36 +290,35 @@ fn dynamic_recommit_cycle_rollback_and_subgraph_clear() {
     let tb = TopicId::from_u128(20);
     let tc = TopicId::from_u128(30);
 
-    let mut init = engine.edit();
+    let mut init = engine.draft();
     init.add_node(a, TestAudioNode::Gain { factor: 1.0 }, Some(ta))
         .add_node(b, TestAudioNode::Gain { factor: 1.0 }, Some(tb))
         .add_node(c, TestAudioNode::Gain { factor: 1.0 }, Some(tc))
         .subscribe(b, ta)
         .subscribe(c, tb);
-    engine.commit(init).expect("initial commit");
+    engine.apply_draft(init).expect("initial draft");
 
-    // Меняем параметр узла без пересборки графа
     engine.node_mut(b).unwrap().set_param(PARAM_GAIN, 0.25);
 
-    // Пытаемся замкнуть цикл A -> B -> C -> A — должен быть откат
-    let mut cycle = engine.edit();
+    let mut cycle = engine.draft();
     cycle.subscribe(a, tc);
-    assert_eq!(engine.commit(cycle), Err(CommitError::CycleDetected));
+    let errs = engine
+        .apply_draft(cycle)
+        .expect_err("cycle must be rejected");
+    assert!(errs.contains(&SchemaError::CycleDetected));
     assert_eq!(engine.node_count(), 3);
     assert!(engine.route_snapshot().is_acyclic());
 
-    // Проверяем describe() / describe_dot()
     let route = engine.route_snapshot();
     let dump = route.describe();
     assert!(dump.contains(&format!("NODE {a}")));
     assert!(dump.contains(&format!("SUB  {ta} -> {b}")));
     assert!(route.describe_dot().starts_with("digraph engine {"));
 
-    // Удаляем подграф с корнем b — должны удалиться b и c, остаться только a
-    let mut clear = engine.edit();
+    let mut clear = engine.draft();
     clear.clear_subgraph(b);
-    let report = engine.commit(clear).expect("clear subgraph ok");
-    assert_eq!(report.applied, 1);
+    let report = engine.apply_draft(clear).expect("clear subgraph ok");
+    assert_eq!(report.applied, 2);
     assert_eq!(engine.node_count(), 1);
     let after = engine.route_snapshot();
     assert!(after.topic_of.contains_key(&a));
@@ -329,7 +327,7 @@ fn dynamic_recommit_cycle_rollback_and_subgraph_clear() {
 }
 
 #[test]
-fn draft_rejects_encrypted_into_pcm_without_breaking_working() {
+fn draft_rejects_encrypted_into_pcm_and_add_remove_same_node() {
     let mut engine: Engine<TestAudioNode> = Engine::builder().build();
     let working_node = NodeId::from_u128(1);
     let working_topic = TopicId::from_u128(10);
@@ -342,6 +340,7 @@ fn draft_rejects_encrypted_into_pcm_without_breaking_working() {
     );
     engine.apply_draft(init).expect("valid working draft");
 
+    // 1. Зашифрованный Opus в PCM Mix должен отклониться, working остаётся целым
     let net_in = NodeId::from_u128(2);
     let mix = NodeId::from_u128(3);
     let t_enc = TopicId::from_u128(20);
@@ -368,9 +367,15 @@ fn draft_rejects_encrypted_into_pcm_without_breaking_working() {
         expected: PortSpec::PCM_PLAIN,
         actual: PortSpec::OPUS_ENCRYPTED,
     }));
-
     assert_eq!(engine.node_count(), 1);
-    let working = engine.route_snapshot();
-    assert!(working.topic_of.contains_key(&working_node));
-    assert!(!working.topic_of.contains_key(&net_in));
+
+    // 2. Добавление и удаление одного и того же узла в одном драфте не оставляет зомби-узлов
+    let temp = NodeId::from_u128(99);
+    let mut churn = engine.draft();
+    churn
+        .add_node(temp, TestAudioNode::Gain { factor: 1.0 }, None)
+        .remove_node(temp);
+    engine.apply_draft(churn).expect("add+remove draft ok");
+    assert_eq!(engine.node_count(), 1);
+    assert!(engine.node_mut(temp).is_none());
 }

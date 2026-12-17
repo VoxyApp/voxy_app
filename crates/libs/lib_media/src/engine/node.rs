@@ -1,3 +1,5 @@
+//! Контракт узла графа ([`Node`]), его спецификации ([`NodeSpec`]) и контекстов исполнения.
+
 use lib_protocol::Identity;
 use vibraudio::core::Channels;
 
@@ -12,6 +14,7 @@ pub struct ParamId(pub u16);
 /// Статические характеристики узла, известные при сборке и валидации графа.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NodeSpec {
+    /// Человекочитаемое имя узла для логов и отладки.
     pub name: &'static str,
     /// Типы входных портов, которые принимает узел (пусто — источник).
     pub inputs: &'static [PortSpec],
@@ -24,27 +27,35 @@ pub struct NodeSpec {
 /// Контекст подготовки узла (вызывается на control-потоке, аллокации разрешены).
 #[derive(Debug, Clone, Copy)]
 pub struct PrepareCtx {
+    /// Рабочая частота дискретизации (Гц).
     pub sample_rate: u32,
+    /// Конфигурация каналов.
     pub channels: Channels,
+    /// Размер одного кадра в сэмплах.
     pub frame_samples: usize,
 }
 
 /// Контекст обработки одного кадра (вызывается на RT-пути, без аллокаций).
 #[derive(Debug, Clone, Copy)]
 pub struct ProcessCtx {
+    /// Частота дискретизации кадра (Гц).
     pub sample_rate: u32,
+    /// Конфигурация каналов кадра.
     pub channels: Channels,
+    /// Временная метка в сэмплах.
     pub timestamp: u64,
+    /// Порядковый номер кадра.
     pub seq: u32,
-    /// Выходной `Identity` узла — проставляется движком **до** вызова `process`.
+    /// Выходной `Identity` узла — проставляется движком **до** вызова [`Node::process`].
     pub out_identity: Identity,
 }
 
 /// Базовый трейт любого узла графа `lib_media::engine`.
 ///
 /// Узел не знает про `lib_bus`, `RouteTable` и `FramePool`:
-/// движок передаёт входные `PcmFrame` и предвыделенный `&mut [f32]` выходного слота.
+/// движок передаёт входные [`PcmFrame`] и предвыделенный `&mut [f32]` выходного слота.
 pub trait Node: Send + 'static {
+    /// Возвращает статическую спецификацию узла (имя, входы, выход, задержка).
     fn spec(&self) -> NodeSpec;
 
     /// Выделение внутренних буферов (delay line, state кодека и т.п.) вне RT.

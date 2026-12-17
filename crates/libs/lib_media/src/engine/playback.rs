@@ -1,28 +1,31 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+//! Приёмник аудиокадров (`PlaybackSink`) с обработкой underrun.
 
 use super::frame::PcmFrame;
 
 /// Приёмник аудиокадров (playback sink).
-/// Отдаёт сэмплы в выходной буфер устройства; при отсутствии кадра пишет тишину
-/// и инкрементирует счётчик `underruns`.
+///
+/// Копирует сэмплы в выходной буфер устройства; при отсутствии кадра (`None`)
+/// заполняет буфер тишиной и увеличивает счётчик [`Self::underruns`].
 #[derive(Debug, Default)]
 pub struct PlaybackSink {
     rendered_frames: usize,
-    underruns: AtomicUsize,
+    underruns: usize,
 }
 
 impl PlaybackSink {
+    /// Создаёт новый приёмник с нулевыми счётчиками.
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Записывает кадр в выходной буфер `out`.
-    /// Если `frame` равен `None` (underrun), заполняет `out` нулями.
+    ///
+    /// При `frame == None` (underrun) заполняет `out` нулями.
     #[inline]
     pub fn render(&mut self, frame: Option<&PcmFrame>, out: &mut [f32]) {
         let Some(frame) = frame else {
             out.fill(0.0);
-            self.underruns.fetch_add(1, Ordering::Relaxed);
+            self.underruns = self.underruns.saturating_add(1);
             return;
         };
 
@@ -34,14 +37,16 @@ impl PlaybackSink {
         self.rendered_frames = self.rendered_frames.saturating_add(1);
     }
 
+    /// Количество успешно отрисованных кадров.
     #[inline]
     pub fn rendered_frames(&self) -> usize {
         self.rendered_frames
     }
 
+    /// Количество underrun-событий (вызовов `render(None, ...)`).
     #[inline]
     pub fn underruns(&self) -> usize {
-        self.underruns.load(Ordering::Relaxed)
+        self.underruns
     }
 }
 

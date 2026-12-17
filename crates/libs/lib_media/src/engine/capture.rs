@@ -1,10 +1,14 @@
+//! Источник аудиокадров (`CaptureSource`) поверх предвыделенного [`FramePool`].
+
 use lib_protocol::Identity;
 use vibraudio::core::Channels;
 
 use super::frame::{FramePool, PcmFrame};
 
 /// Источник аудиокадров (capture).
-/// Упаковывает входные сэмплы в предвыделенный `FramePool` без аллокаций на RT-пути.
+///
+/// Упаковывает входные сэмплы в предвыделенный [`FramePool`] без аллокаций
+/// на RT-пути и проставляет монотонные `timestamp` и `seq`.
 pub struct CaptureSource {
     pool: FramePool,
     sample_rate: u32,
@@ -15,6 +19,7 @@ pub struct CaptureSource {
 }
 
 impl CaptureSource {
+    /// Создаёт новый источник захвата с заданным пулом и метаданными потока.
     pub fn new(pool: FramePool, sample_rate: u32, channels: Channels, identity: Identity) -> Self {
         Self {
             pool,
@@ -26,7 +31,8 @@ impl CaptureSource {
         }
     }
 
-    /// Захватывает один кадр из пользовательского замыкания `fill`.
+    /// Захватывает один кадр длиной `len`, заполняя буфер через замыкание `fill`.
+    ///
     /// Возвращает `None`, если пул временно исчерпан.
     #[inline]
     pub fn capture_with<F>(&mut self, len: usize, fill: F) -> Option<PcmFrame>
@@ -54,11 +60,13 @@ impl CaptureSource {
         })
     }
 
+    /// Количество случаев исчерпания пула кадров.
     #[inline]
     pub fn exhausted_count(&self) -> usize {
         self.pool.exhausted_count()
     }
 
+    /// Идентификатор источника, проставляемый на каждый захваченный кадр.
     #[inline]
     pub fn identity(&self) -> Identity {
         self.identity

@@ -1,9 +1,14 @@
+//! Детерминированная текстовая и Graphviz DOT сериализация [`RouteTable`].
+
 use std::fmt::Write;
 
 use super::route::RouteTable;
 
 impl RouteTable {
     /// Компактный детерминированный дамп графа для логов и golden-тестов.
+    ///
+    /// Включает список входов/выходов каждого узла и все активные подписки
+    /// с политиками переполнения и ёмкостями.
     pub fn describe(&self) -> String {
         let mut out = String::new();
 
@@ -14,8 +19,9 @@ impl RouteTable {
             let mut ins: Vec<_> = self
                 .subs_of
                 .get(&node)
-                .map(|v| v.clone())
-                .unwrap_or_default();
+                .map(|v| v.as_slice())
+                .unwrap_or(&[])
+                .to_vec();
             ins.sort_by_key(|t| t.0.as_u128());
 
             let out_topic = self
@@ -38,7 +44,7 @@ impl RouteTable {
 
         for topic in topics {
             if let Some(subs) = self.topics.get(&topic) {
-                let mut sorted = subs.clone();
+                let mut sorted: Vec<_> = subs.iter().collect();
                 sorted.sort_by_key(|s| s.subscriber.0.as_u128());
                 for sub in sorted {
                     let _ = writeln!(

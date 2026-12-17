@@ -1,3 +1,11 @@
+//! Real-time медиа-движок `lib_media::engine` со статической диспатчеризацией.
+//!
+//! Особенности архитектуры:
+//! - Нет `Box<dyn Node>` и vtable — все узлы задаются конкретным типом `N: Node`.
+//! - Атомарное обновление маршрутов через `lib_protocol::state::StateWriter`/`StateReader`.
+//! - Транзакционные правки схемы через [`Engine::draft`] и [`Engine::apply_draft`]
+//!   с полной проверкой типов портов (`PortSpec`), флага шифрования и ацикличности.
+
 pub mod bus;
 pub mod capture;
 pub mod describe;
@@ -14,6 +22,7 @@ use std::sync::Arc;
 use lib_protocol::Identity;
 use lib_protocol::state::{StateHandle, StateReader, StateWriter};
 use rustc_hash::FxHashMap;
+use vibraudio::core::Channels;
 
 pub use bus::{
     AUDIO_CHANNEL_CAPACITY, AUDIO_OVERFLOW_POLICY, CMD_CHANNEL_CAPACITY, CMD_OVERFLOW_POLICY,
@@ -21,38 +30,45 @@ pub use bus::{
 };
 pub use capture::CaptureSource;
 pub use frame::{FramePool, PcmFrame, PooledSamples};
-pub use graph::{CommitReport, DraftGraph, GraphEditor, GraphOp, apply_ops_to_route};
+pub use graph::{CommitReport, DraftGraph};
 pub use node::{Node, NodeSpec, ParamId, PrepareCtx, ProcessCtx};
 pub use playback::PlaybackSink;
 pub use route::{MediaKind, PortSpec, RouteTable, SchemaError};
 pub use sim_clock::SimClock;
 
+/// Бюджет памяти для пула кадров по умолчанию (8 МиБ).
 pub const DEFAULT_POOL_BUDGET_BYTES: usize = 8 * 1024 * 1024;
+/// Размер аудиокадра по умолчанию (20 мс стерео при 48 кГц).
 pub const DEFAULT_FRAME_SAMPLES: usize = 960 * 2;
 
+/// Профиль слота для настройки пула и кодека.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlotProfile {
+    /// Голосовой поток с минимальной задержкой.
     Voice,
+    /// Музыкальный поток повышенного качества.
     Music,
 }
 
+/// Дескриптор активного медиапотока.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StreamHandle {
+    /// Топик потока.
     pub topic: TopicId,
+    /// Идентификатор источника.
     pub identity: Identity,
+    /// Профиль потока.
     pub profile: SlotProfile,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommitError {
-    CycleDetected,
-    RejectedByPredicate,
-}
-
+/// Билдер для настройки и создания [`Engine<N>`].
 #[derive(Debug, Clone, Copy)]
 pub struct EngineBuilder<N: Node> {
+    /// Рабочая частота дискретизации (Гц).
     pub sample_rate: u32,
+    /// Размер одного кадра в сэмплах.
     pub frame_samples: usize,
+    /// Количество слотов в создаваемых [`FramePool`] (`1..=64`).
     pub pool_slots: usize,
     _marker: PhantomData<N>,
 }
@@ -69,21 +85,25 @@ impl<N: Node> Default for EngineBuilder<N> {
 }
 
 impl<N: Node> EngineBuilder<N> {
+    /// Задаёт частоту дискретизации в Гц.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.sample_rate = rate;
         self
     }
 
+    /// Задаёт размер одного кадра в сэмплах.
     pub fn frame_samples(mut self, samples: usize) -> Self {
         self.frame_samples = samples;
         self
     }
 
+    /// Задаёт количество слотов в пуле (ограничивается диапазоном `1..=64`).
     pub fn pool_slots(mut self, slots: usize) -> Self {
         self.pool_slots = slots.clamp(1, 64);
         self
     }
 
+    /// Собирает экземпляр [`Engine<N>`] с пустой таблицей маршрутизации.
     pub fn build(self) -> Engine<N> {
         let (route_writer, route_reader) = StateHandle::new(RouteTable::new()).split();
         Engine {
@@ -98,7 +118,6 @@ impl<N: Node> EngineBuilder<N> {
 }
 
 /// Движок `lib_media::engine` со статической диспатчеризацией узлов `N: Node`.
-/// Без `Box<dyn Node>` и без vtable.
 pub struct Engine<N: Node> {
     route_writer: StateWriter<RouteTable>,
     route_reader: StateReader<RouteTable>,
@@ -109,29 +128,40 @@ pub struct Engine<N: Node> {
 }
 
 impl<N: Node> Engine<N> {
+    /// Возвращает билдер со значениями по умолчанию.
     pub fn builder() -> EngineBuilder<N> {
         EngineBuilder::default()
     }
 
-    pub fn edit(&self) -> GraphEditor<N> {
-        GraphEditor::new()
-    }
-
     /// Создаёт черновик (`draft`) поверх текущей рабочей схемы (`working`).
-    /// Пока не вызван `apply_draft()`, работающее приложение не затрагивается.
+    ///
+    /// Пока не вызван [`Self::apply_draft`], работающее приложение не затрагивается.
     pub fn draft(&self) -> DraftGraph<N> {
         self.with_route(DraftGraph::from_working)
     }
 
-    /// Атомарно применяет `draft` к `working` (аналог `git apply`).
-    /// Если схема невалидна — `working` и `self.nodes` остаются без изменений.
+    /// Атомарно применяет `draft` к `working`.
+    ///
+    /// Перед подменой выполняет полную валидацию (циклы, типы портов, шифрование),
+    /// пересчитывает `exec_order` и вызывает [`Node::prepare`] для всех новых узлов.
+    /// При любой ошибке рабочая схема и узлы остаются без изменений.
     pub fn apply_draft(&mut self, draft: DraftGraph<N>) -> Result<CommitReport, Vec<SchemaError>> {
-        let (preview, ops, removed_nodes, report) = draft.into_parts();
+        let (mut preview, mut pending_nodes, removed_nodes, report) = draft.into_parts();
 
-        // 1. Валидируем черновик целиком (без мутации `working`).
+        // 1. Полная валидация + расчёт топологического порядка `exec_order`.
         preview.validate()?;
 
-        // 2. Атомарно подменяем `working` через `StateWriter` + `ShadowGuard`.
+        // 2. Подготовка новых узлов на control-потоке (до публикации новой таблицы маршрутов).
+        let prepare_ctx = PrepareCtx {
+            sample_rate: self.sample_rate,
+            channels: Channels::Mono,
+            frame_samples: self.frame_samples,
+        };
+        for node in pending_nodes.values_mut() {
+            node.prepare(&prepare_ctx);
+        }
+
+        // 3. Атомарная подмена `working` через `StateWriter` + `ShadowGuard`.
         let mut preview = Some(preview);
         self.route_writer.modify(|route| {
             if let Some(next) = preview.take() {
@@ -139,112 +169,59 @@ impl<N: Node> Engine<N> {
             }
         });
 
-        // 3. Синхронизируем владельцев `N` только после успешной подмены маршрутов.
+        // 4. Синхронизация владельцев `N`.
         for id in removed_nodes {
             self.nodes.remove(&id);
         }
-        for op in ops {
-            if let GraphOp::AddNode { id, node, .. } = op {
-                self.nodes.insert(id, node);
-            }
-        }
-
-        Ok(report)
-    }
-
-    pub fn commit(&mut self, editor: GraphEditor<N>) -> Result<CommitReport, CommitError> {
-        self.commit_if(editor, |_| true)
-    }
-
-    pub fn commit_if<F>(
-        &mut self,
-        editor: GraphEditor<N>,
-        predicate: F,
-    ) -> Result<CommitReport, CommitError>
-    where
-        F: FnOnce(&RouteTable) -> bool,
-    {
-        let mut ops = Some(editor.into_ops());
-        let mut predicate = Some(predicate);
-        let mut report = CommitReport::default();
-        let mut added_nodes: Vec<(NodeId, N)> = Vec::new();
-        let mut removed_nodes: Vec<NodeId> = Vec::new();
-        let mut err: Option<CommitError> = None;
-
-        let committed = self.route_writer.modify_if(|route| {
-            let Some(ops) = ops.take() else {
-                return false;
-            };
-            let (r, added, removed) = apply_ops_to_route(route, ops);
-            route.normalize();
-
-            if !route.is_acyclic() {
-                err = Some(CommitError::CycleDetected);
-                return false;
-            }
-            if let Some(pred) = predicate.take() {
-                if !pred(route) {
-                    err = Some(CommitError::RejectedByPredicate);
-                    return false;
-                }
-            }
-
-            report = r;
-            added_nodes = added;
-            removed_nodes = removed;
-            true
-        });
-
-        if !committed {
-            return Err(err.unwrap_or(CommitError::RejectedByPredicate));
-        }
-
-        for (id, node) in added_nodes {
+        for (id, node) in pending_nodes {
             self.nodes.insert(id, node);
         }
-        for id in removed_nodes {
-            self.nodes.remove(&id);
-        }
 
         Ok(report)
     }
 
-    /// Снимок таблицы маршрутизации (сразу отпускает read-lock `watch`).
+    /// Возвращает снимок текущей таблицы маршрутизации.
     #[inline]
     pub fn route_snapshot(&self) -> Arc<RouteTable> {
         self.route_reader.get_arc()
     }
 
-    /// Короткий доступ к таблице маршрутизации на RT-пути без клона `Arc`.
+    /// Предоставляет короткий доступ к рабочей `RouteTable` без клонирования `Arc`.
     #[inline]
     pub fn with_route<R>(&self, f: impl FnOnce(&RouteTable) -> R) -> R {
         let guard = self.route_reader.get();
         f(&guard)
     }
 
+    /// Создаёт дополнительный `StateReader<RouteTable>` для наблюдения из других потоков.
     pub fn subscribe_route(&self) -> StateReader<RouteTable> {
         self.route_reader.clone()
     }
 
+    /// Создаёт новый [`FramePool`] с настройками движка (`pool_slots`, `frame_samples`).
     pub fn create_pool(&self) -> FramePool {
         FramePool::new(self.pool_slots, self.frame_samples)
     }
 
+    /// Частота дискретизации движка (Гц).
     #[inline]
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
 
+    /// Размер кадра движка в сэмплах.
     #[inline]
     pub fn frame_samples(&self) -> usize {
         self.frame_samples
     }
 
+    /// Количество активных узлов в движке.
     #[inline]
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
+    /// Возвращает мутабельную ссылку на узел по его идентификатору.
     #[inline]
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut N> {
         self.nodes.get_mut(&id)
@@ -284,20 +261,20 @@ mod tests {
     }
 
     #[test]
-    fn commit_applies_nodes_and_routes() {
+    fn apply_draft_applies_nodes_and_routes() {
         let mut engine: Engine<TestNode> =
             Engine::builder().pool_slots(4).frame_samples(480).build();
         let n1 = NodeId::from_u128(1);
         let n2 = NodeId::from_u128(2);
         let t1 = TopicId::from_u128(10);
 
-        let mut editor = engine.edit();
-        editor
+        let mut draft = engine.draft();
+        draft
             .add_node(n1, TestNode::Pcm, Some(t1))
             .add_node(n2, TestNode::Pcm, None)
             .subscribe_created(n2, 0);
 
-        let report = engine.commit(editor).expect("commit must succeed");
+        let report = engine.apply_draft(draft).expect("draft must succeed");
         assert_eq!(report.created, 2);
         assert_eq!(report.skipped, 0);
         assert_eq!(engine.node_count(), 2);
@@ -305,27 +282,30 @@ mod tests {
         let route = engine.route_snapshot();
         assert_eq!(route.topic_of.get(&n1), Some(&t1));
         assert_eq!(route.subs_of.get(&n2), Some(&vec![t1]));
+        assert_eq!(route.exec_order.len(), 2);
     }
 
     #[test]
-    fn commit_rejects_cycle_and_rolls_back_route_and_nodes() {
+    fn apply_draft_rejects_cycle_and_keeps_working() {
         let mut engine: Engine<TestNode> = Engine::builder().build();
         let a = NodeId::from_u128(1);
         let b = NodeId::from_u128(2);
         let ta = TopicId::from_u128(10);
         let tb = TopicId::from_u128(20);
 
-        let mut initial = engine.edit();
+        let mut initial = engine.draft();
         initial
             .add_node(a, TestNode::Pcm, Some(ta))
             .add_node(b, TestNode::Pcm, Some(tb))
             .subscribe(b, ta);
-        engine.commit(initial).expect("initial commit ok");
+        engine.apply_draft(initial).expect("initial draft ok");
 
-        let mut cycle = engine.edit();
+        let mut cycle = engine.draft();
         cycle.subscribe(a, tb);
-        let err = engine.commit(cycle).expect_err("cycle must be rejected");
-        assert_eq!(err, CommitError::CycleDetected);
+        let errs = engine
+            .apply_draft(cycle)
+            .expect_err("cycle must be rejected");
+        assert!(errs.contains(&SchemaError::CycleDetected));
 
         let route = engine.route_snapshot();
         assert!(route.is_acyclic());
@@ -362,7 +342,6 @@ mod tests {
             actual: PortSpec::OPUS_ENCRYPTED,
         }));
 
-        // Working-версия осталась нетронутой.
         assert_eq!(engine.node_count(), 1);
         let working = engine.route_snapshot();
         assert!(working.topic_of.contains_key(&working_node));

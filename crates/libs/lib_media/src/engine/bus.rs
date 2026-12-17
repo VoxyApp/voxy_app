@@ -1,3 +1,7 @@
+//! Идентификаторы шины (`TopicId`, `NodeId`) и описание подписок (`Subscription`).
+//!
+//! Все идентификаторы — 16-байтные `Copy`-обёртки над UUID без heap-аллокаций.
+
 use lib_bus::OverflowPolicy;
 use lib_protocol::uuid;
 use std::fmt;
@@ -14,33 +18,37 @@ pub const AUDIO_OVERFLOW_POLICY: OverflowPolicy = OverflowPolicy::DropNewest;
 /// Политика переполнения по умолчанию для команд.
 pub const CMD_OVERFLOW_POLICY: OverflowPolicy = OverflowPolicy::Block;
 
-/// Бинарный идентификатор топика (16 байт, Copy, без аллокаций).
-/// Можно заменить на реэкспорт из `id_type!(TopicId, "tp_")`, если добавишь его туда.
+/// Бинарный идентификатор топика (16 байт, `Copy`, без аллокаций).
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TopicId(pub uuid::Uuid);
 
 impl TopicId {
+    /// Генерирует случайный UUIDv4-идентификатор топика.
     #[inline(always)]
     pub fn new_v4() -> Self {
         Self(uuid::Uuid::new_v4())
     }
 
+    /// Генерирует упорядоченный по времени UUIDv7-идентификатор топика.
     #[inline(always)]
     pub fn now_v7() -> Self {
         Self(uuid::Uuid::now_v7())
     }
 
+    /// Возвращает нулевой идентификатор.
     #[inline(always)]
     pub const fn nil() -> Self {
         Self(uuid::Uuid::nil())
     }
 
+    /// Создаёт идентификатор из 128-битного целого (удобно для тестов).
     #[inline(always)]
     pub const fn from_u128(value: u128) -> Self {
         Self(uuid::Uuid::from_u128(value))
     }
 
+    /// Возвращает сырые 16 байт идентификатора.
     #[inline(always)]
     pub fn as_bytes(&self) -> &[u8; 16] {
         self.0.as_bytes()
@@ -53,27 +61,31 @@ impl fmt::Display for TopicId {
     }
 }
 
-/// Бинарный идентификатор узла графа (16 байт, Copy, без аллокаций).
+/// Бинарный идентификатор узла графа (16 байт, `Copy`, без аллокаций).
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct NodeId(pub uuid::Uuid);
 
 impl NodeId {
+    /// Генерирует случайный UUIDv4-идентификатор узла.
     #[inline(always)]
     pub fn new_v4() -> Self {
         Self(uuid::Uuid::new_v4())
     }
 
+    /// Генерирует упорядоченный по времени UUIDv7-идентификатор узла.
     #[inline(always)]
     pub fn now_v7() -> Self {
         Self(uuid::Uuid::now_v7())
     }
 
+    /// Возвращает нулевой идентификатор.
     #[inline(always)]
     pub const fn nil() -> Self {
         Self(uuid::Uuid::nil())
     }
 
+    /// Создаёт идентификатор из 128-битного целого (удобно для тестов).
     #[inline(always)]
     pub const fn from_u128(value: u128) -> Self {
         Self(uuid::Uuid::from_u128(value))
@@ -86,20 +98,26 @@ impl fmt::Display for NodeId {
     }
 }
 
-/// Цель подписки: либо уже известный `TopicId`, либо отложенная ссылка
-/// на топик, созданный `k`-й операцией внутри текущего пакета `GraphEditor`.
+/// Цель подписки: известный [`TopicId`] или отложенная ссылка на топик,
+/// созданный `k`-й операцией `add_node` внутри текущего пакета.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubscriptionTarget {
+    /// Подписка на уже известный топик.
     Topic(TopicId),
+    /// Отложенная подписка на выходной топик `k`-го созданного узла.
     Created(usize),
 }
 
 /// Описание подписки на топик внутри `RouteTable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Subscription {
+    /// Узел-подписчик.
     pub subscriber: NodeId,
+    /// Целевой топик (или отложенный индекс).
     pub target: SubscriptionTarget,
+    /// Политика переполнения буфера подписчика.
     pub policy: OverflowPolicy,
+    /// Ёмкость очереди подписчика.
     pub capacity: usize,
 }
 
@@ -137,7 +155,8 @@ impl Subscription {
         }
     }
 
-    /// Разрешает `SubscriptionTarget::Created(k)` в конкретный `TopicId`.
+    /// Разрешает `SubscriptionTarget::Created(k)` в конкретный [`TopicId`].
+    ///
     /// Возвращает `None`, если индекс выходит за пределы `created`.
     #[inline]
     pub fn resolve(mut self, created: &[TopicId]) -> Option<Self> {
@@ -148,7 +167,7 @@ impl Subscription {
         Some(self)
     }
 
-    /// Возвращает `TopicId`, если подписка уже разрешена.
+    /// Возвращает [`TopicId`], если подписка уже разрешена.
     #[inline]
     pub const fn resolved_topic(&self) -> Option<TopicId> {
         match self.target {

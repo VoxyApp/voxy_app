@@ -1,115 +1,92 @@
+//! Черновик изменений графа (`DraftGraph<N>`).
+//!
+//! Позволяет вносить пакет изменений поверх копии рабочей `RouteTable` (`preview`),
+//! валидировать схему через [`DraftGraph::validate`] и атомарно применять её
+//! в [`crate::engine::Engine::apply_draft`].
+
 use std::collections::VecDeque;
 
 use lib_bus::OverflowPolicy;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bus::{NodeId, Subscription, SubscriptionTarget, TopicId};
 use super::node::Node;
 use super::route::{RouteTable, SchemaError};
 
-/// Операция изменения графа, накапливаемая в `GraphEditor<N>` / `DraftGraph<N>`.
-pub enum GraphOp<N: Node> {
-    AddNode {
-        id: NodeId,
-        node: N,
-        out_topic: Option<TopicId>,
-    },
-    Subscribe {
-        subscriber: NodeId,
-        topic: TopicId,
-        policy: OverflowPolicy,
-        capacity: usize,
-    },
-    /// Поздний резолв топика, созданного `k`-й операцией `AddNode` в этом же пакете.
-    SubscribeCreated {
-        subscriber: NodeId,
-        kth: usize,
-        policy: OverflowPolicy,
-        capacity: usize,
-    },
-    RemoveNode {
-        id: NodeId,
-    },
-    /// Удаляет корень и все узлы, зависящие от него (подграф).
-    ClearSubgraph {
-        root: NodeId,
-    },
-}
-
-/// Отчёт о применении пакета операций.
+/// Отчёт о количестве операций, применённых при обновлении графа.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitReport {
+    /// Количество созданных узлов.
     pub created: usize,
+    /// Количество успешно применённых операций.
     pub applied: usize,
+    /// Количество пропущенных операций (например, удаление несуществующего узла).
     pub skipped: usize,
 }
 
-/// Черновик изменений схемы (аналог staging area в git).
-/// Работает с копией `RouteTable` (`preview`) и накопленными операциями,
+/// Черновик изменений схемы (аналог staging area в Git).
+///
+/// Хранит копию `RouteTable` (`preview`) и карту `pending_nodes`,
 /// не затрагивая работающий `Engine` до явного вызова `apply_draft()`.
 pub struct DraftGraph<N: Node> {
     preview: RouteTable,
-    ops: Vec<GraphOp<N>>,
-    report: CommitReport,
+    pending_nodes: FxHashMap<NodeId, N>,
+    removed_nodes: FxHashSet<NodeId>,
     created_topics: Vec<Option<TopicId>>,
-    removed_nodes: Vec<NodeId>,
+    report: CommitReport,
 }
 
 impl<N: Node> DraftGraph<N> {
+    /// Создаёт черновик на основе текущей рабочей таблицы маршрутизации.
     pub fn from_working(working: &RouteTable) -> Self {
         Self {
             preview: working.clone(),
-            ops: Vec::new(),
-            report: CommitReport::default(),
+            pending_nodes: FxHashMap::default(),
+            removed_nodes: FxHashSet::default(),
             created_topics: Vec::new(),
-            removed_nodes: Vec::new(),
+            report: CommitReport::default(),
         }
     }
 
-    /// Проверяет текущее состояние черновика, не применяя его к приложению.
-    pub fn validate(&self) -> Result<(), Vec<SchemaError>> {
+    /// Проверяет текущее состояние черновика и пересчитывает `exec_order`.
+    pub fn validate(&mut self) -> Result<(), Vec<SchemaError>> {
         self.preview.validate()
     }
 
-    /// Предпросмотр схемы (для UI / `describe()` / diff перед применением).
+    /// Возвращает ссылку на предварительную `RouteTable` (для UI, diff или `describe()`).
     #[inline]
     pub fn preview_route(&self) -> &RouteTable {
         &self.preview
     }
 
+    /// Возвращает текущий отчёт о накопленных операциях.
     #[inline]
     pub fn report(&self) -> &CommitReport {
         &self.report
     }
 
+    /// Добавляет узел в черновик и регистрирует его порты в `preview`.
     pub fn add_node(&mut self, id: NodeId, node: N, out_topic: Option<TopicId>) -> &mut Self {
         let spec = node.spec();
         self.preview
             .register_node_with_ports(id, out_topic, spec.output, spec.inputs);
         self.created_topics.push(out_topic);
+        self.removed_nodes.remove(&id);
+        self.pending_nodes.insert(id, node);
         self.report.created += 1;
         self.report.applied += 1;
-        self.ops.push(GraphOp::AddNode {
-            id,
-            node,
-            out_topic,
-        });
         self
     }
 
+    /// Подписывает узел `subscriber` на топик `topic` с дефолтной аудио-политикой.
     pub fn subscribe(&mut self, subscriber: NodeId, topic: TopicId) -> &mut Self {
         let sub = Subscription::audio(subscriber, topic);
         self.preview.add_subscription(sub);
         self.report.applied += 1;
-        self.ops.push(GraphOp::Subscribe {
-            subscriber,
-            topic,
-            policy: sub.policy,
-            capacity: sub.capacity,
-        });
         self
     }
 
+    /// Подписывает узел `subscriber` на топик `topic` с явной политикой переполнения и ёмкостью.
     pub fn subscribe_with_policy(
         &mut self,
         subscriber: NodeId,
@@ -117,23 +94,17 @@ impl<N: Node> DraftGraph<N> {
         policy: OverflowPolicy,
         capacity: usize,
     ) -> &mut Self {
-        let sub = Subscription {
+        self.preview.add_subscription(Subscription {
             subscriber,
             target: SubscriptionTarget::Topic(topic),
             policy,
             capacity,
-        };
-        self.preview.add_subscription(sub);
-        self.report.applied += 1;
-        self.ops.push(GraphOp::Subscribe {
-            subscriber,
-            topic,
-            policy,
-            capacity,
         });
+        self.report.applied += 1;
         self
     }
 
+    /// Подписывает узел на выходной топик `kth`-го узла, добавленного в этом же черновике.
     pub fn subscribe_created(&mut self, subscriber: NodeId, kth: usize) -> &mut Self {
         let sub = Subscription::audio_created(subscriber, kth);
         match self.created_topics.get(kth).copied().flatten() {
@@ -150,219 +121,58 @@ impl<N: Node> DraftGraph<N> {
                 self.report.skipped += 1;
             }
         }
-        self.ops.push(GraphOp::SubscribeCreated {
-            subscriber,
-            kth,
-            policy: sub.policy,
-            capacity: sub.capacity,
-        });
         self
     }
 
+    /// Удаляет узел из черновика (корректно обрабатывает удаление ещё не закоммиченного узла).
     pub fn remove_node(&mut self, id: NodeId) -> &mut Self {
-        if self.preview.subs_of.contains_key(&id) || self.preview.topic_of.contains_key(&id) {
+        let existed_in_pending = self.pending_nodes.remove(&id).is_some();
+        let existed_in_route =
+            self.preview.subs_of.contains_key(&id) || self.preview.topic_of.contains_key(&id);
+
+        if existed_in_route {
             self.preview.remove_node(id);
-            self.removed_nodes.push(id);
+            if !existed_in_pending {
+                self.removed_nodes.insert(id);
+            }
+            self.report.applied += 1;
+        } else if existed_in_pending {
             self.report.applied += 1;
         } else {
             self.report.skipped += 1;
         }
-        self.ops.push(GraphOp::RemoveNode { id });
         self
     }
 
+    /// Удаляет узел `root` и все узлы, достижимые от него по исходящим подпискам.
     pub fn clear_subgraph(&mut self, root: NodeId) -> &mut Self {
         let to_remove = collect_subgraph(&self.preview, root);
         if to_remove.is_empty() {
             self.report.skipped += 1;
         } else {
             for id in to_remove {
-                self.preview.remove_node(id);
-                self.removed_nodes.push(id);
-            }
-            self.report.applied += 1;
-        }
-        self.ops.push(GraphOp::ClearSubgraph { root });
-        self
-    }
-
-    pub fn into_parts(self) -> (RouteTable, Vec<GraphOp<N>>, Vec<NodeId>, CommitReport) {
-        (self.preview, self.ops, self.removed_nodes, self.report)
-    }
-}
-
-/// Строитель пакета изменений графа (используется только вне RT-потока).
-pub struct GraphEditor<N: Node> {
-    ops: Vec<GraphOp<N>>,
-}
-
-impl<N: Node> Default for GraphEditor<N> {
-    fn default() -> Self {
-        Self { ops: Vec::new() }
-    }
-}
-
-impl<N: Node> GraphEditor<N> {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn add_node(&mut self, id: NodeId, node: N, out_topic: Option<TopicId>) -> &mut Self {
-        self.ops.push(GraphOp::AddNode {
-            id,
-            node,
-            out_topic,
-        });
-        self
-    }
-
-    pub fn subscribe(&mut self, subscriber: NodeId, topic: TopicId) -> &mut Self {
-        let sub = Subscription::audio(subscriber, topic);
-        self.ops.push(GraphOp::Subscribe {
-            subscriber,
-            topic,
-            policy: sub.policy,
-            capacity: sub.capacity,
-        });
-        self
-    }
-
-    pub fn subscribe_with_policy(
-        &mut self,
-        subscriber: NodeId,
-        topic: TopicId,
-        policy: OverflowPolicy,
-        capacity: usize,
-    ) -> &mut Self {
-        self.ops.push(GraphOp::Subscribe {
-            subscriber,
-            topic,
-            policy,
-            capacity,
-        });
-        self
-    }
-
-    pub fn subscribe_created(&mut self, subscriber: NodeId, kth: usize) -> &mut Self {
-        let sub = Subscription::audio_created(subscriber, kth);
-        self.ops.push(GraphOp::SubscribeCreated {
-            subscriber,
-            kth,
-            policy: sub.policy,
-            capacity: sub.capacity,
-        });
-        self
-    }
-
-    pub fn remove_node(&mut self, id: NodeId) -> &mut Self {
-        self.ops.push(GraphOp::RemoveNode { id });
-        self
-    }
-
-    pub fn clear_subgraph(&mut self, root: NodeId) -> &mut Self {
-        self.ops.push(GraphOp::ClearSubgraph { root });
-        self
-    }
-
-    pub fn into_ops(self) -> Vec<GraphOp<N>> {
-        self.ops
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.ops.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.ops.len()
-    }
-}
-
-/// Применяет пакет операций к shadow-копии `RouteTable`.
-pub fn apply_ops_to_route<N: Node>(
-    route: &mut RouteTable,
-    ops: Vec<GraphOp<N>>,
-) -> (CommitReport, Vec<(NodeId, N)>, Vec<NodeId>) {
-    let mut report = CommitReport::default();
-    let mut created_topics: Vec<Option<TopicId>> = Vec::new();
-    let mut added_nodes: Vec<(NodeId, N)> = Vec::new();
-    let mut removed_nodes: Vec<NodeId> = Vec::new();
-
-    for op in ops {
-        match op {
-            GraphOp::AddNode {
-                id,
-                node,
-                out_topic,
-            } => {
-                let spec = node.spec();
-                route.register_node_with_ports(id, out_topic, spec.output, spec.inputs);
-                created_topics.push(out_topic);
-                added_nodes.push((id, node));
-                report.created += 1;
-                report.applied += 1;
-            }
-            GraphOp::Subscribe {
-                subscriber,
-                topic,
-                policy,
-                capacity,
-            } => {
-                if route.topics.contains_key(&topic) {
-                    route.add_subscription(Subscription {
-                        subscriber,
-                        target: SubscriptionTarget::Topic(topic),
-                        policy,
-                        capacity,
-                    });
-                    report.applied += 1;
-                } else {
-                    report.skipped += 1;
-                }
-            }
-            GraphOp::SubscribeCreated {
-                subscriber,
-                kth,
-                policy,
-                capacity,
-            } => match created_topics.get(kth).copied().flatten() {
-                Some(topic) => {
-                    route.add_subscription(Subscription {
-                        subscriber,
-                        target: SubscriptionTarget::Topic(topic),
-                        policy,
-                        capacity,
-                    });
-                    report.applied += 1;
-                }
-                None => {
-                    report.skipped += 1;
-                }
-            },
-            GraphOp::RemoveNode { id } => {
-                if route.subs_of.contains_key(&id) || route.topic_of.contains_key(&id) {
-                    route.remove_node(id);
-                    removed_nodes.push(id);
-                    report.applied += 1;
-                } else {
-                    report.skipped += 1;
-                }
-            }
-            GraphOp::ClearSubgraph { root } => {
-                let to_remove = collect_subgraph(route, root);
-                if to_remove.is_empty() {
-                    report.skipped += 1;
-                } else {
-                    for id in to_remove {
-                        route.remove_node(id);
-                        removed_nodes.push(id);
-                    }
-                    report.applied += 1;
-                }
+                self.remove_node(id);
             }
         }
+        self
     }
 
-    (report, added_nodes, removed_nodes)
+    /// Разбирает черновик на составные части для применения в `Engine::apply_draft`.
+    pub fn into_parts(
+        self,
+    ) -> (
+        RouteTable,
+        FxHashMap<NodeId, N>,
+        FxHashSet<NodeId>,
+        CommitReport,
+    ) {
+        (
+            self.preview,
+            self.pending_nodes,
+            self.removed_nodes,
+            self.report,
+        )
+    }
 }
 
 fn collect_subgraph(route: &RouteTable, root: NodeId) -> Vec<NodeId> {
