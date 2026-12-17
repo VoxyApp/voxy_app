@@ -2,10 +2,14 @@
 
 use thiserror::Error;
 
+use crate::engine;
+
 pub type Result<T> = core::result::Result<T, Error>;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("Engine schema errors: {0}")]
+    Engine(#[from] engine::SchemaErrors),
     #[error("Vibraudio error: {0}")]
     Vibraudio(#[from] vibraudio::core::Error),
     #[error("QUIC error: {0}")]

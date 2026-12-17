@@ -7,6 +7,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::engine::{SchemaError, SchemaErrors};
+
 use super::bus::{NodeId, Subscription, TopicId};
 
 /// Открытый идентификатор типа данных на порту (аналог `ComponentType` в `voxy_dock`).
@@ -110,51 +112,6 @@ impl PortSpec {
     pub const METRICS: Self = Self::plain(DataType::METRICS);
     /// Незашифрованный поток команд.
     pub const COMMAND: Self = Self::plain(DataType::COMMAND);
-}
-
-/// Ошибки валидации схемы графа. Собираются все за один проход [`RouteTable::validate`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SchemaError {
-    /// В графе обнаружен цикл зависимостей.
-    CycleDetected,
-    /// Узел подписан на топик, которого нет в таблице маршрутизации.
-    MissingTopic {
-        /// Узел-подписчик.
-        subscriber: NodeId,
-        /// Несуществующий топик.
-        topic: TopicId,
-    },
-    /// Узел-источник (`inputs: &[]`) подписан на входящий топик.
-    UnexpectedInput {
-        /// Узел-источник.
-        subscriber: NodeId,
-        /// Лишний входящий топик.
-        topic: TopicId,
-        /// Спецификация порта этого топика.
-        actual: PortSpec,
-    },
-    /// Тип данных (`DataType`) на выходе источника несовместим со входами подписчика.
-    IncompatiblePort {
-        /// Узел-подписчик.
-        subscriber: NodeId,
-        /// Входящий топик.
-        topic: TopicId,
-        /// Ожидаемый тип порта (первый в списке входов подписчика).
-        expected: PortSpec,
-        /// Фактический тип порта топика.
-        actual: PortSpec,
-    },
-    /// Тип данных совпадает, но не совпадают флаги порта (`PortFlags`).
-    FlagsMismatch {
-        /// Узел-подписчик.
-        subscriber: NodeId,
-        /// Входящий топик.
-        topic: TopicId,
-        /// Ожидаемые флаги порта.
-        expected: PortFlags,
-        /// Фактические флаги на топике.
-        actual: PortFlags,
-    },
 }
 
 /// Чисто `Clone` таблица маршрутизации (без `Box<dyn Node>`),
@@ -300,8 +257,8 @@ impl RouteTable {
     /// Выполняет полную валидацию схемы и пересчитывает [`Self::exec_order`].
     ///
     /// Не прерывается на первой ошибке — возвращает все найденные проблемы сразу.
-    pub fn validate(&mut self) -> Result<(), Vec<SchemaError>> {
-        let mut errors = Vec::new();
+    pub fn validate(&mut self) -> Result<(), SchemaErrors> {
+        let mut errors = SchemaErrors::new();
 
         match self.compute_topo_order() {
             Some(order) => self.exec_order = order,

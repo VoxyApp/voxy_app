@@ -10,10 +10,12 @@ use std::marker::PhantomData;
 use lib_bus::OverflowPolicy;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::engine::SchemaErrors;
+
 use super::bus::{NodeId, Subscription, SubscriptionTarget, TopicId};
 use super::kind::EngineKind;
 use super::node::Node;
-use super::route::{RouteTable, SchemaError};
+use super::route::RouteTable;
 
 /// Отчёт о количестве операций, применённых при обновлении графа.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -53,7 +55,7 @@ impl<K: EngineKind, N: Node<K>> DraftGraph<K, N> {
     }
 
     /// Проверяет текущее состояние черновика и пересчитывает `exec_order`.
-    pub fn validate(&mut self) -> Result<(), Vec<SchemaError>> {
+    pub fn validate(&mut self) -> Result<(), SchemaErrors> {
         self.preview.validate()
     }
 

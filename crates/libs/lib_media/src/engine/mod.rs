@@ -12,11 +12,14 @@ pub mod capture;
 pub mod describe;
 pub mod frame;
 pub mod graph;
+pub mod io_loopback;
 pub mod kind;
 pub mod node;
+pub mod params;
 pub mod playback;
 pub mod route;
 pub mod runner;
+pub mod schema_errors;
 pub mod sim_clock;
 
 use std::marker::PhantomData;
@@ -34,14 +37,17 @@ pub use bus::{
 pub use capture::CaptureSource;
 pub use frame::{FramePool, PcmFrame, PooledSamples};
 pub use graph::{CommitReport, DraftGraph};
+pub use io_loopback::AudioIoPipeline;
 pub use kind::{AudioPcmKind, EngineKind};
 pub use node::{
     AudioPrepareCtx, AudioProcessCtx, LoopNode, LoopStep, LoopStop, Node, NodeSpec, ParamId,
     PrepareCtx, ProcessCtx, RunAllIters,
 };
+pub use params::{ParamCmd, ParamReceiver, ParamSender, param_channel};
 pub use playback::PlaybackSink;
-pub use route::{DataType, PortSpec, RouteTable, SchemaError};
+pub use route::{PortFlags, PortSpec, RouteTable};
 pub use runner::AudioRunner;
+pub use schema_errors::{SchemaError, SchemaErrors, format_schema_errors};
 pub use sim_clock::SimClock;
 
 /// Специализированный движок для несжатого аудио PCM (`AudioPcmKind`).
@@ -158,7 +164,7 @@ impl<K: EngineKind, N: Node<K>> Engine<K, N> {
         &mut self,
         draft: DraftGraph<K, N>,
         prepare_ctx: &K::PrepareCtx,
-    ) -> Result<CommitReport, Vec<SchemaError>> {
+    ) -> Result<CommitReport, SchemaErrors> {
         let (mut preview, mut pending_nodes, removed_nodes, report) = draft.into_parts();
 
         // 1. Полная валидация + расчёт топологического порядка `exec_order`.
@@ -236,7 +242,7 @@ impl<N: Node<AudioPcmKind>> AudioEngine<N> {
     pub fn apply_draft(
         &mut self,
         draft: DraftGraph<AudioPcmKind, N>,
-    ) -> Result<CommitReport, Vec<SchemaError>> {
+    ) -> Result<CommitReport, SchemaErrors> {
         let ctx = AudioPrepareCtx {
             sample_rate: self.sample_rate,
             channels: Channels::Mono,

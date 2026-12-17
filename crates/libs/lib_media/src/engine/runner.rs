@@ -7,6 +7,8 @@ use lib_protocol::{Identity, Slot, Ssrc};
 use rustc_hash::FxHashMap;
 use vibraudio::core::Channels;
 
+use crate::engine::ParamReceiver;
+
 use super::bus::{NodeId, TopicId};
 use super::frame::{FramePool, PcmFrame};
 use super::kind::AudioPcmKind;
@@ -25,6 +27,8 @@ pub struct AudioRunner {
     topic_frames: FxHashMap<TopicId, PcmFrame>,
     /// Переиспользуемый список входов для одного узла (очищается без деаллокации).
     inputs_buf: Vec<PcmFrame>,
+    /// Неблокирующий SPSC-приёмник команд параметров.
+    param_rx: Option<ParamReceiver>,
 }
 
 impl AudioRunner {
@@ -45,7 +49,14 @@ impl AudioRunner {
             timestamp: 0,
             topic_frames: FxHashMap::with_capacity_and_hasher(max_topics, Default::default()),
             inputs_buf: Vec::with_capacity(max_inputs_per_node),
+            param_rx: None,
         }
+    }
+
+    /// Подключает SPSC-очередь команд параметров к раннеру.
+    pub fn with_param_receiver(mut self, param_rx: ParamReceiver) -> Self {
+        self.param_rx = Some(param_rx);
+        self
     }
 
     /// Один RT-тик по текущему снимку `route`.
@@ -59,6 +70,10 @@ impl AudioRunner {
         nodes: &mut FxHashMap<NodeId, N>,
         external_inputs: &[(TopicId, PcmFrame)],
     ) {
+        if let Some(rx) = &self.param_rx {
+            rx.drain_into(nodes);
+        }
+
         self.topic_frames.clear();
         for (topic, frame) in external_inputs {
             self.topic_frames.insert(*topic, frame.clone());
