@@ -13,7 +13,7 @@ use egui::{
 };
 
 pub fn show_notifications_screen(ui: &mut Ui, dm: &mut DataManager) -> Option<ScreenNavAction> {
-    voxy_common::alloc_scope!("screen::notifications");
+    lib_utils::alloc_scope!("screen::notifications");
     let theme = VoxyTheme::current(ui);
     let mut nav = None;
 

@@ -1,5 +1,5 @@
-use crate::alloc::tracker::{self, AllocSnapshot, ScopeStat};
 use crate::str::StackStr;
+use lib_utils::alloc::tracker::{self, AllocSnapshot, ScopeStat};
 use lib_utils::time::Instant;
 use std::fmt::Write;
 
@@ -53,7 +53,9 @@ impl Default for FrameTimeDebug {
 impl FrameTimeDebug {
     #[inline]
     pub fn push_frame_time(&mut self, ms: f64) {
-        if self.paused { return; }
+        if self.paused {
+            return;
+        }
         let i = self.frame_time_idx % FRAME_WINDOW;
         self.frame_times[i] = ms;
         self.frame_time_idx += 1;
@@ -64,9 +66,12 @@ impl FrameTimeDebug {
 
     pub fn stats(&mut self) -> FrameTimeStats {
         let n = self.frame_time_count.min(FRAME_WINDOW as u32);
-        if n == 0 { return self.stats; }
+        if n == 0 {
+            return self.stats;
+        }
         let idx = self.frame_time_idx;
-        if self.stats_calc_idx != usize::MAX && idx.wrapping_sub(self.stats_calc_idx) < STATS_EVERY {
+        if self.stats_calc_idx != usize::MAX && idx.wrapping_sub(self.stats_calc_idx) < STATS_EVERY
+        {
             return self.stats;
         }
         self.stats_calc_idx = idx;
@@ -78,12 +83,16 @@ impl FrameTimeDebug {
             let v = self.frame_times[i];
             if v > 0.0 {
                 self.copy_sorted[n] = v;
-                if v > FRAME_BUDGET_MS { over = over.saturating_add(1); }
+                if v > FRAME_BUDGET_MS {
+                    over = over.saturating_add(1);
+                }
                 n += 1;
             }
         }
         self.over_budget = over;
-        if n == 0 { return self.stats; }
+        if n == 0 {
+            return self.stats;
+        }
 
         let slice = &mut self.copy_sorted[..n];
         slice.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Less));
@@ -102,15 +111,25 @@ impl FrameTimeDebug {
     }
 
     pub fn last_frame_ms(&self) -> f64 {
-        if self.frame_time_count == 0 { return 0.0; }
+        if self.frame_time_count == 0 {
+            return 0.0;
+        }
         let i = (self.frame_time_idx + FRAME_WINDOW - 1) % FRAME_WINDOW;
         self.frame_times[i]
     }
 
-    pub fn paused(&self) -> bool { self.paused }
-    pub fn set_paused(&mut self, paused: bool) { self.paused = paused; }
-    pub fn graph_visible(&self) -> bool { self.graph_visible }
-    pub fn set_graph_visible(&mut self, visible: bool) { self.graph_visible = visible; }
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+    pub fn graph_visible(&self) -> bool {
+        self.graph_visible
+    }
+    pub fn set_graph_visible(&mut self, visible: bool) {
+        self.graph_visible = visible;
+    }
 
     pub fn paint_graph(&mut self, ui: &mut egui::Ui) {
         const GRAPH_W: f32 = 460.0;
@@ -118,17 +137,23 @@ impl FrameTimeDebug {
         const GRAPH_MAX_MS: f64 = 50.0;
 
         let n = self.frame_time_count.min(FRAME_WINDOW as u32) as usize;
-        if n < 2 { return; }
+        if n < 2 {
+            return;
+        }
 
-        let (rect, _response) = ui.allocate_exact_size(
-            egui::vec2(GRAPH_W, GRAPH_HEIGHT),
-            egui::Sense::hover(),
-        );
+        let (rect, _response) =
+            ui.allocate_exact_size(egui::vec2(GRAPH_W, GRAPH_HEIGHT), egui::Sense::hover());
 
-        if !ui.is_rect_visible(rect) { return; }
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
 
         let painter = ui.painter_at(rect);
-        let y_scale = if GRAPH_MAX_MS > 0.0 { GRAPH_HEIGHT as f64 / GRAPH_MAX_MS } else { 1.0 };
+        let y_scale = if GRAPH_MAX_MS > 0.0 {
+            GRAPH_HEIGHT as f64 / GRAPH_MAX_MS
+        } else {
+            1.0
+        };
         let step_x = GRAPH_W / (FRAME_WINDOW.saturating_sub(1)) as f32;
 
         let grid = [
@@ -206,7 +231,11 @@ impl Default for AllocHudState {
             fps: 0.0,
             allocs_per_sec: 0.0,
             kb_per_sec: 0.0,
-            top_scopes: [ScopeStat { name: "", count: 0, bytes: 0 }; TOP_SCOPES],
+            top_scopes: [ScopeStat {
+                name: "",
+                count: 0,
+                bytes: 0,
+            }; TOP_SCOPES],
             top_len: 0,
             visible: true,
             expanded: true,
@@ -220,7 +249,11 @@ impl Default for AllocHudState {
 impl AllocHudState {
     #[inline]
     pub fn begin_frame(&mut self, now_secs: f64) {
-        let mut dummy = [ScopeStat { name: "", count: 0, bytes: 0 }; 1];
+        let mut dummy = [ScopeStat {
+            name: "",
+            count: 0,
+            bytes: 0,
+        }; 1];
         let _ = tracker::take_frame_top_scopes(&mut dummy);
 
         self.frame_start = tracker::snapshot();
@@ -230,11 +263,21 @@ impl AllocHudState {
         }
     }
 
-    pub fn set_visible(&mut self, visible: bool) { self.visible = visible; }
-    pub fn visible(&self) -> bool { self.visible }
-    pub fn last_frame_ms(&self) -> f64 { self.last_frame_ms }
-    pub fn last_frame_allocs(&self) -> u64 { self.last_frame_allocs }
-    pub fn last_frame_bytes(&self) -> u64 { self.last_frame_bytes }
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+    pub fn last_frame_ms(&self) -> f64 {
+        self.last_frame_ms
+    }
+    pub fn last_frame_allocs(&self) -> u64 {
+        self.last_frame_allocs
+    }
+    pub fn last_frame_bytes(&self) -> u64 {
+        self.last_frame_bytes
+    }
 
     pub fn end_frame_and_draw(&mut self, ctx: &egui::Context, now_secs: f64) {
         if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::A)) {
@@ -265,7 +308,9 @@ impl AllocHudState {
             self.window_start_time = now_secs;
         }
 
-        if !self.visible { return; }
+        if !self.visible {
+            return;
+        }
 
         let stats = self.frame_time.stats();
         let color = if self.last_frame_allocs == 0 {
@@ -387,7 +432,10 @@ mod tests {
     fn zero_frames_stats_is_default() {
         let mut ft = FrameTimeDebug::default();
         let s = ft.stats();
-        assert_eq!((s.p50, s.p95, s.p99, s.max, s.over_budget, s.count), (0.0, 0.0, 0.0, 0.0, 0, 0));
+        assert_eq!(
+            (s.p50, s.p95, s.p99, s.max, s.over_budget, s.count),
+            (0.0, 0.0, 0.0, 0.0, 0, 0)
+        );
     }
 
     #[test]

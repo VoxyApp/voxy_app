@@ -50,7 +50,7 @@ impl<'a, const N: usize> Widget for StackText<'a, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alloc;
+    use lib_utils::alloc;
     use std::fmt::Write;
 
     fn measure_allocs<F: FnOnce()>(f: F) -> (u64, u64) {

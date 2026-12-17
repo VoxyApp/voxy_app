@@ -13,13 +13,13 @@ use super::StateWriter;
 /// guard.commit();   // выставляет committed = true, drop не откатит
 /// // если f паникнул или commit не вызван — drop вызовет rollback
 /// ```
-pub(super) struct ShadowGuard<'a, T: Clone + Send + Sync + 'static> {
+pub struct ShadowGuard<'a, T: Clone + Send + Sync + 'static> {
     writer: &'a mut StateWriter<T>,
     committed: bool,
 }
 
 impl<'a, T: Clone + Send + Sync + 'static> ShadowGuard<'a, T> {
-    pub(super) fn new(writer: &'a mut StateWriter<T>) -> Self {
+    pub fn new(writer: &'a mut StateWriter<T>) -> Self {
         Self {
             writer,
             committed: false,
@@ -28,13 +28,13 @@ impl<'a, T: Clone + Send + Sync + 'static> ShadowGuard<'a, T> {
 
     /// Получить мутабельный доступ к `shadow` через `begin_modify`.
     #[inline(always)]
-    pub(super) fn begin_modify(&mut self) -> &mut T {
+    pub fn begin_modify(&mut self) -> &mut T {
         self.writer.begin_modify()
     }
 
     /// Закоммитить изменения и пометить guard как «завершённый».
     #[inline(always)]
-    pub(super) fn commit(&mut self) {
+    pub fn commit(&mut self) {
         self.writer.commit();
         self.committed = true;
     }

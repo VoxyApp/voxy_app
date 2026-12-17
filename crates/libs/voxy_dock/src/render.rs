@@ -35,7 +35,7 @@ pub fn render_space<S>(ui: &mut Ui, id: SpaceId, env: &mut Env<'_, S>) {
 /// Полный цикл кадра для корневого пространства:
 /// `begin_frame` → отрисовка дерева и вложенных пространств → `resolve_drag` → превью → `commit` → `flush`.
 pub fn show_dock<S>(ui: &mut Ui, env: &mut Env<'_, S>) {
-    voxy_common::alloc_scope!("show_dock");
+    lib_utils::alloc_scope!("show_dock");
 
     env.world.begin_frame();
     let root = env.world.root_space();
@@ -126,7 +126,10 @@ fn style_signature(ui: &Ui) -> u32 {
     ] {
         color.to_array().hash(&mut h);
     }
-    visuals.override_text_color.map(|c| c.to_array()).hash(&mut h);
+    visuals
+        .override_text_color
+        .map(|c| c.to_array())
+        .hash(&mut h);
     spacing.item_spacing.x.to_bits().hash(&mut h);
     spacing.item_spacing.y.to_bits().hash(&mut h);
     spacing.button_padding.x.to_bits().hash(&mut h);
@@ -209,14 +212,15 @@ fn show_content<S>(
     {
         let first_diff = saved.iter().zip(fresh.iter()).position(|(a, b)| a != b);
         let at = first_diff.unwrap_or_else(|| saved.len().min(fresh.len()));
-        env.world.record_shadow_mismatch(crate::world::ShadowMismatch {
-            component: component.r#ref,
-            saved_shapes: saved.len(),
-            fresh_shapes: fresh.len(),
-            first_diff,
-            saved_kind: saved.get(at).map_or("-", |c| shape_kind(&c.shape)),
-            fresh_kind: fresh.get(at).map_or("-", |c| shape_kind(&c.shape)),
-        });
+        env.world
+            .record_shadow_mismatch(crate::world::ShadowMismatch {
+                component: component.r#ref,
+                saved_shapes: saved.len(),
+                fresh_shapes: fresh.len(),
+                first_diff,
+                saved_kind: saved.get(at).map_or("-", |c| shape_kind(&c.shape)),
+                fresh_kind: fresh.get(at).map_or("-", |c| shape_kind(&c.shape)),
+            });
     }
 
     // Частично невидимый узел в кэш не пишем: egui не рисует то, что вне `clip_rect`.
@@ -295,7 +299,7 @@ fn run_behavior<S>(
         space: panel.space,
         panel_rect: panel.rect,
     };
-    voxy_common::alloc_scope!("dock::behavior_ui");
+    lib_utils::alloc_scope!("dock::behavior_ui");
     behavior.ui(ui, component, &mut cx);
 }
 
@@ -470,7 +474,6 @@ fn render_leaf<S>(
                 Align2::LEFT_TOP,
             );
         }
-
     }
 
     if !dragged {
@@ -862,9 +865,15 @@ fn render_split<S>(
         // Зона ресайза шире видимого зазора и выходит на соседей; интерактивная зона создаётся
         // после дочерних панелей, поэтому перехватывает указатель над ними.
         let hit_rect = if horizontal {
-            divider_rect.expand2(Vec2::new(((style.resize_hit - divider_w) / 2.0).max(0.0), 0.0))
+            divider_rect.expand2(Vec2::new(
+                ((style.resize_hit - divider_w) / 2.0).max(0.0),
+                0.0,
+            ))
         } else {
-            divider_rect.expand2(Vec2::new(0.0, ((style.resize_hit - divider_w) / 2.0).max(0.0)))
+            divider_rect.expand2(Vec2::new(
+                0.0,
+                ((style.resize_hit - divider_w) / 2.0).max(0.0),
+            ))
         };
         let response = split_ui.interact(
             hit_rect,
@@ -1078,7 +1087,7 @@ impl DockWorld {
         registry: &ComponentRegistry<S>,
         state: &mut S,
     ) -> Vec<DockEvent> {
-        voxy_common::alloc_scope!("show_dock");
+        lib_utils::alloc_scope!("show_dock");
         self.begin_frame();
         let root = self.root_space();
         let mut ui_events = Vec::new();

@@ -5,7 +5,7 @@ mod tests;
 use std::{clone, sync::Arc};
 use tokio::sync::watch;
 
-use guard::ShadowGuard;
+pub use guard::ShadowGuard;
 
 #[cfg(all(
     target_family = "wasm",

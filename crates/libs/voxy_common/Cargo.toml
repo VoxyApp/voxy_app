@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-alloc-profiling = []
+alloc-profiling = ["lib_utils/alloc-profiling"]
 
 [lints]
 workspace = true

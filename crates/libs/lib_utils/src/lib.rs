@@ -11,10 +11,10 @@ pub mod file;
 pub mod runtime;
 pub mod test;
 
+pub mod alloc;
 pub mod thread;
 pub mod time;
 
 mod uri_builder;
-
 
 pub use uri_builder::UriBuilder;

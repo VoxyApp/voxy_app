@@ -5,6 +5,7 @@ mod registry;
 pub use error::{Error, Result};
 
 pub mod clock;
+pub mod engine;
 pub mod runtime;
 
 pub mod audio;

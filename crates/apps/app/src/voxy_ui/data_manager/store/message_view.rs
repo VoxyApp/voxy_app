@@ -687,7 +687,7 @@ impl MessageViewStore {
         now: f64,
         width: f32,
     ) -> ViewFrame {
-        voxy_common::alloc_scope!("dm::begin_view");
+        lib_utils::alloc_scope!("dm::begin_view");
         let conv = key.0;
         {
             self.tick_runtime(frame);
@@ -788,7 +788,7 @@ impl MessageViewStore {
     }
 
     pub fn refresh_message_view(&mut self, key: ViewKey, frame: &mut ViewFrame) {
-        voxy_common::alloc_scope!("dm::refresh_view");
+        lib_utils::alloc_scope!("dm::refresh_view");
         self.layout_message_view(key, frame);
     }
 
@@ -865,7 +865,7 @@ impl MessageViewStore {
     }
 
     pub fn end_message_view(&mut self, key: ViewKey, report: ViewReport) -> bool {
-        voxy_common::alloc_scope!("dm::end_view");
+        lib_utils::alloc_scope!("dm::end_view");
         let ViewReport {
             mut positions,
             offset,

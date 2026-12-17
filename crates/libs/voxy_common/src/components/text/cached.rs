@@ -182,7 +182,7 @@ impl<'a> Widget for VoxyText<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alloc;
+    use lib_utils::alloc;
 
     fn measure_allocs<F: FnOnce()>(f: F) -> (u64, u64) {
         let before = alloc::tracker::thread_snapshot();

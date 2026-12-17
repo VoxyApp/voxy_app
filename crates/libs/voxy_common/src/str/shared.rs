@@ -209,8 +209,8 @@ impl From<Cow<'static, str>> for SharedStr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alloc;
     use lib_macros::target_test;
+    use lib_utils::alloc;
     use rustc_hash::FxHashMap;
     use std::collections::HashSet;
 

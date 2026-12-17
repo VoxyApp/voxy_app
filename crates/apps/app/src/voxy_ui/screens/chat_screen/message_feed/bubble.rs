@@ -204,7 +204,7 @@ pub fn draw_message_bubble(
     feed: Option<&FeedInput>,
     row_height_hint: f32,
 ) -> Option<ReactionKind> {
-    voxy_common::alloc_scope!("feed::bubble");
+    lib_utils::alloc_scope!("feed::bubble");
     let outcome = match feed {
         Some(feed) if is_cacheable(msg) => {
             draw_bubble_cached(ui, state, dm, msg, theme, feed, row_height_hint)
@@ -729,12 +729,12 @@ pub fn render_rich_message_text(
     theme: &VoxyTheme,
     interactive: bool,
 ) {
-    voxy_common::alloc_scope!("feed::rich_text");
+    lib_utils::alloc_scope!("feed::rich_text");
     let text = msg.text.as_str();
     let has_mention = mention::has_mention(text);
 
     let (galley, cached_spans) = {
-        voxy_common::alloc_scope!("feed::rich_text_lookup");
+        lib_utils::alloc_scope!("feed::rich_text_lookup");
         dm.message_galley_with_mentions(
             ui.ctx(),
             msg,
@@ -761,7 +761,7 @@ pub fn render_rich_message_text(
     };
 
     if !interactive {
-        voxy_common::alloc_scope!("feed::rich_text_label");
+        lib_utils::alloc_scope!("feed::rich_text_label");
         let size = galley.size();
         let (_, rect) = ui.allocate_space(size);
         if ui.is_rect_visible(rect) {
@@ -772,12 +772,12 @@ pub fn render_rich_message_text(
     }
 
     if !has_mention {
-        voxy_common::alloc_scope!("feed::rich_text_label");
+        lib_utils::alloc_scope!("feed::rich_text_label");
         ui.add(Label::new(WidgetText::Galley(galley)).selectable(true));
         return;
     }
 
-    voxy_common::alloc_scope!("feed::rich_text_label");
+    lib_utils::alloc_scope!("feed::rich_text_label");
     let resp = ui.add(
         Label::new(WidgetText::Galley(Arc::clone(&galley)))
             .sense(Sense::click())

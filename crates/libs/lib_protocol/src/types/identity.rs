@@ -1,5 +1,7 @@
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash,
+)]
 pub struct Ssrc(pub u32);
 
 impl std::fmt::Display for Ssrc {
@@ -25,7 +27,9 @@ impl Ssrc {
 }
 
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash,
+)]
 pub struct Slot(pub u16);
 
 impl Slot {
@@ -60,7 +64,9 @@ impl std::fmt::Display for Slot {
     }
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, Hash,
+)]
 pub struct Identity(pub Ssrc, pub Slot);
 
 impl Identity {

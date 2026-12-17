@@ -268,7 +268,7 @@ impl Default for ChatsScreenState {
 }
 
 pub fn show_chats_screen(ui: &mut Ui, dock: &mut ChatDockAdapter<'_>) {
-    voxy_common::alloc_scope!("chat::screen");
+    lib_utils::alloc_scope!("chat::screen");
     let theme = VoxyTheme::current(ui);
     let mut servers = false;
     let mut collapsed = false;
@@ -298,104 +298,103 @@ pub fn show_chats_screen(ui: &mut Ui, dock: &mut ChatDockAdapter<'_>) {
     });
     ui.set_clip_rect(ui.max_rect());
     {
-            let total_w = ui.available_width();
-            let avail_h = ui.available_height().max(120.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(total_w, avail_h),
-                Layout::left_to_right(Align::TOP),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(total_w, avail_h),
-                        Layout::left_to_right(Align::TOP),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            if total_w >= 480.0 {
-                                let max_list = (total_w - LIST_MIN_DIALOG_W - LIST_HANDLE_W)
-                                    .clamp(LIST_MIN_W, LIST_MAX_W);
-                                let list_w = list_pref.clamp(LIST_MIN_W, max_list);
-                                let dialog_w =
-                                    (total_w - list_w - LIST_HANDLE_W).max(LIST_MIN_DIALOG_W);
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(list_w, avail_h),
-                                    Layout::top_down(Align::Min),
-                                    |ui| dock.show_list(ui, &theme, servers, false),
-                                );
-                                let (handle, resp) = ui.allocate_exact_size(
-                                    Vec2::new(LIST_HANDLE_W, avail_h),
-                                    Sense::drag(),
-                                );
-                                if resp.hovered() || resp.dragged() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                                }
-                                if resp.dragged() {
-                                    let w = (list_w + resp.drag_delta().x)
-                                        .clamp(LIST_MIN_W, max_list);
-                                    dock.with_state(ui, None, |_, state, _| state.list_width = w);
-                                }
-                                if resp.hovered() || resp.dragged() {
-                                    let color = if resp.dragged() {
-                                        theme.accent
-                                    } else {
-                                        theme.border_subtle
-                                    };
-                                    ui.painter().rect_filled(
-                                        Rect::from_center_size(
-                                            handle.center(),
-                                            Vec2::new(2.0, (avail_h * 0.5).min(160.0)),
-                                        ),
-                                        egui::CornerRadius::same(1),
-                                        color,
-                                    );
-                                }
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(dialog_w, avail_h),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        if servers {
-                                            dock.with_state(ui, None, |ui, state, dm| {
-                                                columns::show_server_channel_dialog_column(
-                                                    ui, state, dm, &theme, false,
-                                                );
-                                            });
-                                        } else {
-                                            // Чат живёт во вложенной панели: его можно вынести
-                                            // за шапку, а область занимает всю высоту справа.
-                                            let rect = ui.available_rect_before_wrap();
-                                            dock.show_dialog_slot(ui, rect);
-                                        }
-                                    },
-                                );
-                            } else if narrow_dialog {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(total_w, avail_h),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        dock.with_state(ui, None, |ui, state, dm| {
-                                            if state.active_nav == BottomNavTab::Servers {
-                                                columns::show_server_channel_dialog_column(
-                                                    ui, state, dm, &theme, true,
-                                                );
-                                            } else {
-                                                columns::show_active_dialog_column(
-                                                    ui, state, dm, &theme, true,
-                                                );
-                                            }
-                                        })
-                                    },
-                                );
-                            } else {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(total_w, avail_h),
-                                    Layout::top_down(Align::Min),
-                                    |ui| dock.show_list(ui, &theme, servers, true),
+        let total_w = ui.available_width();
+        let avail_h = ui.available_height().max(120.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(total_w, avail_h),
+            Layout::left_to_right(Align::TOP),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(total_w, avail_h),
+                    Layout::left_to_right(Align::TOP),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        if total_w >= 480.0 {
+                            let max_list = (total_w - LIST_MIN_DIALOG_W - LIST_HANDLE_W)
+                                .clamp(LIST_MIN_W, LIST_MAX_W);
+                            let list_w = list_pref.clamp(LIST_MIN_W, max_list);
+                            let dialog_w =
+                                (total_w - list_w - LIST_HANDLE_W).max(LIST_MIN_DIALOG_W);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(list_w, avail_h),
+                                Layout::top_down(Align::Min),
+                                |ui| dock.show_list(ui, &theme, servers, false),
+                            );
+                            let (handle, resp) = ui.allocate_exact_size(
+                                Vec2::new(LIST_HANDLE_W, avail_h),
+                                Sense::drag(),
+                            );
+                            if resp.hovered() || resp.dragged() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            }
+                            if resp.dragged() {
+                                let w = (list_w + resp.drag_delta().x).clamp(LIST_MIN_W, max_list);
+                                dock.with_state(ui, None, |_, state, _| state.list_width = w);
+                            }
+                            if resp.hovered() || resp.dragged() {
+                                let color = if resp.dragged() {
+                                    theme.accent
+                                } else {
+                                    theme.border_subtle
+                                };
+                                ui.painter().rect_filled(
+                                    Rect::from_center_size(
+                                        handle.center(),
+                                        Vec2::new(2.0, (avail_h * 0.5).min(160.0)),
+                                    ),
+                                    egui::CornerRadius::same(1),
+                                    color,
                                 );
                             }
-                        },
-                    );
-                },
-            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(dialog_w, avail_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    if servers {
+                                        dock.with_state(ui, None, |ui, state, dm| {
+                                            columns::show_server_channel_dialog_column(
+                                                ui, state, dm, &theme, false,
+                                            );
+                                        });
+                                    } else {
+                                        // Чат живёт во вложенной панели: его можно вынести
+                                        // за шапку, а область занимает всю высоту справа.
+                                        let rect = ui.available_rect_before_wrap();
+                                        dock.show_dialog_slot(ui, rect);
+                                    }
+                                },
+                            );
+                        } else if narrow_dialog {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(total_w, avail_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    dock.with_state(ui, None, |ui, state, dm| {
+                                        if state.active_nav == BottomNavTab::Servers {
+                                            columns::show_server_channel_dialog_column(
+                                                ui, state, dm, &theme, true,
+                                            );
+                                        } else {
+                                            columns::show_active_dialog_column(
+                                                ui, state, dm, &theme, true,
+                                            );
+                                        }
+                                    })
+                                },
+                            );
+                        } else {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(total_w, avail_h),
+                                Layout::top_down(Align::Min),
+                                |ui| dock.show_list(ui, &theme, servers, true),
+                            );
+                        }
+                    },
+                );
+            },
+        );
     }
 }
 
@@ -461,7 +460,11 @@ mod bench_scroll_tests {
         for _ in 0..50 {
             let _ = step(&mut scroll, 100.0);
         }
-        assert_eq!(scroll.offset, Some(0.0), "упёрлась в верх и стоит, ждёт историю");
+        assert_eq!(
+            scroll.offset,
+            Some(0.0),
+            "упёрлась в верх и стоит, ждёт историю"
+        );
         assert!(scroll.px_per_frame < 0.0, "направление не меняется");
     }
 

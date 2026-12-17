@@ -18,7 +18,12 @@ mp3 = ["vibraudio/mp3"]
 # -- External
 vibraudio = { workspace = true }
 
-lib_protocol = { workspace = true, features = ["envelope", "commands", "state", "handler"] }
+lib_protocol = { workspace = true, features = [
+    "envelope",
+    "commands",
+    "state",
+    "handler",
+] }
 lib_transport = { workspace = true, features = ["quic", "rustls_aws"] }
 lib_thread = { workspace = true }
 lib_bus = { workspace = true }
@@ -54,6 +59,7 @@ paste = { workspace = true }
 #Other
 enum_dispatch = { workspace = true }
 crossfire = { workspace = true }
+rustc-hash = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { workspace = true }

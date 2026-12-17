@@ -27,7 +27,7 @@ pub use error::{Error, Result};
 // -- Global allocator for allocation tracking (active in debug builds and when alloc-profiling feature is enabled)
 #[cfg(any(debug_assertions, feature = "alloc-profiling"))]
 #[global_allocator]
-static GLOBAL_ALLOC: voxy_common::alloc::tracker::CountingAllocator =
-    voxy_common::alloc::tracker::CountingAllocator;
+static GLOBAL_ALLOC: lib_utils::alloc::tracker::CountingAllocator =
+    lib_utils::alloc::tracker::CountingAllocator;
 
 // endregion: --- Modules

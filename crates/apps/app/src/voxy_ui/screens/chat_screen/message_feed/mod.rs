@@ -26,7 +26,7 @@ pub fn draw_message_feed(
     ctx_num_id: u64,
     is_server_channel: bool,
 ) {
-    voxy_common::alloc_scope!("feed::draw");
+    lib_utils::alloc_scope!("feed::draw");
     // Ключ вью включает окно (панель): один и тот же чат в двух панелях получает независимые
     // якорь, прокрутку и высоты. Общими остаются мастер сообщений и кэш пузырей.
     let pane = ui.id().with(("feed_pane", ctx_num_id)).value();
@@ -350,7 +350,7 @@ mod tests {
             let mut f = Feed::new(60, cull);
             f.settle();
             let far = || vec![Event::PointerMoved(pos2(5.0, 5.0))];
-            voxy_common::alloc::tracker::measure_allocs(|| {
+            lib_utils::alloc::tracker::measure_allocs(|| {
                 f.frame(far());
             })
             .0

@@ -137,7 +137,7 @@ pub fn show_chat_row(
     selected: bool,
     theme: &VoxyTheme,
 ) -> Response {
-    voxy_common::alloc_scope!("chat::row");
+    lib_utils::alloc_scope!("chat::row");
     let row_height = 64.0;
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());

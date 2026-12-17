@@ -5,9 +5,9 @@
 use crossfire::{TryRecvError, TrySendError, mpsc};
 #[cfg(not(target_arch = "wasm32"))]
 use lib_media::video::kind::VideoStream;
+use lib_transport::StreamTransport;
 use lib_transport::quic::QuicClient;
 use lib_transport::quic::transport::QuicTransport;
-use lib_transport::StreamTransport;
 use lib_utils::runtime::tokio;
 use std::sync::Arc;
 
@@ -284,7 +284,7 @@ impl MediaController {
     /// Стримы забираются через `take_camera_stream()` / `take_screen_stream()`.
     /// Вызывается каждый кадр из `logic()`.
     pub fn poll(&mut self) {
-        voxy_common::alloc_scope!("media::poll");
+        lib_utils::alloc_scope!("media::poll");
         self.flush_commands();
         loop {
             let update = match self.update_rx.try_recv() {

@@ -75,7 +75,7 @@ pub fn show_chat_list_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) -> (Rect, Rect, Rect) {
-    voxy_common::alloc_scope!("chat::list_col");
+    lib_utils::alloc_scope!("chat::list_col");
     {
         super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
@@ -214,7 +214,7 @@ pub fn show_servers_list_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) -> (Rect, Rect, Rect) {
-    voxy_common::alloc_scope!("chat::servers_col");
+    lib_utils::alloc_scope!("chat::servers_col");
     {
         super::popups::show_active_call_top_pill(ui, state, dm, theme);
 
@@ -685,7 +685,7 @@ pub fn show_server_channel_dialog_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
-    voxy_common::alloc_scope!("chat::channel_col");
+    lib_utils::alloc_scope!("chat::channel_col");
     let Some(srv_idx) = dm.server().selected_server_index() else {
         Frame::new()
             .fill(theme.bg_surface)
@@ -752,7 +752,7 @@ pub fn show_active_dialog_column(
     theme: &VoxyTheme,
     is_narrow: bool,
 ) {
-    voxy_common::alloc_scope!("chat::dialog_col");
+    lib_utils::alloc_scope!("chat::dialog_col");
     let Some(chat_id) = state.selected_chat_id else {
         Frame::new()
             .fill(theme.bg_surface)

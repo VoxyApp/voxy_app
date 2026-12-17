@@ -319,10 +319,19 @@ impl VoxyApp {
         #[cfg(feature = "alloc-profiling")]
         {
             // finished_desc сообщает, завершился ли текущий режим и какой он был (Copy — заимствование bench уже снято).
-            let finished_desc: Option<bench::BenchMode> = if let Some(bench) = &mut self.bench_stats {
+            let finished_desc: Option<bench::BenchMode> = if let Some(bench) = &mut self.bench_stats
+            {
                 let dt = ctx.input(|i| i.stable_dt).max(0.0).min(0.1) as f64;
                 // Реальный скролл ползунка каждой из N лент (bench_scroll_offsets), не глобальный delta.
-                let chat_ids: Vec<u64> = self.state.data.chats().chats.iter().take(4).map(|c| c.id).collect();
+                let chat_ids: Vec<u64> = self
+                    .state
+                    .data
+                    .chats()
+                    .chats
+                    .iter()
+                    .take(4)
+                    .map(|c| c.id)
+                    .collect();
                 bench.apply_feeds_scroll(&mut self.state.chats, &chat_ids, dt);
                 let allocs = self.alloc_hud.last_frame_allocs();
                 let bytes = self.alloc_hud.last_frame_bytes();
@@ -342,7 +351,11 @@ impl VoxyApp {
                 let next_mode: Option<bench::BenchMode> = match finished_mode {
                     bench::BenchMode::Static => {
                         // Аванс сценария: если сценарии кончились → динамика 1 панели.
-                        let idx = self.bench_stats.as_ref().map(|b| b.scenario_idx).unwrap_or(0);
+                        let idx = self
+                            .bench_stats
+                            .as_ref()
+                            .map(|b| b.scenario_idx)
+                            .unwrap_or(0);
                         if idx + 1 < bench::scenario::BENCH_SCENARIO_COUNT {
                             let mut b = bench::BenchStats::default();
                             b.set_scenario(idx + 1);
@@ -353,9 +366,15 @@ impl VoxyApp {
                             Some(bench::BenchMode::Dynamic { panes: 1 })
                         }
                     }
-                    bench::BenchMode::Dynamic { panes: 1 } => Some(bench::BenchMode::Dynamic { panes: 2 }),
-                    bench::BenchMode::Dynamic { panes: 2 } => Some(bench::BenchMode::Dynamic { panes: 3 }),
-                    bench::BenchMode::Dynamic { panes: 3 } => Some(bench::BenchMode::Dynamic { panes: 4 }),
+                    bench::BenchMode::Dynamic { panes: 1 } => {
+                        Some(bench::BenchMode::Dynamic { panes: 2 })
+                    }
+                    bench::BenchMode::Dynamic { panes: 2 } => {
+                        Some(bench::BenchMode::Dynamic { panes: 3 })
+                    }
+                    bench::BenchMode::Dynamic { panes: 3 } => {
+                        Some(bench::BenchMode::Dynamic { panes: 4 })
+                    }
                     bench::BenchMode::Dynamic { .. } => None,
                 };
                 if let Some(mode) = next_mode {
@@ -385,7 +404,7 @@ impl VoxyApp {
             bench::scenario::apply(self, idx);
         }
 
-        voxy_common::alloc_scope!("app::logic");
+        lib_utils::alloc_scope!("app::logic");
 
         let (toggle_palette, toggle_prefs, toggle_player) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
@@ -709,7 +728,7 @@ impl VoxyApp {
 
                 self.state.chats.has_visible_typing = false;
 
-                voxy_common::alloc_scope!("dock::show_dock");
+                lib_utils::alloc_scope!("dock::show_dock");
                 let mut env_state = registry::AppEnvState {
                     app: &mut self.state,
                     media: &mut self.media,
@@ -730,15 +749,15 @@ impl VoxyApp {
                 if !log.is_empty() && now - self.shadow_last_log >= 1.0 {
                     self.shadow_last_log = now;
                     for m in log {
-                    tracing::warn!(
-                        component = ?m.component,
-                        saved = m.saved_shapes,
-                        fresh = m.fresh_shapes,
-                        first_diff = ?m.first_diff,
-                        saved_kind = m.saved_kind,
-                        fresh_kind = m.fresh_kind,
-                        "panel cache shadow mismatch: ревизия не учла изменение вида"
-                    );
+                        tracing::warn!(
+                            component = ?m.component,
+                            saved = m.saved_shapes,
+                            fresh = m.fresh_shapes,
+                            first_diff = ?m.first_diff,
+                            saved_kind = m.saved_kind,
+                            fresh_kind = m.fresh_kind,
+                            "panel cache shadow mismatch: ревизия не учла изменение вида"
+                        );
                     }
                 }
             });
@@ -793,7 +812,10 @@ impl VoxyApp {
         self.alloc_hud.end_frame_and_draw(&ctx, now_secs);
 
         #[cfg(feature = "alloc-profiling")]
-        if ui.ctx().input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::B)) {
+        if ui
+            .ctx()
+            .input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::B))
+        {
             let mut b = bench::BenchStats::default();
             b.start(bench::BenchMode::Static, self);
             self.bench_stats = Some(b);
@@ -974,7 +996,7 @@ impl VoxyApp {
     }
 
     fn process_pending_nav(&mut self, available_w: f32, now_secs: f64) {
-        voxy_common::alloc_scope!("app::process_nav");
+        lib_utils::alloc_scope!("app::process_nav");
         let Some(action) = self.state.pending_nav.take() else {
             return;
         };

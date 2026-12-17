@@ -28,7 +28,7 @@ pub fn draw_chat_conversation_pane(
     is_group: bool,
     members_count: usize,
 ) {
-    voxy_common::alloc_scope!("feed::conv_pane");
+    lib_utils::alloc_scope!("feed::conv_pane");
     let mut initials = StackStr::<12>::new();
     for ch in title.chars().take(2) {
         let _ = write!(initials, "{ch}");
@@ -82,7 +82,7 @@ pub fn draw_chat_conversation_pane(
                 }
             }
             {
-                voxy_common::alloc_scope!("conv::header");
+                lib_utils::alloc_scope!("conv::header");
                 ui.allocate_ui_with_layout(
                     Vec2::new(inner_w, header_h),
                     Layout::left_to_right(Align::Center),
@@ -549,7 +549,7 @@ pub fn draw_chat_conversation_pane(
             };
 
             {
-                voxy_common::alloc_scope!("conv::input");
+                lib_utils::alloc_scope!("conv::input");
                 ui.allocate_ui_with_layout(
                     Vec2::new(inner_w, input_h),
                     Layout::left_to_right(Align::Center),

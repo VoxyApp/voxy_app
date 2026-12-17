@@ -16,6 +16,7 @@ default = ["runtime"]
 runtime = ["dep:tokio", "dep:tokio_with_wasm"]
 file = ["dep:tokio"]
 serde = ["dep:serde"]
+alloc-profiling = []
 
 [dependencies]
 # -- Tracing

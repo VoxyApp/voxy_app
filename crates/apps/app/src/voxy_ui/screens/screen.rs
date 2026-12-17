@@ -167,7 +167,7 @@ impl ScreenUiState {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController) {
-        voxy_common::alloc_scope!("screen::share");
+        lib_utils::alloc_scope!("screen::share");
         match self.phase {
             Phase::Idle => self.ui_idle(ui, media),
             Phase::Discovering => self.ui_discovering(ui, media),

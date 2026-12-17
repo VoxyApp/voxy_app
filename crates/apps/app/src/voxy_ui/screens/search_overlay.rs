@@ -18,7 +18,7 @@ pub fn show_search_overlay_drawer(
     dm: &mut DataManager,
     open: &mut bool,
 ) -> Option<ScreenNavAction> {
-    voxy_common::alloc_scope!("screen::search_drawer");
+    lib_utils::alloc_scope!("screen::search_drawer");
     if !*open {
         return None;
     }

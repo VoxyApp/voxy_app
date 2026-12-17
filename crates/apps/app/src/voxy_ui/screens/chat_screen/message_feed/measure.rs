@@ -19,7 +19,7 @@ pub fn measure_unseen_messages(
     key: ViewKey,
     frame: &mut ViewFrame,
 ) {
-    voxy_common::alloc_scope!("feed::measure");
+    lib_utils::alloc_scope!("feed::measure");
     if frame.messages().all(|m| dm.is_height_known(key, m.id)) {
         return;
     }

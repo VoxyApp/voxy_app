@@ -41,7 +41,7 @@ impl CameraUiState {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, media: &mut MediaController) {
-        voxy_common::alloc_scope!("screen::camera");
+        lib_utils::alloc_scope!("screen::camera");
         let theme = VoxyTheme::current(ui);
 
         ui.heading("Камера");

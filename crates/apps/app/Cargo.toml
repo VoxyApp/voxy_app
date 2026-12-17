@@ -22,7 +22,7 @@ harness = false
 
 [features]
 default = []
-alloc-profiling = ["voxy_common/alloc-profiling", "voxy_dock/alloc-profiling"]
+alloc-profiling = ["lib_utils/alloc-profiling", "voxy_dock/alloc-profiling"]
 
 [dependencies]
 # -- My Libs

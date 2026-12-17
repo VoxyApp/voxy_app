@@ -3,7 +3,8 @@
 use lib_thread::Priority;
 
 /// Delivery policy for a subscriber whose bounded queue is full.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
 pub enum OverflowPolicy {
     /// Existing lossless behavior: a slow subscriber applies backpressure.
     #[default]

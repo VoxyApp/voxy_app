@@ -63,7 +63,7 @@ pub struct GalleyCache<K, M = ()> {
 #[inline]
 pub fn quantize_width(width: f32) -> u32 {
     if width.is_finite() {
-        width.round().clamp(0.0, (u32::MAX - 1) as  f32) as u32
+        width.round().clamp(0.0, (u32::MAX - 1) as f32) as u32
     } else {
         u32::MAX
     }
@@ -301,7 +301,7 @@ mod tests {
 
     fn measure_allocs<F: FnOnce()>(f: F) -> Option<(u64, u64)> {
         // Счётчик подключён только там, где зарегистрирован `CountingAllocator`.
-        let probe = crate::alloc::tracker::measure_allocs(|| {
+        let probe = lib_utils::alloc::tracker::measure_allocs(|| {
             std::hint::black_box(Box::new(1u64));
         });
         if probe.0 == 0 {
@@ -311,7 +311,7 @@ mod tests {
             f();
             return None;
         }
-        Some(crate::alloc::tracker::measure_allocs(f))
+        Some(lib_utils::alloc::tracker::measure_allocs(f))
     }
 
     #[test]

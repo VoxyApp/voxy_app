@@ -1,10 +1,8 @@
 use std::rc::Rc;
 
 use egui::{pos2, vec2};
-use voxy_common::{
-    alloc::tracker::CountingAllocator,
-    str::{SharedStr, shared},
-};
+use lib_utils::alloc::tracker::CountingAllocator;
+use voxy_common::str::{SharedStr, shared};
 use voxy_dock::*;
 
 #[global_allocator]
@@ -149,10 +147,13 @@ fn handles_and_layout_roundtrip_with_serde() {
 
 #[test]
 fn policy_enforces_matrix_cycles_depth_and_slot_capacity() {
-    let mut world = DockWorld::new(DockConfig {
+    let mut world = DockWorld::new(
+        DockConfig {
             max_embed_depth: 2,
             ..DockConfig::default()
-        }, test_caps());
+        },
+        test_caps(),
+    );
 
     let chats_id = world
         .root()

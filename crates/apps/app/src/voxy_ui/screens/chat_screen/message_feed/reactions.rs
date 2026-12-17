@@ -84,7 +84,7 @@ impl ReactionsPanel {
         theme: &VoxyTheme,
         mine: impl Fn(ReactionKind) -> bool,
     ) -> Option<ReactionKind> {
-        voxy_common::alloc_scope!("feed::reactions_panel");
+        lib_utils::alloc_scope!("feed::reactions_panel");
         let mut picked = None;
         let grid_w = REACTION_COLUMNS as f32 * CELL.x + (REACTION_COLUMNS - 1) as f32 * GAP;
         let visible_h = REACTION_VISIBLE_ROWS as f32 * (CELL.y + GAP) - GAP;
