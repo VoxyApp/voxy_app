@@ -16,6 +16,7 @@ pub mod kind;
 pub mod node;
 pub mod playback;
 pub mod route;
+pub mod runner;
 pub mod sim_clock;
 
 use std::marker::PhantomData;
@@ -34,9 +35,13 @@ pub use capture::CaptureSource;
 pub use frame::{FramePool, PcmFrame, PooledSamples};
 pub use graph::{CommitReport, DraftGraph};
 pub use kind::{AudioPcmKind, EngineKind};
-pub use node::{AudioPrepareCtx, AudioProcessCtx, Node, NodeSpec, ParamId, PrepareCtx, ProcessCtx};
+pub use node::{
+    AudioPrepareCtx, AudioProcessCtx, LoopNode, LoopStep, LoopStop, Node, NodeSpec, ParamId,
+    PrepareCtx, ProcessCtx, RunAllIters,
+};
 pub use playback::PlaybackSink;
 pub use route::{DataType, PortSpec, RouteTable, SchemaError};
+pub use runner::AudioRunner;
 pub use sim_clock::SimClock;
 
 /// Специализированный движок для несжатого аудио PCM (`AudioPcmKind`).
@@ -249,6 +254,10 @@ impl<N: Node<AudioPcmKind>> AudioEngine<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lib_utils::alloc::tracker::CountingAllocator;
+
+    #[global_allocator]
+    static GLOBAL: CountingAllocator = CountingAllocator;
 
     enum TestNode {
         Pcm,

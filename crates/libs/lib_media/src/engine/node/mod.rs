@@ -1,10 +1,14 @@
 //! Контракт узла графа ([`Node`]), его спецификации ([`NodeSpec`]) и контекстов исполнения.
 
+mod loop_node;
+
 use lib_protocol::Identity;
 use vibraudio::core::Channels;
 
 use super::kind::EngineKind;
 use super::route::PortSpec;
+
+pub use loop_node::{LoopNode, LoopStep, LoopStop, RunAllIters};
 
 /// Идентификатор параметра узла (громкость, порог и т.д.).
 #[repr(transparent)]

@@ -160,10 +160,61 @@ fn bench_draft_validate_and_apply(c: &mut Criterion) {
     });
 }
 
+fn bench_loop_node_960(c: &mut Criterion) {
+    use lib_media::engine::{AudioPrepareCtx, AudioProcessCtx, LoopNode, Node};
+
+    const SR: u32 = 48_000;
+    const LEN: usize = 960;
+
+    let mut input_pool = FramePool::new(2, LEN);
+    let input = input_pool
+        .produce_frame(LEN, SR, Channels::Mono, Identity(Ssrc(1), Slot(0)), |buf| {
+            buf.fill(0.0)
+        })
+        .expect("input frame");
+
+    let mut node = LoopNode::new(
+        "set_960_indices",
+        |_ctx: &AudioProcessCtx, inp: &[f32], out: &mut [f32], iter: usize| {
+            out.copy_from_slice(inp);
+            if iter < out.len() {
+                out[iter] = 1.0;
+            }
+        },
+        LEN,
+    );
+
+    node.prepare(&AudioPrepareCtx {
+        sample_rate: SR,
+        channels: Channels::Mono,
+        frame_samples: LEN,
+    });
+
+    let mut out = vec![0.0f32; LEN];
+    let ctx = AudioProcessCtx {
+        sample_rate: SR,
+        channels: Channels::Mono,
+        timestamp: 0,
+        seq: 0,
+        out_identity: Identity(Ssrc(1), Slot(0)),
+    };
+
+    c.bench_function("loop_node/set_960_indices", |b| {
+        b.iter(|| {
+            node.process(
+                black_box(&ctx),
+                black_box(std::slice::from_ref(&input)),
+                black_box(&mut out),
+            );
+        });
+    });
+}
+
 criterion_group!(
     benches,
     bench_frame_pool,
     bench_hot_tick,
-    bench_draft_validate_and_apply
+    bench_draft_validate_and_apply,
+    bench_loop_node_960
 );
 criterion_main!(benches);

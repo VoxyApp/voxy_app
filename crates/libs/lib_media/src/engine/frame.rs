@@ -284,12 +284,9 @@ impl FramePool {
 
 #[cfg(test)]
 mod tests {
-    use lib_utils::alloc::tracker::{CountingAllocator, measure_allocs};
+    use lib_utils::alloc::tracker::measure_allocs;
 
     use super::*;
-
-    #[global_allocator]
-    static GLOBAL: CountingAllocator = CountingAllocator;
 
     #[test]
     fn produce_clone_drop_zero_allocs() {
