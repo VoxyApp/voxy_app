@@ -3,7 +3,7 @@
 use lib_protocol::Identity;
 use vibraudio::core::Channels;
 
-use super::frame::PcmFrame;
+use super::kind::EngineKind;
 use super::route::PortSpec;
 
 /// Идентификатор параметра узла (громкость, порог и т.д.).
@@ -24,9 +24,9 @@ pub struct NodeSpec {
     pub latency_frames: u32,
 }
 
-/// Контекст подготовки узла (вызывается на control-потоке, аллокации разрешены).
+/// Контекст подготовки аудио-узла (вызывается на control-потоке, аллокации разрешены).
 #[derive(Debug, Clone, Copy)]
-pub struct PrepareCtx {
+pub struct AudioPrepareCtx {
     /// Рабочая частота дискретизации (Гц).
     pub sample_rate: u32,
     /// Конфигурация каналов.
@@ -35,9 +35,9 @@ pub struct PrepareCtx {
     pub frame_samples: usize,
 }
 
-/// Контекст обработки одного кадра (вызывается на RT-пути, без аллокаций).
+/// Контекст обработки одного аудиокадра (вызывается на RT-пути, без аллокаций).
 #[derive(Debug, Clone, Copy)]
-pub struct ProcessCtx {
+pub struct AudioProcessCtx {
     /// Частота дискретизации кадра (Гц).
     pub sample_rate: u32,
     /// Конфигурация каналов кадра.
@@ -50,22 +50,20 @@ pub struct ProcessCtx {
     pub out_identity: Identity,
 }
 
-/// Базовый трейт любого узла графа `lib_media::engine`.
-///
-/// Узел не знает про `lib_bus`, `RouteTable` и `FramePool`:
-/// движок передаёт входные [`PcmFrame`] и предвыделенный `&mut [f32]` выходного слота.
-pub trait Node: Send + 'static {
+/// Обратно совместимые алиасы для аудио-домена.
+pub type PrepareCtx = AudioPrepareCtx;
+pub type ProcessCtx = AudioProcessCtx;
+
+/// Базовый трейт любого узла графа `lib_media::engine` для конкретного домена `K: EngineKind`.
+pub trait Node<K: EngineKind>: Send + 'static {
     /// Возвращает статическую спецификацию узла (имя, входы, выход, задержка).
     fn spec(&self) -> NodeSpec;
 
     /// Выделение внутренних буферов (delay line, state кодека и т.п.) вне RT.
-    fn prepare(&mut self, _ctx: &PrepareCtx) {}
+    fn prepare(&mut self, _ctx: &K::PrepareCtx) {}
 
-    /// Обработка одного кадра. Должна быть RT-safe (без аллокаций и блокировок).
-    ///
-    /// Для узлов с `N > 1` (`Mix`, `Aec`) отсутствующие входы не задерживают вызов:
-    /// движок передаёт только реально готовые кадры, остальное трактуется как тишина.
-    fn process(&mut self, ctx: &ProcessCtx, inputs: &[PcmFrame], out: &mut [f32]);
+    /// Обработка одного кадра. Для RT-доменов должна быть без аллокаций и блокировок.
+    fn process(&mut self, ctx: &K::ProcessCtx, inputs: &[K::Frame], out: &mut K::Output);
 
     /// Обновление параметра (вызывается движком после получения команды по SPSC).
     fn set_param(&mut self, _id: ParamId, _value: f32) {}
@@ -74,7 +72,8 @@ pub trait Node: Send + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::frame::FramePool;
+    use crate::engine::frame::{FramePool, PcmFrame};
+    use crate::engine::kind::AudioPcmKind;
     use lib_protocol::{Slot, Ssrc};
     use rustc_hash::FxHashMap;
 
@@ -84,7 +83,7 @@ mod tests {
         factor: f32,
     }
 
-    impl Node for GainNode {
+    impl Node<AudioPcmKind> for GainNode {
         fn spec(&self) -> NodeSpec {
             NodeSpec {
                 name: "gain",
@@ -119,7 +118,7 @@ mod tests {
         gains: FxHashMap<Identity, f32>,
     }
 
-    impl Node for MixNode {
+    impl Node<AudioPcmKind> for MixNode {
         fn spec(&self) -> NodeSpec {
             NodeSpec {
                 name: "mix",

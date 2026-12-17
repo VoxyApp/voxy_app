@@ -1,6 +1,6 @@
 use lib_media::engine::{
-    CaptureSource, Engine, FramePool, Node, NodeId, NodeSpec, ParamId, PcmFrame, PlaybackSink,
-    PortSpec, ProcessCtx, SchemaError, SimClock, TopicId,
+    AudioEngine, AudioPcmKind, CaptureSource, FramePool, Node, NodeId, NodeSpec, ParamId, PcmFrame,
+    PlaybackSink, PortSpec, ProcessCtx, SchemaError, SimClock, TopicId,
 };
 use lib_protocol::{Identity, Slot, Ssrc};
 use lib_utils::alloc::tracker::{CountingAllocator, measure_allocs};
@@ -18,7 +18,7 @@ enum TestAudioNode {
     EncryptedNetIn,
 }
 
-impl Node for TestAudioNode {
+impl Node<AudioPcmKind> for TestAudioNode {
     fn spec(&self) -> NodeSpec {
         match self {
             TestAudioNode::Gain { .. } => NodeSpec {
@@ -91,7 +91,7 @@ fn end_to_end_capture_gain_mix_playback() {
     const SR: u32 = 48_000;
     const FRAME_LEN: usize = 4;
 
-    let mut engine: Engine<TestAudioNode> = Engine::builder()
+    let mut engine: AudioEngine<TestAudioNode> = AudioEngine::builder()
         .sample_rate(SR)
         .frame_samples(FRAME_LEN)
         .pool_slots(8)
@@ -215,7 +215,7 @@ fn hot_tick_zero_allocs() {
     const SR: u32 = 48_000;
     const FRAME_LEN: usize = 960;
 
-    let mut engine: Engine<TestAudioNode> = Engine::builder()
+    let mut engine: AudioEngine<TestAudioNode> = AudioEngine::builder()
         .sample_rate(SR)
         .frame_samples(FRAME_LEN)
         .pool_slots(8)
@@ -282,7 +282,7 @@ fn hot_tick_zero_allocs() {
 
 #[test]
 fn draft_cycle_rollback_and_subgraph_clear() {
-    let mut engine: Engine<TestAudioNode> = Engine::builder().build();
+    let mut engine: AudioEngine<TestAudioNode> = AudioEngine::builder().build();
     let a = NodeId::from_u128(1);
     let b = NodeId::from_u128(2);
     let c = NodeId::from_u128(3);
@@ -328,7 +328,7 @@ fn draft_cycle_rollback_and_subgraph_clear() {
 
 #[test]
 fn draft_rejects_encrypted_into_pcm_and_add_remove_same_node() {
-    let mut engine: Engine<TestAudioNode> = Engine::builder().build();
+    let mut engine: AudioEngine<TestAudioNode> = AudioEngine::builder().build();
     let working_node = NodeId::from_u128(1);
     let working_topic = TopicId::from_u128(10);
 

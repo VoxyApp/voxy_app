@@ -9,17 +9,62 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bus::{NodeId, Subscription, TopicId};
 
-/// Тип медиа-данных на порту.
+/// Открытый идентификатор типа данных на порту (аналог `ComponentType` в `voxy_dock`).
+///
+/// Позволяет добавлять новые типы (видео, фото, файлы, телеметрия) без правок в `RouteTable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MediaKind {
+pub struct DataType(pub &'static str);
+
+impl DataType {
     /// Несжатый PCM (`PcmFrame`).
-    Pcm,
+    pub const AUDIO_PCM: Self = Self("audio.pcm");
     /// Сжатый аудиокадр Opus.
-    Opus,
+    pub const AUDIO_OPUS: Self = Self("audio.opus");
+    /// Видеокадр.
+    pub const VIDEO_FRAME: Self = Self("video.frame");
+    /// Чанк файла.
+    pub const FILE_CHUNK: Self = Self("file.chunk");
     /// Телеметрия / метрики сигнала (например, RMS или VAD).
-    Metrics,
+    pub const METRICS: Self = Self("meta.metrics");
     /// Управляющие команды.
-    Command,
+    pub const COMMAND: Self = Self("meta.command");
+}
+
+/// Битовая маска свойств данных на порту (1 байт, до 8 флагов без поломки API).
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PortFlags(pub u8);
+
+impl PortFlags {
+    /// Открытые данные без дополнительных флагов.
+    pub const NONE: Self = Self(0);
+    /// Данные на порту зашифрованы (требуется `Decrypt`-узел перед открытым входом).
+    pub const ENCRYPTED: Self = Self(1 << 0);
+    /// Поток без потерь (например, файлы или надёжный канал).
+    pub const LOSSLESS: Self = Self(1 << 1);
+    /// Гарантируется строгий порядок доставки кадров/пакетов.
+    pub const ORDERED: Self = Self(1 << 2);
+    // Свободные биты: 1 << 3 .. 1 << 7
+
+    #[inline]
+    pub const fn empty() -> Self {
+        Self::NONE
+    }
+
+    #[inline]
+    pub const fn is_encrypted(self) -> bool {
+        self.contains(Self::ENCRYPTED)
+    }
+
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
 }
 
 /// Спецификация порта с явной пометкой шифрования.
@@ -29,37 +74,42 @@ pub enum MediaKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PortSpec {
     /// Тип данных на порту.
-    pub media: MediaKind,
-    /// `true`, если данные на порту зашифрованы.
-    pub encrypted: bool,
+    pub ty: DataType,
+    /// Битовая маска свойств потока (шифрование, порядок, без потерь и т.д.).
+    pub flags: PortFlags,
 }
 
 impl PortSpec {
+    /// Открытый порт заданного типа данных.
+    pub const fn plain(ty: DataType) -> Self {
+        Self {
+            ty,
+            flags: PortFlags::NONE,
+        }
+    }
+
+    /// Зашифрованный порт заданного типа данных.
+    pub const fn encrypted(ty: DataType) -> Self {
+        Self {
+            ty,
+            flags: PortFlags::ENCRYPTED,
+        }
+    }
+
+    pub const fn with_flags(ty: DataType, flags: PortFlags) -> Self {
+        Self { ty, flags }
+    }
+
     /// Открытый несжатый PCM.
-    pub const PCM_PLAIN: Self = Self {
-        media: MediaKind::Pcm,
-        encrypted: false,
-    };
+    pub const PCM_PLAIN: Self = Self::plain(DataType::AUDIO_PCM);
     /// Открытый сжатый Opus.
-    pub const OPUS_PLAIN: Self = Self {
-        media: MediaKind::Opus,
-        encrypted: false,
-    };
+    pub const OPUS_PLAIN: Self = Self::plain(DataType::AUDIO_OPUS);
     /// Зашифрованный сжатый Opus.
-    pub const OPUS_ENCRYPTED: Self = Self {
-        media: MediaKind::Opus,
-        encrypted: true,
-    };
+    pub const OPUS_ENCRYPTED: Self = Self::encrypted(DataType::AUDIO_OPUS);
     /// Незашифрованный поток метрик.
-    pub const METRICS: Self = Self {
-        media: MediaKind::Metrics,
-        encrypted: false,
-    };
+    pub const METRICS: Self = Self::plain(DataType::METRICS);
     /// Незашифрованный поток команд.
-    pub const COMMAND: Self = Self {
-        media: MediaKind::Command,
-        encrypted: false,
-    };
+    pub const COMMAND: Self = Self::plain(DataType::COMMAND);
 }
 
 /// Ошибки валидации схемы графа. Собираются все за один проход [`RouteTable::validate`].
@@ -83,7 +133,7 @@ pub enum SchemaError {
         /// Спецификация порта этого топика.
         actual: PortSpec,
     },
-    /// Тип данных (`MediaKind`) на выходе источника несовместим со входами подписчика.
+    /// Тип данных (`DataType`) на выходе источника несовместим со входами подписчика.
     IncompatiblePort {
         /// Узел-подписчик.
         subscriber: NodeId,
@@ -94,16 +144,16 @@ pub enum SchemaError {
         /// Фактический тип порта топика.
         actual: PortSpec,
     },
-    /// Тип данных совпадает, но не совпадает флаг `encrypted`.
-    EncryptionMismatch {
+    /// Тип данных совпадает, но не совпадают флаги порта (`PortFlags`).
+    FlagsMismatch {
         /// Узел-подписчик.
         subscriber: NodeId,
         /// Входящий топик.
         topic: TopicId,
-        /// Ожидаемый флаг шифрования.
-        expected_encrypted: bool,
-        /// Фактический флаг шифрования на топике.
-        actual_encrypted: bool,
+        /// Ожидаемые флаги порта.
+        expected: PortFlags,
+        /// Фактические флаги на топике.
+        actual: PortFlags,
     },
 }
 
@@ -230,12 +280,12 @@ impl RouteTable {
             return None;
         }
 
-        if let Some(&same_media) = expected_list.iter().find(|exp| exp.media == actual.media) {
-            return Some(SchemaError::EncryptionMismatch {
+        if let Some(&same_type) = expected_list.iter().find(|exp| exp.ty == actual.ty) {
+            return Some(SchemaError::FlagsMismatch {
                 subscriber,
                 topic,
-                expected_encrypted: same_media.encrypted,
-                actual_encrypted: actual.encrypted,
+                expected: same_type.flags,
+                actual: actual.flags,
             });
         }
 
@@ -428,11 +478,11 @@ mod tests {
         rt.add_subscription(Subscription::audio(net_in, t_enc));
 
         let errs = rt.validate().expect_err("schema must fail validation");
-        assert!(errs.contains(&SchemaError::EncryptionMismatch {
+        assert!(errs.contains(&SchemaError::FlagsMismatch {
             subscriber: opus_dec,
             topic: t_enc,
-            expected_encrypted: false,
-            actual_encrypted: true,
+            expected: PortFlags::NONE,
+            actual: PortFlags::ENCRYPTED,
         }));
         assert!(errs.contains(&SchemaError::IncompatiblePort {
             subscriber: mix,

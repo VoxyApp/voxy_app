@@ -1,7 +1,8 @@
 //! Real-time медиа-движок `lib_media::engine` со статической диспатчеризацией.
 //!
 //! Особенности архитектуры:
-//! - Нет `Box<dyn Node>` и vtable — все узлы задаются конкретным типом `N: Node`.
+//! - Параметризация по [`EngineKind`] (как `BusKind` в `lib_bus`): один граф на один домен данных,
+//!   без `match` по типу данных и без `vtable`.
 //! - Атомарное обновление маршрутов через `lib_protocol::state::StateWriter`/`StateReader`.
 //! - Транзакционные правки схемы через [`Engine::draft`] и [`Engine::apply_draft`]
 //!   с полной проверкой типов портов (`PortSpec`), флага шифрования и ацикличности.
@@ -11,6 +12,7 @@ pub mod capture;
 pub mod describe;
 pub mod frame;
 pub mod graph;
+pub mod kind;
 pub mod node;
 pub mod playback;
 pub mod route;
@@ -31,10 +33,14 @@ pub use bus::{
 pub use capture::CaptureSource;
 pub use frame::{FramePool, PcmFrame, PooledSamples};
 pub use graph::{CommitReport, DraftGraph};
-pub use node::{Node, NodeSpec, ParamId, PrepareCtx, ProcessCtx};
+pub use kind::{AudioPcmKind, EngineKind};
+pub use node::{AudioPrepareCtx, AudioProcessCtx, Node, NodeSpec, ParamId, PrepareCtx, ProcessCtx};
 pub use playback::PlaybackSink;
-pub use route::{MediaKind, PortSpec, RouteTable, SchemaError};
+pub use route::{DataType, PortSpec, RouteTable, SchemaError};
 pub use sim_clock::SimClock;
+
+/// Специализированный движок для несжатого аудио PCM (`AudioPcmKind`).
+pub type AudioEngine<N> = Engine<AudioPcmKind, N>;
 
 /// Бюджет памяти для пула кадров по умолчанию (8 МиБ).
 pub const DEFAULT_POOL_BUDGET_BYTES: usize = 8 * 1024 * 1024;
@@ -61,30 +67,30 @@ pub struct StreamHandle {
     pub profile: SlotProfile,
 }
 
-/// Билдер для настройки и создания [`Engine<N>`].
+/// Билдер для настройки и создания [`Engine<K, N>`].
 #[derive(Debug, Clone, Copy)]
-pub struct EngineBuilder<N: Node> {
+pub struct EngineBuilder<K: EngineKind, N: Node<K>> {
     /// Рабочая частота дискретизации (Гц).
     pub sample_rate: u32,
     /// Размер одного кадра в сэмплах.
     pub frame_samples: usize,
     /// Количество слотов в создаваемых [`FramePool`] (`1..=64`).
     pub pool_slots: usize,
-    _marker: PhantomData<N>,
+    _marker: PhantomData<(K, N)>,
 }
 
-impl<N: Node> Default for EngineBuilder<N> {
+impl<K: EngineKind, N: Node<K>> Default for EngineBuilder<K, N> {
     fn default() -> Self {
         Self {
             sample_rate: 48_000,
             frame_samples: DEFAULT_FRAME_SAMPLES,
-            pool_slots: 16,
+            pool_slots: K::DEFAULT_POOL_SLOTS,
             _marker: PhantomData,
         }
     }
 }
 
-impl<N: Node> EngineBuilder<N> {
+impl<K: EngineKind, N: Node<K>> EngineBuilder<K, N> {
     /// Задаёт частоту дискретизации в Гц.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.sample_rate = rate;
@@ -103,8 +109,8 @@ impl<N: Node> EngineBuilder<N> {
         self
     }
 
-    /// Собирает экземпляр [`Engine<N>`] с пустой таблицей маршрутизации.
-    pub fn build(self) -> Engine<N> {
+    /// Собирает экземпляр [`Engine<K, N>`] с пустой таблицей маршрутизации.
+    pub fn build(self) -> Engine<K, N> {
         let (route_writer, route_reader) = StateHandle::new(RouteTable::new()).split();
         Engine {
             route_writer,
@@ -113,52 +119,49 @@ impl<N: Node> EngineBuilder<N> {
             sample_rate: self.sample_rate,
             frame_samples: self.frame_samples,
             pool_slots: self.pool_slots,
+            _kind: PhantomData,
         }
     }
 }
 
-/// Движок `lib_media::engine` со статической диспатчеризацией узлов `N: Node`.
-pub struct Engine<N: Node> {
+/// Движок `lib_media::engine` для конкретного домена `K: EngineKind`.
+pub struct Engine<K: EngineKind, N: Node<K>> {
     route_writer: StateWriter<RouteTable>,
     route_reader: StateReader<RouteTable>,
     nodes: FxHashMap<NodeId, N>,
     sample_rate: u32,
     frame_samples: usize,
     pool_slots: usize,
+    _kind: PhantomData<K>,
 }
 
-impl<N: Node> Engine<N> {
+impl<K: EngineKind, N: Node<K>> Engine<K, N> {
     /// Возвращает билдер со значениями по умолчанию.
-    pub fn builder() -> EngineBuilder<N> {
+    pub fn builder() -> EngineBuilder<K, N> {
         EngineBuilder::default()
     }
 
     /// Создаёт черновик (`draft`) поверх текущей рабочей схемы (`working`).
     ///
     /// Пока не вызван [`Self::apply_draft`], работающее приложение не затрагивается.
-    pub fn draft(&self) -> DraftGraph<N> {
+    pub fn draft(&self) -> DraftGraph<K, N> {
         self.with_route(DraftGraph::from_working)
     }
 
-    /// Атомарно применяет `draft` к `working`.
-    ///
-    /// Перед подменой выполняет полную валидацию (циклы, типы портов, шифрование),
-    /// пересчитывает `exec_order` и вызывает [`Node::prepare`] для всех новых узлов.
-    /// При любой ошибке рабочая схема и узлы остаются без изменений.
-    pub fn apply_draft(&mut self, draft: DraftGraph<N>) -> Result<CommitReport, Vec<SchemaError>> {
+    /// Атомарно применяет `draft` к `working` с явным контекстом подготовки `prepare_ctx`.
+    pub fn apply_draft_with_ctx(
+        &mut self,
+        draft: DraftGraph<K, N>,
+        prepare_ctx: &K::PrepareCtx,
+    ) -> Result<CommitReport, Vec<SchemaError>> {
         let (mut preview, mut pending_nodes, removed_nodes, report) = draft.into_parts();
 
         // 1. Полная валидация + расчёт топологического порядка `exec_order`.
         preview.validate()?;
 
         // 2. Подготовка новых узлов на control-потоке (до публикации новой таблицы маршрутов).
-        let prepare_ctx = PrepareCtx {
-            sample_rate: self.sample_rate,
-            channels: Channels::Mono,
-            frame_samples: self.frame_samples,
-        };
         for node in pending_nodes.values_mut() {
-            node.prepare(&prepare_ctx);
+            node.prepare(prepare_ctx);
         }
 
         // 3. Атомарная подмена `working` через `StateWriter` + `ShadowGuard`.
@@ -198,11 +201,6 @@ impl<N: Node> Engine<N> {
         self.route_reader.clone()
     }
 
-    /// Создаёт новый [`FramePool`] с настройками движка (`pool_slots`, `frame_samples`).
-    pub fn create_pool(&self) -> FramePool {
-        FramePool::new(self.pool_slots, self.frame_samples)
-    }
-
     /// Частота дискретизации движка (Гц).
     #[inline]
     pub fn sample_rate(&self) -> u32 {
@@ -228,6 +226,26 @@ impl<N: Node> Engine<N> {
     }
 }
 
+impl<N: Node<AudioPcmKind>> AudioEngine<N> {
+    /// Атомарно применяет `draft` к `working`, подготавливая узлы с параметрами аудио-движка.
+    pub fn apply_draft(
+        &mut self,
+        draft: DraftGraph<AudioPcmKind, N>,
+    ) -> Result<CommitReport, Vec<SchemaError>> {
+        let ctx = AudioPrepareCtx {
+            sample_rate: self.sample_rate,
+            channels: Channels::Mono,
+            frame_samples: self.frame_samples,
+        };
+        self.apply_draft_with_ctx(draft, &ctx)
+    }
+
+    /// Создаёт новый [`FramePool`] с настройками аудио-движка (`pool_slots`, `frame_samples`).
+    pub fn create_pool(&self) -> FramePool {
+        FramePool::new(self.pool_slots, self.frame_samples)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,7 +255,7 @@ mod tests {
         OpusEncOut,
     }
 
-    impl Node for TestNode {
+    impl Node<AudioPcmKind> for TestNode {
         fn spec(&self) -> NodeSpec {
             match self {
                 TestNode::Pcm => NodeSpec {
@@ -262,8 +280,10 @@ mod tests {
 
     #[test]
     fn apply_draft_applies_nodes_and_routes() {
-        let mut engine: Engine<TestNode> =
-            Engine::builder().pool_slots(4).frame_samples(480).build();
+        let mut engine: AudioEngine<TestNode> = AudioEngine::builder()
+            .pool_slots(4)
+            .frame_samples(480)
+            .build();
         let n1 = NodeId::from_u128(1);
         let n2 = NodeId::from_u128(2);
         let t1 = TopicId::from_u128(10);
@@ -287,7 +307,7 @@ mod tests {
 
     #[test]
     fn apply_draft_rejects_cycle_and_keeps_working() {
-        let mut engine: Engine<TestNode> = Engine::builder().build();
+        let mut engine: AudioEngine<TestNode> = AudioEngine::builder().build();
         let a = NodeId::from_u128(1);
         let b = NodeId::from_u128(2);
         let ta = TopicId::from_u128(10);
@@ -314,7 +334,7 @@ mod tests {
 
     #[test]
     fn draft_rejects_invalid_port_without_breaking_working() {
-        let mut engine: Engine<TestNode> = Engine::builder().build();
+        let mut engine: AudioEngine<TestNode> = AudioEngine::builder().build();
         let working_node = NodeId::from_u128(1);
         let working_topic = TopicId::from_u128(10);
 

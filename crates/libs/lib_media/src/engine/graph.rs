@@ -1,15 +1,17 @@
-//! Черновик изменений графа (`DraftGraph<N>`).
+//! Черновик изменений графа (`DraftGraph<K, N>`).
 //!
 //! Позволяет вносить пакет изменений поверх копии рабочей `RouteTable` (`preview`),
 //! валидировать схему через [`DraftGraph::validate`] и атомарно применять её
 //! в [`crate::engine::Engine::apply_draft`].
 
 use std::collections::VecDeque;
+use std::marker::PhantomData;
 
 use lib_bus::OverflowPolicy;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::bus::{NodeId, Subscription, SubscriptionTarget, TopicId};
+use super::kind::EngineKind;
 use super::node::Node;
 use super::route::{RouteTable, SchemaError};
 
@@ -26,17 +28,18 @@ pub struct CommitReport {
 
 /// Черновик изменений схемы (аналог staging area в Git).
 ///
-/// Хранит копию `RouteTable` (`preview`) и карту `pending_nodes`,
-/// не затрагивая работающий `Engine` до явного вызова `apply_draft()`.
-pub struct DraftGraph<N: Node> {
+/// Параметризован по `K: EngineKind`, поэтому в `AudioEngine` физически нельзя
+/// положить узел от `VideoEngine` — это отсекается компилятором.
+pub struct DraftGraph<K: EngineKind, N: Node<K>> {
     preview: RouteTable,
     pending_nodes: FxHashMap<NodeId, N>,
     removed_nodes: FxHashSet<NodeId>,
     created_topics: Vec<Option<TopicId>>,
     report: CommitReport,
+    _kind: PhantomData<K>,
 }
 
-impl<N: Node> DraftGraph<N> {
+impl<K: EngineKind, N: Node<K>> DraftGraph<K, N> {
     /// Создаёт черновик на основе текущей рабочей таблицы маршрутизации.
     pub fn from_working(working: &RouteTable) -> Self {
         Self {
@@ -45,6 +48,7 @@ impl<N: Node> DraftGraph<N> {
             removed_nodes: FxHashSet::default(),
             created_topics: Vec::new(),
             report: CommitReport::default(),
+            _kind: PhantomData,
         }
     }
 
@@ -78,10 +82,14 @@ impl<N: Node> DraftGraph<N> {
         self
     }
 
-    /// Подписывает узел `subscriber` на топик `topic` с дефолтной аудио-политикой.
+    /// Подписывает узел `subscriber` на топик `topic` с дефолтной политикой `K: EngineKind`.
     pub fn subscribe(&mut self, subscriber: NodeId, topic: TopicId) -> &mut Self {
-        let sub = Subscription::audio(subscriber, topic);
-        self.preview.add_subscription(sub);
+        self.preview.add_subscription(Subscription {
+            subscriber,
+            target: SubscriptionTarget::Topic(topic),
+            policy: K::OVERFLOW_POLICY,
+            capacity: K::CHANNEL_CAPACITY,
+        });
         self.report.applied += 1;
         self
     }
@@ -106,14 +114,13 @@ impl<N: Node> DraftGraph<N> {
 
     /// Подписывает узел на выходной топик `kth`-го узла, добавленного в этом же черновике.
     pub fn subscribe_created(&mut self, subscriber: NodeId, kth: usize) -> &mut Self {
-        let sub = Subscription::audio_created(subscriber, kth);
         match self.created_topics.get(kth).copied().flatten() {
             Some(topic) => {
                 self.preview.add_subscription(Subscription {
                     subscriber,
                     target: SubscriptionTarget::Topic(topic),
-                    policy: sub.policy,
-                    capacity: sub.capacity,
+                    policy: K::OVERFLOW_POLICY,
+                    capacity: K::CHANNEL_CAPACITY,
                 });
                 self.report.applied += 1;
             }

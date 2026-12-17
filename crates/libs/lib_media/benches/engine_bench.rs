@@ -2,8 +2,8 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use lib_media::engine::{
-    CaptureSource, Engine, FramePool, Node, NodeId, NodeSpec, PcmFrame, PlaybackSink, PortSpec,
-    ProcessCtx, SimClock, TopicId,
+    AudioEngine, AudioPcmKind, CaptureSource, FramePool, Node, NodeId, NodeSpec, PcmFrame,
+    PlaybackSink, PortSpec, ProcessCtx, SimClock, TopicId,
 };
 use lib_protocol::{Identity, Slot, Ssrc};
 use vibraudio::core::Channels;
@@ -13,7 +13,7 @@ enum BenchNode {
     Mix,
 }
 
-impl Node for BenchNode {
+impl Node<AudioPcmKind> for BenchNode {
     fn spec(&self) -> NodeSpec {
         match self {
             BenchNode::Gain { .. } => NodeSpec {
@@ -78,7 +78,7 @@ fn bench_hot_tick(c: &mut Criterion) {
     const SR: u32 = 48_000;
     const FRAME_LEN: usize = 960;
 
-    let mut engine: Engine<BenchNode> = Engine::builder()
+    let mut engine: AudioEngine<BenchNode> = AudioEngine::builder()
         .sample_rate(SR)
         .frame_samples(FRAME_LEN)
         .pool_slots(16)
@@ -136,7 +136,7 @@ fn bench_hot_tick(c: &mut Criterion) {
 }
 
 fn bench_draft_validate_and_apply(c: &mut Criterion) {
-    let mut engine: Engine<BenchNode> = Engine::builder().build();
+    let mut engine: AudioEngine<BenchNode> = AudioEngine::builder().build();
     let mut prev_topic: Option<TopicId> = None;
 
     let mut init = engine.draft();
