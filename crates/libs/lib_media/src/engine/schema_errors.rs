@@ -52,6 +52,14 @@ pub enum SchemaError {
         /// Фактические флаги на топике.
         actual: PortFlags,
     },
+    /// Очередь коммитов к RT-потоку переполнена: правка не применена, рабочая схема не тронута.
+    #[error("rt commit queue is full: need {needed} slot(s), {free} free")]
+    CommitQueueFull {
+        /// Сколько слотов нужно для этой правки.
+        needed: usize,
+        /// Сколько свободно.
+        free: usize,
+    },
 }
 
 /// Набор ошибок валидации схемы графа, собранных за один проход [`RouteTable::validate`].

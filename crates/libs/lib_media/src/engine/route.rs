@@ -5,6 +5,7 @@
 //! Результат топологической сортировки сохраняется в [`RouteTable::exec_order`],
 //! чтобы RT-поток мог просто итерироваться по готовому срезу `&[NodeId]`.
 
+use lib_protocol::Identity;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::engine::{SchemaError, SchemaErrors};
@@ -128,6 +129,9 @@ pub struct RouteTable {
     pub topic_port: FxHashMap<TopicId, PortSpec>,
     /// Допустимые типы входных портов для каждого узла.
     pub node_inputs: FxHashMap<NodeId, Vec<PortSpec>>,
+    /// Идентификатор выхода узла: проставляется в `PcmFrame::identity` и `ProcessCtx::out_identity`.
+    /// Если не задан — `Identity::default()`.
+    pub identity_of: FxHashMap<NodeId, Identity>,
     /// Предрасчитанный топологический порядок выполнения узлов (обновляется при [`Self::validate`]).
     pub exec_order: Vec<NodeId>,
 }
@@ -163,6 +167,11 @@ impl RouteTable {
     }
 
     /// Добавляет подписку узла на топик (дубликаты игнорируются).
+    /// Задаёт идентификатор выходных кадров узла.
+    pub fn set_identity(&mut self, node: NodeId, identity: Identity) {
+        self.identity_of.insert(node, identity);
+    }
+
     pub fn add_subscription(&mut self, sub: Subscription) {
         let Some(topic) = sub.resolved_topic() else {
             return;
@@ -187,6 +196,7 @@ impl RouteTable {
             self.topic_port.remove(&out_topic);
         }
         self.node_inputs.remove(&node);
+        self.identity_of.remove(&node);
         if let Some(in_topics) = self.subs_of.remove(&node) {
             for topic in in_topics {
                 if let Some(subs) = self.topics.get_mut(&topic) {
@@ -212,6 +222,7 @@ impl RouteTable {
         self.topic_port
             .retain(|topic, _| live_topics.contains(topic));
         self.node_inputs.retain(|node, _| live_nodes.contains(node));
+        self.identity_of.retain(|node, _| live_nodes.contains(node));
 
         for subs in self.subs_of.values_mut() {
             subs.retain(|topic| live_topics.contains(topic));

@@ -109,12 +109,10 @@ impl<S: LoopStep, C: LoopStop> Node<AudioPcmKind> for LoopNode<S, C> {
     }
 
     fn prepare(&mut self, ctx: &AudioPrepareCtx) {
-        let ch = match ctx.channels {
-            Channels::Mono => 1,
-            Channels::Stereo => 2,
-            _ => 1,
-        };
-        self.ensure_scratch(ctx.frame_samples.saturating_mul(ch));
+        // `frame_samples` уже включает каналы (интерлив), см. `AudioPrepareCtx`.
+        // Прежнее умножение на число каналов давало scratch в 2 раза больше кадра у stereo,
+        // из-за чего первый `process` перевыделял буферы на RT-потоке.
+        self.ensure_scratch(ctx.frame_samples);
     }
 
     fn process(&mut self, ctx: &AudioProcessCtx, inputs: &[PcmFrame], out: &mut [f32]) {
@@ -134,19 +132,15 @@ impl<S: LoopStep, C: LoopStop> Node<AudioPcmKind> for LoopNode<S, C> {
             self.front.fill(0.0);
         }
 
-        let mut completed_iters = 0usize;
-
         for iter in 0..self.max_iters {
             self.step.step(ctx, &self.front, &mut self.back, iter);
             std::mem::swap(&mut self.front, &mut self.back);
-            completed_iters = iter + 1;
 
             if self.stop.should_stop(&self.front, iter) {
                 break;
             }
         }
 
-        let _ = completed_iters;
         let copy_len = self.front.len().min(out.len());
         out[..copy_len].copy_from_slice(&self.front[..copy_len]);
         if copy_len < out.len() {
@@ -283,6 +277,39 @@ mod tests {
             (count, bytes),
             (0, 0),
             "LoopNode::process must not allocate after prepare"
+        );
+    }
+
+    #[test]
+    fn stereo_prepare_sizes_scratch_to_one_frame_and_process_never_reallocates() {
+        const LEN: usize = 960 * 2; // 20 мс стерео: frame_samples уже включает каналы
+
+        let mut pool = FramePool::new(2, LEN);
+        let input = make_frame(&mut pool, LEN, 0.25);
+        let mut node = LoopNode::new(
+            "stereo_gain",
+            |_ctx: &AudioProcessCtx, inp: &[f32], out: &mut [f32], _iter: usize| {
+                out.copy_from_slice(inp);
+            },
+            2,
+        );
+        node.prepare(&AudioPrepareCtx {
+            sample_rate: 48_000,
+            channels: Channels::Stereo,
+            frame_samples: LEN,
+        });
+
+        let mut out = vec![0.0f32; LEN];
+        let ctx = make_ctx(1, 960);
+        let (count, bytes) = measure_allocs(|| {
+            for _ in 0..100 {
+                node.process(&ctx, std::slice::from_ref(&input), &mut out);
+            }
+        });
+        assert_eq!(
+            (count, bytes),
+            (0, 0),
+            "первый process не должен аллоцировать"
         );
     }
 }

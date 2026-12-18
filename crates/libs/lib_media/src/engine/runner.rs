@@ -70,7 +70,7 @@ impl AudioRunner {
         nodes: &mut FxHashMap<NodeId, N>,
         external_inputs: &[(TopicId, PcmFrame)],
     ) {
-        if let Some(rx) = &self.param_rx {
+        if let Some(rx) = self.param_rx.as_mut() {
             rx.drain_into(nodes);
         }
 
@@ -102,7 +102,7 @@ impl AudioRunner {
                 channels: self.channels,
                 timestamp,
                 seq,
-                out_identity: Identity::default(),
+                out_identity: route.identity_of.get(&node_id).copied().unwrap_or_default(),
             };
 
             // 2. Если у узла есть выходной топик (`route.topic_of`) — берём слот из FramePool.
@@ -125,6 +125,10 @@ impl AudioRunner {
                 node.process(&ctx, &self.inputs_buf, &mut []);
             }
         }
+
+        // Отпускаем клоны входных кадров последнего узла: иначе они закрепляют слоты пула
+        // (вплоть до исчерпания) до тех пор, пока какой-нибудь узел снова не отработает.
+        self.inputs_buf.clear();
 
         self.seq = self.seq.wrapping_add(1);
         self.timestamp = self.timestamp.wrapping_add(self.frame_samples as u64);
@@ -251,6 +255,90 @@ mod tests {
         match nodes.get(&sink_id) {
             Some(TestNode::Sink { last_sample }) => assert_eq!(*last_sample, 0.5),
             _ => panic!("sink node missing"),
+        }
+    }
+
+    #[test]
+    fn output_frames_carry_the_node_identity_from_the_route() {
+        use lib_protocol::{Slot, Ssrc};
+
+        let src = NodeId::from_u128(1);
+        let gain = NodeId::from_u128(2);
+        let t_src = TopicId::from_u128(10);
+        let t_gain = TopicId::from_u128(20);
+        let gain_identity = Identity(Ssrc(77), Slot(3));
+
+        let mut rt = RouteTable::new();
+        rt.register_node_with_ports(src, Some(t_src), Some(PortSpec::PCM_PLAIN), &[]);
+        rt.register_node_with_ports(
+            gain,
+            Some(t_gain),
+            Some(PortSpec::PCM_PLAIN),
+            &[PortSpec::PCM_PLAIN],
+        );
+        rt.add_subscription(Subscription::audio(gain, t_src));
+        rt.set_identity(gain, gain_identity);
+        rt.validate().unwrap();
+
+        let mut nodes = FxHashMap::default();
+        nodes.insert(gain, TestNode::Gain { factor: 1.0 });
+
+        let mut input_pool = FramePool::new(2, 64);
+        let mut runner = AudioRunner::new(FramePool::new(4, 64), 48_000, Channels::Mono, 64, 4, 4);
+        let frame = input_pool
+            .produce_frame(64, 48_000, Channels::Mono, Identity::default(), |b| {
+                b.fill(0.5)
+            })
+            .unwrap();
+        runner.tick(&rt, &mut nodes, &[(t_src, frame)]);
+
+        assert_eq!(runner.frame(t_gain).unwrap().identity, gain_identity);
+    }
+
+    #[test]
+    fn tick_does_not_pin_input_frames_after_the_last_node_ran() {
+        // Регресс: `inputs_buf` держал клоны входов последнего узла между тиками, и пул
+        // внешних кадров на 2 слота исчерпывался, как только узлов в графе не оставалось.
+        let src = NodeId::from_u128(1);
+        let gain = NodeId::from_u128(2);
+        let t_src = TopicId::from_u128(10);
+        let t_gain = TopicId::from_u128(20);
+
+        let mut with_node = RouteTable::new();
+        with_node.register_node_with_ports(src, Some(t_src), Some(PortSpec::PCM_PLAIN), &[]);
+        with_node.register_node_with_ports(
+            gain,
+            Some(t_gain),
+            Some(PortSpec::PCM_PLAIN),
+            &[PortSpec::PCM_PLAIN],
+        );
+        with_node.add_subscription(Subscription::audio(gain, t_src));
+        with_node.validate().unwrap();
+
+        let mut only_source = RouteTable::new();
+        only_source.register_node_with_ports(src, Some(t_src), Some(PortSpec::PCM_PLAIN), &[]);
+
+        let mut nodes = FxHashMap::default();
+        nodes.insert(gain, TestNode::Gain { factor: 1.0 });
+
+        let mut input_pool = FramePool::new(2, 64);
+        let mut runner = AudioRunner::new(FramePool::new(4, 64), 48_000, Channels::Mono, 64, 4, 4);
+
+        let f = input_pool
+            .produce_frame(64, 48_000, Channels::Mono, Identity::default(), |b| {
+                b.fill(0.5)
+            })
+            .unwrap();
+        runner.tick(&with_node, &mut nodes, &[(t_src, f)]);
+
+        let mut no_nodes: FxHashMap<NodeId, TestNode> = FxHashMap::default();
+        for _ in 0..10 {
+            let f = input_pool
+                .produce_frame(64, 48_000, Channels::Mono, Identity::default(), |b| {
+                    b.fill(0.5)
+                })
+                .expect("пул внешних кадров исчерпан: раннер удерживает клоны между тиками");
+            runner.tick(&only_source, &mut no_nodes, &[(t_src, f)]);
         }
     }
 }

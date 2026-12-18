@@ -1,115 +1,54 @@
-//! Пул аудиокадров (`FramePool`) с O(1) выделением слотов по битовой маске.
+//! Пул аудиокадров (`FramePool`) с выделением слотов без аллокаций.
 //!
 //! Основные инварианты:
-//! - До 64 слотов в одном пуле (одно `AtomicU64`).
-//! - На горячем RT-пути (`produce`, `clone`, `drop`) нет аллокаций и лишних
-//!   клонов `Arc<SlotMeta>`.
-//! - Слот возвращается в пул автоматически при `Drop` последнего внешнего клона
-//!   (`Arc::strong_count == 2`).
+//! - Слоты создаются один раз в `FramePool::new`; на горячем RT-пути (`produce`, `clone`, `drop`)
+//!   нет аллокаций.
+//! - Слот свободен, когда на него не осталось внешних ссылок, т.е. `Arc::strong_count == 1`
+//!   (держит только сам пул). Освобождение **не требует отдельного флага**: количество ссылок
+//!   монотонно уменьшается, а увеличить его может только владелец пула (`produce`), поэтому
+//!   проверка свободности не страдает от гонок при `drop` клонов в разных потоках.
+//!   (Прежняя схема «`strong_count == 2` внутри `Drop` + битовая маска» теряла слот навсегда,
+//!   если два последних клона дропались одновременно: оба видели счётчик 3.)
+//! - `produce` берёт **младший свободный** слот: недавно освобождённый слот остаётся «горячим»
+//!   в кэше (рабочий набор — один-два слота, а не весь пул). Занятые слоты отсеиваются дешёвой
+//!   атомарной загрузкой `strong_count`, без захвата слабого счётчика.
 
 use std::ops::Deref;
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
 use lib_protocol::Identity;
 use vibraudio::core::Channels;
 
-/// Приватное хранилище битовой маски занятости слотов.
-struct SlotMeta {
-    busy_mask: AtomicU64,
-    valid_mask: u64,
-}
-
-impl SlotMeta {
-    fn new(slot_count: usize) -> Arc<Self> {
-        assert!((1..=64).contains(&slot_count), "slot_count must be 1..=64");
-        let valid_mask = if slot_count == 64 {
-            u64::MAX
-        } else {
-            (1u64 << slot_count) - 1
-        };
-
-        Arc::new(Self {
-            busy_mask: AtomicU64::new(0),
-            valid_mask,
-        })
-    }
-
-    #[inline]
-    fn find_free(&self) -> Option<usize> {
-        let busy = self.busy_mask.load(Ordering::Acquire);
-        let free = (!busy) & self.valid_mask;
-        if free == 0 {
-            None
-        } else {
-            Some(free.trailing_zeros() as usize)
-        }
-    }
-
-    #[inline]
-    fn mark_busy_bit(&self, bit: u64) {
-        self.busy_mask.fetch_or(bit, Ordering::AcqRel);
-    }
-
-    #[inline]
-    fn mark_free_bit(&self, bit: u64) {
-        self.busy_mask.fetch_and(!bit, Ordering::Release);
-    }
-
-    fn token_for(self: &Arc<Self>, idx: usize) -> SlotBit {
-        let bit = 1u64 << idx;
-        debug_assert_ne!(bit & self.valid_mask, 0, "bit outside valid_mask");
-        SlotBit {
-            meta: Arc::clone(self),
-            bit,
-        }
-    }
-}
-
-/// Защищённый токен для одного конкретного слота.
-struct SlotBit {
-    meta: Arc<SlotMeta>,
-    bit: u64,
-}
-
-impl SlotBit {
-    #[inline]
-    fn mark_free(&self) {
-        self.meta.mark_free_bit(self.bit);
-    }
-}
-
 struct SlotInner {
     data: Box<[f32]>,
-    bit: SlotBit,
 }
 
-/// Умная ссылка на сэмплы из `FramePool`.
+/// Иммутабельный буфер сэмплов, живущий в слоте [`FramePool`].
 ///
-/// Клонирование дёшево (инкремент счётчика `Arc`). При уничтожении последнего
-/// внешнего клона слот автоматически помечается свободным в битовой маске пула.
+/// `Clone` — это инкремент атомарного счётчика (без аллокаций); слот возвращается пулу,
+/// когда дропнут все клоны.
 pub struct PooledSamples {
-    inner: Option<Arc<SlotInner>>,
+    inner: Arc<SlotInner>,
     len: usize,
 }
 
 impl PooledSamples {
-    /// Возвращает срез валидных сэмплов текущего кадра.
+    /// Срез валидных сэмплов кадра.
     #[inline]
     pub fn as_slice(&self) -> &[f32] {
-        let inner = self.inner.as_ref().expect("slot already released");
-        &inner.data[..self.len]
+        &self.inner.data[..self.len]
     }
 
-    /// Количество сэмплов в кадре.
+    /// Количество валидных сэмплов.
     #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
-    /// Возвращает `true`, если кадр не содержит сэмплов.
+    /// `true`, если в кадре нет сэмплов.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -120,7 +59,7 @@ impl Clone for PooledSamples {
     #[inline]
     fn clone(&self) -> Self {
         Self {
-            inner: self.inner.as_ref().map(Arc::clone),
+            inner: Arc::clone(&self.inner),
             len: self.len,
         }
     }
@@ -132,18 +71,6 @@ impl Deref for PooledSamples {
     #[inline]
     fn deref(&self) -> &Self::Target {
         self.as_slice()
-    }
-}
-
-impl Drop for PooledSamples {
-    fn drop(&mut self) {
-        if let Some(arc) = self.inner.take() {
-            // 2 ссылки: текущая + ссылка в `FramePool::slots`.
-            if Arc::strong_count(&arc) == 2 {
-                // Без `arc.bit.clone()` — экономим лишний fetch_add/fetch_sub на каждый кадр.
-                arc.bit.mark_free();
-            }
-        }
     }
 }
 
@@ -164,32 +91,29 @@ pub struct PcmFrame {
     pub identity: Identity,
 }
 
-/// Предвыделенный (per-producer) пул аудиослотов с O(1) поиском свободного слота.
+/// Пул предвыделенных слотов для аудиокадров.
 ///
-/// Вмещает от 1 до 64 слотов. Не производит heap-аллокаций после создания.
+/// Принадлежит одному производителю (`produce` берёт `&mut self`); потребители держат клоны
+/// [`PooledSamples`] и могут дропать их из любых потоков.
 pub struct FramePool {
     slots: Box<[Arc<SlotInner>]>,
-    meta: Arc<SlotMeta>,
     slot_samples: usize,
     exhausted: AtomicUsize,
 }
 
 impl FramePool {
-    /// Создаёт пул из `slot_count` (`1..=64`) слотов длиной `slot_samples` сэмплов каждый.
+    /// Создаёт пул из `slot_count` (`>= 1`) слотов длиной `slot_samples` сэмплов каждый.
     ///
     /// # Panics
-    /// Паникует, если `slot_count` вне диапазона `1..=64` или `slot_samples == 0`.
+    /// Паникует, если `slot_count == 0` или `slot_samples == 0`.
     pub fn new(slot_count: usize, slot_samples: usize) -> Self {
-        assert!((1..=64).contains(&slot_count), "slot_count must be 1..=64");
+        assert!(slot_count >= 1, "slot_count must be >= 1");
         assert!(slot_samples > 0, "slot_samples must be > 0");
 
-        let meta = SlotMeta::new(slot_count);
-
         let slots = (0..slot_count)
-            .map(|idx| {
+            .map(|_| {
                 Arc::new(SlotInner {
                     data: vec![0.0f32; slot_samples].into_boxed_slice(),
-                    bit: meta.token_for(idx),
                 })
             })
             .collect::<Vec<_>>()
@@ -197,15 +121,15 @@ impl FramePool {
 
         Self {
             slots,
-            meta,
             slot_samples,
             exhausted: AtomicUsize::new(0),
         }
     }
 
-    /// Занимает свободный слот и заполняет его через замыкание `fill` без аллокаций.
+    /// Выдаёт свободный слот и заполняет его через `fill`.
     ///
-    /// Если все слоты заняты, инкрементирует счётчик `exhausted_count()` и возвращает `None`.
+    /// Возвращает `None`, если все слоты заняты (пул исчерпан): вызывающий должен пропустить кадр.
+    /// `len` ограничивается ёмкостью слота.
     #[inline]
     pub fn produce<F>(&mut self, len: usize, fill: F) -> Option<PooledSamples>
     where
@@ -213,26 +137,19 @@ impl FramePool {
     {
         debug_assert!(len <= self.slot_samples);
         let actual_len = len.min(self.slot_samples);
-
-        for _ in 0..2 {
-            let Some(idx) = self.meta.find_free() else {
-                break;
-            };
-
-            let bit = 1u64 << idx;
-            self.meta.mark_busy_bit(bit);
-
-            let slot = &mut self.slots[idx];
+        for slot in self.slots.iter_mut() {
+            // Быстрый отсев занятых слотов: одна атомарная загрузка.
+            if Arc::strong_count(slot) != 1 {
+                continue;
+            }
+            // `get_mut` успешен только при отсутствии внешних ссылок (strong == 1, weak == 0).
             if let Some(inner) = Arc::get_mut(slot) {
                 fill(&mut inner.data[..actual_len]);
                 return Some(PooledSamples {
-                    inner: Some(Arc::clone(slot)),
+                    inner: Arc::clone(slot),
                     len: actual_len,
                 });
             }
-
-            // Редкая гонка при одновременном drop в другом потоке — откатываем свой бит.
-            self.meta.mark_free_bit(bit);
         }
 
         self.exhausted.fetch_add(1, Ordering::Relaxed);
@@ -240,6 +157,8 @@ impl FramePool {
     }
 
     /// Удобная обёртка над [`Self::produce`], сразу возвращающая [`PcmFrame`].
+    ///
+    /// `timestamp` и `seq` инициализируются нулями — их проставляет вызывающий.
     #[inline]
     pub fn produce_frame<F>(
         &mut self,
@@ -263,19 +182,19 @@ impl FramePool {
         })
     }
 
-    /// Максимальное число сэмплов в одном слоте пула.
+    /// Ёмкость одного слота в сэмплах.
     #[inline]
     pub fn slot_samples(&self) -> usize {
         self.slot_samples
     }
 
-    /// Общее количество слотов в пуле.
+    /// Общее количество слотов.
     #[inline]
     pub fn total_slots(&self) -> usize {
         self.slots.len()
     }
 
-    /// Количество попыток `produce`, когда свободных слотов не оказалось.
+    /// Сколько раз `produce` не нашёл свободного слота.
     #[inline]
     pub fn exhausted_count(&self) -> usize {
         self.exhausted.load(Ordering::Relaxed)
@@ -411,5 +330,72 @@ mod tests {
 
         let again = pool.produce(512, |buf| buf.fill(0.5)).unwrap();
         assert_eq!(again[0], 0.5);
+    }
+
+    #[test]
+    fn concurrent_clone_drops_never_leak_a_slot() {
+        // Регресс: раньше два одновременных последних `drop` клонов оставляли слот занятым навсегда.
+        const SLOTS: usize = 2;
+        let mut pool = FramePool::new(SLOTS, 64);
+        let (tx, rx) = std::sync::mpsc::channel::<PooledSamples>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let rx = std::sync::Arc::clone(&rx);
+                std::thread::spawn(move || {
+                    loop {
+                        let msg = rx.lock().unwrap().recv();
+                        match msg {
+                            Ok(frame) => drop(frame),
+                            Err(_) => break,
+                        }
+                    }
+                })
+            })
+            .collect();
+
+        let mut produced = 0usize;
+        for i in 0..20_000 {
+            if let Some(s) = pool.produce(64, |b| b[0] = i as f32) {
+                for _ in 0..3 {
+                    tx.send(s.clone()).unwrap();
+                }
+                drop(s);
+                produced += 1;
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        drop(tx);
+        for w in workers {
+            w.join().unwrap();
+        }
+
+        // Все клоны дропнуты: должны быть доступны ВСЕ слоты.
+        let held: Vec<_> = (0..SLOTS)
+            .map(|_| pool.produce(64, |_| {}).expect("slot leaked"))
+            .collect();
+        assert_eq!(held.len(), SLOTS);
+        assert!(produced > 0);
+    }
+
+    #[test]
+    fn lowest_free_slot_is_reused_without_exhaustion() {
+        let mut pool = FramePool::new(3, 16);
+        for i in 0..100 {
+            let s = pool.produce(16, |b| b[0] = i as f32).unwrap();
+            assert_eq!(s[0], i as f32);
+        }
+        assert_eq!(pool.exhausted_count(), 0);
+    }
+
+    #[test]
+    fn many_slots_beyond_old_bitmask_limit_work() {
+        let mut pool = FramePool::new(100, 8);
+        let held: Vec<_> = (0..100).map(|_| pool.produce(8, |_| {}).unwrap()).collect();
+        assert!(pool.produce(8, |_| {}).is_none());
+        drop(held);
+        assert!(pool.produce(8, |_| {}).is_some());
     }
 }

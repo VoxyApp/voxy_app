@@ -85,6 +85,29 @@ impl<K: EngineKind, N: Node<K>> DraftGraph<K, N> {
     }
 
     /// Подписывает узел `subscriber` на топик `topic` с дефолтной политикой `K: EngineKind`.
+    /// Регистрирует внешний источник: топик, кадры которого подаёт вызывающий код через
+    /// `external_inputs` (например, захват с микрофона). Узла `N` для него нет.
+    pub fn add_external_source(
+        &mut self,
+        id: NodeId,
+        topic: TopicId,
+        port: super::route::PortSpec,
+    ) -> &mut Self {
+        self.preview
+            .register_node_with_ports(id, Some(topic), Some(port), &[]);
+        self.created_topics.push(Some(topic));
+        self.report.created += 1;
+        self.report.applied += 1;
+        self
+    }
+
+    /// Задаёт идентификатор, который получат выходные кадры узла (`PcmFrame::identity`).
+    pub fn set_identity(&mut self, node: NodeId, identity: lib_protocol::Identity) -> &mut Self {
+        self.preview.set_identity(node, identity);
+        self.report.applied += 1;
+        self
+    }
+
     pub fn subscribe(&mut self, subscriber: NodeId, topic: TopicId) -> &mut Self {
         self.preview.add_subscription(Subscription {
             subscriber,

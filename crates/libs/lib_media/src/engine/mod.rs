@@ -18,9 +18,11 @@ pub mod node;
 pub mod params;
 pub mod playback;
 pub mod route;
+pub mod rt;
 pub mod runner;
 pub mod schema_errors;
 pub mod sim_clock;
+pub mod spsc;
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -29,6 +31,8 @@ use lib_protocol::Identity;
 use lib_protocol::state::{StateHandle, StateReader, StateWriter};
 use rustc_hash::FxHashMap;
 use vibraudio::core::Channels;
+
+use rt::{Garbage, RtLink, RtMsg};
 
 pub use bus::{
     AUDIO_CHANNEL_CAPACITY, AUDIO_OVERFLOW_POLICY, CMD_CHANNEL_CAPACITY, CMD_OVERFLOW_POLICY,
@@ -46,6 +50,7 @@ pub use node::{
 pub use params::{ParamCmd, ParamReceiver, ParamSender, param_channel};
 pub use playback::PlaybackSink;
 pub use route::{PortFlags, PortSpec, RouteTable};
+pub use rt::EngineRt;
 pub use runner::AudioRunner;
 pub use schema_errors::{SchemaError, SchemaErrors, format_schema_errors};
 pub use sim_clock::SimClock;
@@ -83,9 +88,11 @@ pub struct StreamHandle {
 pub struct EngineBuilder<K: EngineKind, N: Node<K>> {
     /// Рабочая частота дискретизации (Гц).
     pub sample_rate: u32,
-    /// Размер одного кадра в сэмплах.
+    /// Размер одного кадра в сэмплах **всего** (интерлив: кадры × каналы).
     pub frame_samples: usize,
-    /// Количество слотов в создаваемых [`FramePool`] (`1..=64`).
+    /// Конфигурация каналов движка (по умолчанию стерео, как `DEFAULT_FRAME_SAMPLES`).
+    pub channels: Channels,
+    /// Количество слотов в создаваемых [`FramePool`] (`>= 1`).
     pub pool_slots: usize,
     _marker: PhantomData<(K, N)>,
 }
@@ -95,6 +102,7 @@ impl<K: EngineKind, N: Node<K>> Default for EngineBuilder<K, N> {
         Self {
             sample_rate: 48_000,
             frame_samples: DEFAULT_FRAME_SAMPLES,
+            channels: Channels::Stereo,
             pool_slots: K::DEFAULT_POOL_SLOTS,
             _marker: PhantomData,
         }
@@ -114,9 +122,15 @@ impl<K: EngineKind, N: Node<K>> EngineBuilder<K, N> {
         self
     }
 
-    /// Задаёт количество слотов в пуле (ограничивается диапазоном `1..=64`).
+    /// Задаёт конфигурацию каналов (передаётся узлам в `prepare`).
+    pub fn channels(mut self, channels: Channels) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    /// Задаёт количество слотов в пуле (минимум 1).
     pub fn pool_slots(mut self, slots: usize) -> Self {
-        self.pool_slots = slots.clamp(1, 64);
+        self.pool_slots = slots.max(1);
         self
     }
 
@@ -127,8 +141,10 @@ impl<K: EngineKind, N: Node<K>> EngineBuilder<K, N> {
             route_writer,
             route_reader,
             nodes: FxHashMap::default(),
+            rt: None,
             sample_rate: self.sample_rate,
             frame_samples: self.frame_samples,
+            channels: self.channels,
             pool_slots: self.pool_slots,
             _kind: PhantomData,
         }
@@ -140,8 +156,11 @@ pub struct Engine<K: EngineKind, N: Node<K>> {
     route_writer: StateWriter<RouteTable>,
     route_reader: StateReader<RouteTable>,
     nodes: FxHashMap<NodeId, N>,
+    /// Канал в RT-поток (разделённый режим). Если `Some`, узлы живут в [`EngineRt`].
+    rt: Option<RtLink<N>>,
     sample_rate: u32,
     frame_samples: usize,
+    channels: Channels,
     pool_slots: usize,
     _kind: PhantomData<K>,
 }
@@ -175,7 +194,21 @@ impl<K: EngineKind, N: Node<K>> Engine<K, N> {
             node.prepare(prepare_ctx);
         }
 
-        // 3. Атомарная подмена `working` через `StateWriter` + `ShadowGuard`.
+        // 3. Разделённый режим: проверяем место в очереди ДО любых изменений, чтобы отказ
+        //    не оставлял схему в промежуточном состоянии.
+        let needed = pending_nodes.len() + removed_nodes.len() + 1;
+        if let Some(link) = self.rt.as_mut() {
+            link.collect_garbage();
+            let free = link.tx.free_slots();
+            if free < needed {
+                return Err(SchemaErrors::from_vec(vec![SchemaError::CommitQueueFull {
+                    needed,
+                    free,
+                }]));
+            }
+        }
+
+        // 4. Атомарная подмена `working` через `StateWriter` + `ShadowGuard`.
         let mut preview = Some(preview);
         self.route_writer.modify(|route| {
             if let Some(next) = preview.take() {
@@ -183,15 +216,35 @@ impl<K: EngineKind, N: Node<K>> Engine<K, N> {
             }
         });
 
-        // 4. Синхронизация владельцев `N`.
-        for id in removed_nodes {
-            self.nodes.remove(&id);
-        }
-        for (id, node) in pending_nodes {
-            self.nodes.insert(id, node);
+        // 5. Синхронизация владельцев `N`.
+        if let Some(link) = self.rt.as_mut() {
+            // Порядок важен: сначала узлы, затем маршруты, затем удаление — RT применит
+            // всё пачкой в начале тика и увидит согласованный граф.
+            for (id, node) in pending_nodes {
+                let _ = link.tx.try_push(RtMsg::Add(id, node));
+            }
+            let _ = link
+                .tx
+                .try_push(RtMsg::SetRoute(self.route_reader.get_arc()));
+            for id in removed_nodes {
+                let _ = link.tx.try_push(RtMsg::Remove(id));
+            }
+        } else {
+            for id in removed_nodes {
+                self.nodes.remove(&id);
+            }
+            for (id, node) in pending_nodes {
+                self.nodes.insert(id, node);
+            }
         }
 
         Ok(report)
+    }
+
+    /// Освобождает узлы и таблицы маршрутов, возвращённые RT-потоком (разделённый режим).
+    /// Вызывается автоматически из `apply_draft`; можно вызывать и отдельно.
+    pub fn collect_garbage(&mut self) -> usize {
+        self.rt.as_mut().map_or(0, RtLink::collect_garbage)
     }
 
     /// Возвращает снимок текущей таблицы маршрутизации.
@@ -218,6 +271,12 @@ impl<K: EngineKind, N: Node<K>> Engine<K, N> {
         self.sample_rate
     }
 
+    /// Конфигурация каналов движка.
+    #[inline]
+    pub fn channels(&self) -> Channels {
+        self.channels
+    }
+
     /// Размер кадра движка в сэмплах.
     #[inline]
     pub fn frame_samples(&self) -> usize {
@@ -237,6 +296,28 @@ impl<K: EngineKind, N: Node<K>> Engine<K, N> {
     }
 }
 
+impl<N: Node<AudioPcmKind>> EngineBuilder<AudioPcmKind, N> {
+    /// Собирает пару `(Engine, EngineRt)` для работы с RT-потоком.
+    ///
+    /// * `queue_capacity` — ёмкость очередей control -> RT и RT -> control (округляется до
+    ///   степени двойки); одна правка графа занимает `добавленные + удалённые узлы + 1` слотов.
+    /// * `max_nodes` — сколько узлов RT-поток может держать без реаллокации хеш-таблицы.
+    pub fn build_split(
+        self,
+        queue_capacity: usize,
+        max_nodes: usize,
+    ) -> (AudioEngine<N>, EngineRt<N>) {
+        let (cmd_tx, cmd_rx) = spsc::channel(queue_capacity);
+        let (garbage_tx, garbage_rx) = spsc::channel(queue_capacity);
+        let mut engine = self.build();
+        engine.rt = Some(RtLink {
+            tx: cmd_tx,
+            garbage_rx,
+        });
+        (engine, EngineRt::new(cmd_rx, garbage_tx, max_nodes))
+    }
+}
+
 impl<N: Node<AudioPcmKind>> AudioEngine<N> {
     /// Атомарно применяет `draft` к `working`, подготавливая узлы с параметрами аудио-движка.
     pub fn apply_draft(
@@ -245,7 +326,7 @@ impl<N: Node<AudioPcmKind>> AudioEngine<N> {
     ) -> Result<CommitReport, SchemaErrors> {
         let ctx = AudioPrepareCtx {
             sample_rate: self.sample_rate,
-            channels: Channels::Mono,
+            channels: self.channels,
             frame_samples: self.frame_samples,
         };
         self.apply_draft_with_ctx(draft, &ctx)

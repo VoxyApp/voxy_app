@@ -151,7 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             channels,
             identity,
         );
-        let playback = PlaybackSink::new();
+        let playback = PlaybackSink::with_declick();
 
         Ok((route, nodes, pipeline, capture, playback, t_cap, t_out))
     }

@@ -35,7 +35,7 @@ pub struct AudioPrepareCtx {
     pub sample_rate: u32,
     /// Конфигурация каналов.
     pub channels: Channels,
-    /// Размер одного кадра в сэмплах.
+    /// Размер одного кадра в сэмплах **всего** (интерлив: кадры × каналы), как у `FramePool`.
     pub frame_samples: usize,
 }
 
