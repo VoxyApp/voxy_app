@@ -189,6 +189,23 @@ impl RouteTable {
         }
     }
 
+    /// Удаляет подписку узла `subscriber` на топик `topic`.
+    /// Возвращает `true`, если подписка существовала.
+    pub fn remove_subscription(&mut self, subscriber: NodeId, topic: TopicId) -> bool {
+        let mut removed = false;
+        if let Some(list) = self.topics.get_mut(&topic) {
+            let before = list.len();
+            list.retain(|s| s.subscriber != subscriber);
+            removed |= list.len() != before;
+        }
+        if let Some(subs) = self.subs_of.get_mut(&subscriber) {
+            let before = subs.len();
+            subs.retain(|&t| t != topic);
+            removed |= subs.len() != before;
+        }
+        removed
+    }
+
     /// Удаляет узел, его выходной топик, метаданные портов и все связанные подписки.
     pub fn remove_node(&mut self, node: NodeId) {
         if let Some(out_topic) = self.topic_of.remove(&node) {

@@ -4,6 +4,7 @@
 
 use lib_bus::OverflowPolicy;
 use lib_protocol::uuid;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Дефолтная ёмкость канала для аудио-топиков в `lib_bus`.
@@ -20,7 +21,7 @@ pub const CMD_OVERFLOW_POLICY: OverflowPolicy = OverflowPolicy::Block;
 
 /// Бинарный идентификатор топика (16 байт, `Copy`, без аллокаций).
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct TopicId(pub uuid::Uuid);
 
 impl TopicId {
@@ -63,7 +64,7 @@ impl fmt::Display for TopicId {
 
 /// Бинарный идентификатор узла графа (16 байт, `Copy`, без аллокаций).
 #[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct NodeId(pub uuid::Uuid);
 
 impl NodeId {

@@ -47,6 +47,8 @@ rubato = "3.0.0"
 thiserror = { workspace = true }
 crossfire = { workspace = true }
 rustc-hash = { workspace = true }
+serde = { workspace = true }
+rmp-serde = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winapi = { workspace = true }

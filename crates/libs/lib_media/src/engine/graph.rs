@@ -156,6 +156,16 @@ impl<K: EngineKind, N: Node<K>> DraftGraph<K, N> {
         self
     }
 
+    /// Отписывает узел `subscriber` от топика `topic`.
+    pub fn unsubscribe(&mut self, subscriber: NodeId, topic: TopicId) -> &mut Self {
+        if self.preview.remove_subscription(subscriber, topic) {
+            self.report.applied += 1;
+        } else {
+            self.report.skipped += 1;
+        }
+        self
+    }
+
     /// Удаляет узел из черновика (корректно обрабатывает удаление ещё не закоммиченного узла).
     pub fn remove_node(&mut self, id: NodeId) -> &mut Self {
         let existed_in_pending = self.pending_nodes.remove(&id).is_some();

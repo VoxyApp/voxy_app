@@ -51,7 +51,7 @@ pub use params::{ParamCmd, ParamReceiver, ParamSender, param_channel};
 pub use playback::PlaybackSink;
 pub use route::{PortFlags, PortSpec, RouteTable};
 pub use rt::EngineRt;
-pub use runner::AudioRunner;
+pub use runner::{AudioRunner, NodeCostSnapshot, RunnerMetrics, TickStatsSnapshot};
 pub use schema_errors::{SchemaError, SchemaErrors, format_schema_errors};
 pub use sim_clock::SimClock;
 

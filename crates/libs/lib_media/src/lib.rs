@@ -5,13 +5,13 @@ mod registry;
 pub use error::{Error, Result};
 
 pub mod clock;
+pub mod controller;
 pub mod engine;
 pub mod runtime;
 
 pub mod audio;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod video;
-// mod files;
 
 pub mod bus {
     pub use lib_bus::*;

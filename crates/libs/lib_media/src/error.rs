@@ -20,6 +20,10 @@ pub enum Error {
     Opus(&'static str),
     #[error("Mp3 error: {0}")]
     Mp3(String),
+    #[error("Controller error: {0}")]
+    Controller(String),
+    #[error("Preset error: {0}")]
+    Preset(String),
 }
 
 unsafe impl Send for Error {}

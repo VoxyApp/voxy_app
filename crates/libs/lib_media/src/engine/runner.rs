@@ -3,8 +3,12 @@
 //! Исполняет узлы строго в предрасчитанном порядке `RouteTable::exec_order`,
 //! собирая входы из буфера кадра текущего тика и раскладывая выходы по топикам.
 
-use lib_protocol::{Identity, Slot, Ssrc};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use lib_utils::time::Instant;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use vibraudio::core::Channels;
 
 use crate::engine::ParamReceiver;
@@ -14,6 +18,226 @@ use super::frame::{FramePool, PcmFrame};
 use super::kind::AudioPcmKind;
 use super::node::{AudioProcessCtx, Node};
 use super::route::RouteTable;
+
+/// Снимок стоимости исполнения одного узла (читается с control-потока без блокировок).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeCostSnapshot {
+    /// Идентификатор узла.
+    pub node_id: NodeId,
+    /// Количество вызовов `process`.
+    pub calls: u64,
+    /// Длительность последнего вызова (нс).
+    pub last_ns: u64,
+    /// Суммарная длительность всех вызовов (нс).
+    pub total_ns: u64,
+    /// Максимальная зафиксированная длительность (нс).
+    pub max_ns: u64,
+}
+
+impl NodeCostSnapshot {
+    /// Средняя стоимость одного вызова (нс).
+    #[inline]
+    pub fn avg_ns(&self) -> u64 {
+        self.total_ns.checked_div(self.calls).unwrap_or(0)
+    }
+}
+
+/// Снимок агрегированных метрик `AudioRunner`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TickStatsSnapshot {
+    /// Количество выполненных тиков.
+    pub ticks: u64,
+    /// Длительность последнего тика (нс).
+    pub last_tick_ns: u64,
+    /// Суммарная длительность всех тиков (нс).
+    pub total_tick_ns: u64,
+    /// Максимальная длительность тика (нс).
+    pub max_tick_ns: u64,
+    /// Сколько раз пул кадров исчерпался при обработке узла.
+    pub pool_exhausted: u64,
+    /// Сколько обновлений параметров применено через `ParamReceiver`.
+    pub param_updates: u64,
+    /// Статистика стоимости по каждому наблюдавшемуся узлу.
+    pub per_node: Vec<NodeCostSnapshot>,
+}
+
+impl TickStatsSnapshot {
+    /// Средняя длительность одного тика (нс).
+    #[inline]
+    pub fn avg_tick_ns(&self) -> u64 {
+        self.total_tick_ns.checked_div(self.ticks).unwrap_or(0)
+    }
+}
+
+struct NodeCostSlot {
+    id_hi: AtomicU64,
+    id_lo: AtomicU64,
+    calls: AtomicU64,
+    last_ns: AtomicU64,
+    total_ns: AtomicU64,
+    max_ns: AtomicU64,
+}
+
+impl NodeCostSlot {
+    fn empty() -> Self {
+        Self {
+            id_hi: AtomicU64::new(0),
+            id_lo: AtomicU64::new(0),
+            calls: AtomicU64::new(0),
+            last_ns: AtomicU64::new(0),
+            total_ns: AtomicU64::new(0),
+            max_ns: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn record(&self, elapsed_ns: u64) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.last_ns.store(elapsed_ns, Ordering::Relaxed);
+        self.total_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
+        self.max_ns.fetch_max(elapsed_ns, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn set_id(&self, id: NodeId) {
+        let raw = id.0.as_u128();
+        self.id_hi.store((raw >> 64) as u64, Ordering::Relaxed);
+        self.id_lo.store(raw as u64, Ordering::Release);
+    }
+
+    #[inline]
+    fn read_id(&self) -> Option<NodeId> {
+        let lo = self.id_lo.load(Ordering::Acquire);
+        let hi = self.id_hi.load(Ordering::Relaxed);
+        let raw = ((hi as u128) << 64) | (lo as u128);
+        if raw == 0 {
+            None
+        } else {
+            Some(NodeId::from_u128(raw))
+        }
+    }
+}
+
+/// Lock-free, zero-alloc таблица метрик тиков и стоимости узлов.
+///
+/// Создаётся на control-потоке с фиксированной вместимостью `max_nodes`, передаётся
+/// в [`AudioRunner::with_metrics`] и безопасно читается с control/UI-потока через [`Self::snapshot`].
+pub struct RunnerMetrics {
+    ticks: AtomicU64,
+    last_tick_ns: AtomicU64,
+    total_tick_ns: AtomicU64,
+    max_tick_ns: AtomicU64,
+    pool_exhausted: AtomicU64,
+    param_updates: AtomicU64,
+    next_slot: AtomicU64,
+    slots: Box<[NodeCostSlot]>,
+}
+
+impl RunnerMetrics {
+    /// Выделяет фиксированную таблицу на `max_nodes` узлов (аллокация только при создании).
+    pub fn new(max_nodes: usize) -> Self {
+        let cap = max_nodes.max(1);
+        let mut slots = Vec::with_capacity(cap);
+        for _ in 0..cap {
+            slots.push(NodeCostSlot::empty());
+        }
+        Self {
+            ticks: AtomicU64::new(0),
+            last_tick_ns: AtomicU64::new(0),
+            total_tick_ns: AtomicU64::new(0),
+            max_tick_ns: AtomicU64::new(0),
+            pool_exhausted: AtomicU64::new(0),
+            param_updates: AtomicU64::new(0),
+            next_slot: AtomicU64::new(0),
+            slots: slots.into_boxed_slice(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[inline]
+    fn claim_slot(&self, id: NodeId) -> Option<usize> {
+        let idx = self.next_slot.fetch_add(1, Ordering::Relaxed) as usize;
+        if idx >= self.slots.len() {
+            return None;
+        }
+        self.slots[idx].set_id(id);
+        Some(idx)
+    }
+
+    #[inline]
+    fn record_node(&self, slot_idx: usize, elapsed_ns: u64) {
+        if let Some(slot) = self.slots.get(slot_idx) {
+            slot.record(elapsed_ns);
+        }
+    }
+
+    #[inline]
+    fn record_tick(&self, elapsed_ns: u64) {
+        self.ticks.fetch_add(1, Ordering::Relaxed);
+        self.last_tick_ns.store(elapsed_ns, Ordering::Relaxed);
+        self.total_tick_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
+        self.max_tick_ns.fetch_max(elapsed_ns, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn record_pool_exhausted(&self) {
+        self.pool_exhausted.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn record_param_updates(&self, count: usize) {
+        if count > 0 {
+            self.param_updates
+                .fetch_add(count as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Читает согласованный снимок метрик (вызывать с control/UI-потока).
+    pub fn snapshot(&self) -> TickStatsSnapshot {
+        let mut per_node = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            let Some(node_id) = slot.read_id() else {
+                continue;
+            };
+            per_node.push(NodeCostSnapshot {
+                node_id,
+                calls: slot.calls.load(Ordering::Relaxed),
+                last_ns: slot.last_ns.load(Ordering::Relaxed),
+                total_ns: slot.total_ns.load(Ordering::Relaxed),
+                max_ns: slot.max_ns.load(Ordering::Relaxed),
+            });
+        }
+        TickStatsSnapshot {
+            ticks: self.ticks.load(Ordering::Relaxed),
+            last_tick_ns: self.last_tick_ns.load(Ordering::Relaxed),
+            total_tick_ns: self.total_tick_ns.load(Ordering::Relaxed),
+            max_tick_ns: self.max_tick_ns.load(Ordering::Relaxed),
+            pool_exhausted: self.pool_exhausted.load(Ordering::Relaxed),
+            param_updates: self.param_updates.load(Ordering::Relaxed),
+            per_node,
+        }
+    }
+
+    /// Сбрасывает счётчики длительностей и вызовов (идентификаторы слотов сохраняются).
+    pub fn reset_counters(&self) {
+        self.ticks.store(0, Ordering::Relaxed);
+        self.last_tick_ns.store(0, Ordering::Relaxed);
+        self.total_tick_ns.store(0, Ordering::Relaxed);
+        self.max_tick_ns.store(0, Ordering::Relaxed);
+        self.pool_exhausted.store(0, Ordering::Relaxed);
+        self.param_updates.store(0, Ordering::Relaxed);
+        for slot in &self.slots {
+            slot.calls.store(0, Ordering::Relaxed);
+            slot.last_ns.store(0, Ordering::Relaxed);
+            slot.total_ns.store(0, Ordering::Relaxed);
+            slot.max_ns.store(0, Ordering::Relaxed);
+        }
+    }
+}
 
 /// Состояние одного RT-раннера для `AudioPcmKind`.
 pub struct AudioRunner {
@@ -29,6 +253,10 @@ pub struct AudioRunner {
     inputs_buf: Vec<PcmFrame>,
     /// Неблокирующий SPSC-приёмник команд параметров.
     param_rx: Option<ParamReceiver>,
+    /// Опциональный lock-free сборщик метрик тиков и per-node стоимости.
+    metrics: Option<Arc<RunnerMetrics>>,
+    /// Предвыделенная карта `NodeId -> slot index` в `metrics`.
+    metric_slots: FxHashMap<NodeId, usize>,
 }
 
 impl AudioRunner {
@@ -50,6 +278,8 @@ impl AudioRunner {
             topic_frames: FxHashMap::with_capacity_and_hasher(max_topics, Default::default()),
             inputs_buf: Vec::with_capacity(max_inputs_per_node),
             param_rx: None,
+            metrics: None,
+            metric_slots: FxHashMap::default(),
         }
     }
 
@@ -57,6 +287,29 @@ impl AudioRunner {
     pub fn with_param_receiver(mut self, param_rx: ParamReceiver) -> Self {
         self.param_rx = Some(param_rx);
         self
+    }
+
+    /// Подключает lock-free сборщик метрик тиков и стоимости узлов.
+    /// Предвыделяет локальный индекс под `metrics.slots.len()`, чтобы на RT не было аллокаций.
+    pub fn with_metrics(mut self, metrics: Arc<RunnerMetrics>) -> Self {
+        let cap = metrics.capacity();
+        self.metric_slots = FxHashMap::with_capacity_and_hasher(cap, Default::default());
+        self.metrics = Some(metrics);
+        self
+    }
+
+    #[inline]
+    fn metric_slot_for(&mut self, node_id: NodeId) -> Option<usize> {
+        let metrics = self.metrics.as_ref()?;
+        if let Some(&idx) = self.metric_slots.get(&node_id) {
+            return Some(idx);
+        }
+        if self.metric_slots.len() >= metrics.capacity() {
+            return None;
+        }
+        let idx = metrics.claim_slot(node_id)?;
+        self.metric_slots.insert(node_id, idx);
+        Some(idx)
     }
 
     /// Один RT-тик по текущему снимку `route`.
@@ -70,8 +323,13 @@ impl AudioRunner {
         nodes: &mut FxHashMap<NodeId, N>,
         external_inputs: &[(TopicId, PcmFrame)],
     ) {
+        let tick_start = self.metrics.as_ref().map(|_| Instant::now());
+
         if let Some(rx) = self.param_rx.as_mut() {
-            rx.drain_into(nodes);
+            let applied = rx.drain_into(nodes);
+            if let Some(metrics) = self.metrics.as_ref() {
+                metrics.record_param_updates(applied);
+            }
         }
 
         self.topic_frames.clear();
@@ -83,6 +341,16 @@ impl AudioRunner {
         let timestamp = self.timestamp;
 
         for &node_id in &route.exec_order {
+            if !nodes.contains_key(&node_id) {
+                continue;
+            }
+
+            let slot_idx = if self.metrics.is_some() {
+                self.metric_slot_for(node_id)
+            } else {
+                None
+            };
+
             let Some(node) = nodes.get_mut(&node_id) else {
                 continue;
             };
@@ -105,6 +373,8 @@ impl AudioRunner {
                 out_identity: route.identity_of.get(&node_id).copied().unwrap_or_default(),
             };
 
+            let node_start = slot_idx.map(|_| Instant::now());
+
             // 2. Если у узла есть выходной топик (`route.topic_of`) — берём слот из FramePool.
             if let Some(&out_topic) = route.topic_of.get(&node_id) {
                 let inputs = &self.inputs_buf;
@@ -115,6 +385,9 @@ impl AudioRunner {
                     ctx.out_identity,
                     |out| node.process(&ctx, inputs, out),
                 ) else {
+                    if let Some(metrics) = self.metrics.as_ref() {
+                        metrics.record_pool_exhausted();
+                    }
                     continue; // пул временно исчерпан — пропускаем без аллокации
                 };
                 frame.timestamp = timestamp;
@@ -124,11 +397,23 @@ impl AudioRunner {
                 // Sink-узел (выхода нет): передаём пустой срез.
                 node.process(&ctx, &self.inputs_buf, &mut []);
             }
+
+            if let (Some(metrics), Some(idx)) = (self.metrics.as_ref(), slot_idx) {
+                let elapsed =
+                    node_start.map_or(0, |s| s.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                metrics.record_node(idx, elapsed);
+            }
         }
 
         // Отпускаем клоны входных кадров последнего узла: иначе они закрепляют слоты пула
         // (вплоть до исчерпания) до тех пор, пока какой-нибудь узел снова не отработает.
         self.inputs_buf.clear();
+
+        if let Some(metrics) = self.metrics.as_ref() {
+            let elapsed =
+                tick_start.map_or(0, |s| s.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            metrics.record_tick(elapsed);
+        }
 
         self.seq = self.seq.wrapping_add(1);
         self.timestamp = self.timestamp.wrapping_add(self.frame_samples as u64);
@@ -143,6 +428,7 @@ impl AudioRunner {
 
 #[cfg(test)]
 mod tests {
+    use lib_protocol::{Identity, Slot, Ssrc};
     use lib_utils::alloc::tracker::measure_allocs;
 
     use super::*;
@@ -260,8 +546,6 @@ mod tests {
 
     #[test]
     fn output_frames_carry_the_node_identity_from_the_route() {
-        use lib_protocol::{Slot, Ssrc};
-
         let src = NodeId::from_u128(1);
         let gain = NodeId::from_u128(2);
         let t_src = TopicId::from_u128(10);
