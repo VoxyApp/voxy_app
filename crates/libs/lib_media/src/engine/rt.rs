@@ -285,7 +285,7 @@ mod tests {
         rt.tick(&mut runner, &[(T_SRC, ext_frame(&mut input, 0.25))]);
 
         assert_eq!(rt.node_count(), 2);
-        assert_eq!(runner.frame(T_GAIN).unwrap().samples[0], 0.5);
+        assert_eq!(runner.frame(rt.route(), T_GAIN).unwrap().samples[0], 0.5);
         match rt.node_mut(SINK).unwrap() {
             TestNode::Sink { last } => assert_eq!(*last, 0.5),
             _ => unreachable!(),

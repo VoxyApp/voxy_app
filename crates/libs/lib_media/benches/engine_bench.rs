@@ -253,7 +253,7 @@ fn bench_runner_chain(c: &mut Criterion) {
             4,
         );
 
-        group.bench_function(format!("interpreted/{k}"), |b| {
+        group.bench_function(format!("compiled/{k}"), |b| {
             b.iter(|| {
                 let f = input_pool
                     .produce_frame(FRAME, 48_000, Channels::Mono, Identity::default(), |b| {
@@ -261,7 +261,7 @@ fn bench_runner_chain(c: &mut Criterion) {
                     })
                     .expect("input pool");
                 runner.tick(&route, &mut nodes, &[(t_src, f)]);
-                black_box(runner.frame(prev_topic));
+                black_box(runner.frame(&route, prev_topic));
             })
         });
 

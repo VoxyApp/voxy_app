@@ -115,6 +115,87 @@ impl PortSpec {
     pub const COMMAND: Self = Self::plain(DataType::COMMAND);
 }
 
+/// Один предкомпилированный шаг выполнения узла в [`ExecPlan`].
+#[derive(Debug, Clone)]
+pub struct ExecStep {
+    pub node_id: NodeId,
+    /// Индексы входных слотов в арене `AudioRunner::topic_slots`.
+    pub inputs: Box<[usize]>,
+    /// Индекс выходного слота в арене (или `None` для sink-узлов).
+    pub output: Option<usize>,
+    /// Предрасчитанный `Identity` для `AudioProcessCtx::out_identity`.
+    pub out_identity: Identity,
+}
+
+/// Плоский скомпилированный план выполнения графа без `HashMap` на RT-тике.
+#[derive(Debug, Clone, Default)]
+pub struct ExecPlan {
+    pub steps: Box<[ExecStep]>,
+    pub num_slots: usize,
+    /// Быстрое отображение внешних топиков в слоты арены (для раскладки `external_inputs`).
+    pub external_slots: Box<[(TopicId, usize)]>,
+    /// Отображение `TopicId -> slot` (только для `AudioRunner::frame()` и отладки).
+    pub topic_to_slot: FxHashMap<TopicId, usize>,
+}
+
+impl ExecPlan {
+    pub fn compile(route: &RouteTable) -> Self {
+        let mut topic_to_slot: FxHashMap<TopicId, usize> =
+            FxHashMap::with_capacity_and_hasher(route.topics.len(), Default::default());
+        let mut next_slot = 0usize;
+
+        let mut get_or_alloc = |topic: TopicId| -> usize {
+            if let Some(&slot) = topic_to_slot.get(&topic) {
+                slot
+            } else {
+                let slot = next_slot;
+                next_slot += 1;
+                topic_to_slot.insert(topic, slot);
+                slot
+            }
+        };
+
+        // Внешние источники: топики, у которых нет узла-владельца с телом в `exec_order`,
+        // но на них могут ссылаться подписчики (или они зарегистрированы как external).
+        let mut external_slots = Vec::new();
+        for &topic in route.topics.keys() {
+            let slot = get_or_alloc(topic);
+            external_slots.push((topic, slot));
+        }
+
+        let mut steps = Vec::with_capacity(route.exec_order.len());
+        for &node_id in &route.exec_order {
+            let inputs: Box<[usize]> = route
+                .subs_of
+                .get(&node_id)
+                .map(|in_topics| in_topics.iter().map(|&tp| get_or_alloc(tp)).collect())
+                .unwrap_or_default();
+
+            let output = route.topic_of.get(&node_id).map(|&tp| get_or_alloc(tp));
+            let out_identity = route.identity_of.get(&node_id).copied().unwrap_or_default();
+
+            steps.push(ExecStep {
+                node_id,
+                inputs,
+                output,
+                out_identity,
+            });
+        }
+
+        Self {
+            steps: steps.into_boxed_slice(),
+            num_slots: next_slot,
+            external_slots: external_slots.into_boxed_slice(),
+            topic_to_slot,
+        }
+    }
+
+    #[inline]
+    pub fn slot_of(&self, topic: TopicId) -> Option<usize> {
+        self.topic_to_slot.get(&topic).copied()
+    }
+}
+
 /// Чисто `Clone` таблица маршрутизации (без `Box<dyn Node>`),
 /// пригодная для copy-on-write подмены через `watch<Arc<RouteTable>>`.
 #[derive(Debug, Clone, Default)]
@@ -134,6 +215,8 @@ pub struct RouteTable {
     pub identity_of: FxHashMap<NodeId, Identity>,
     /// Предрасчитанный топологический порядок выполнения узлов (обновляется при [`Self::validate`]).
     pub exec_order: Vec<NodeId>,
+    /// Предкомпилированный плоский план выполнения (обновляется при [`Self::validate`]).
+    pub exec_plan: ExecPlan,
 }
 
 impl RouteTable {
@@ -314,6 +397,7 @@ impl RouteTable {
         }
 
         if errors.is_empty() {
+            self.exec_plan = ExecPlan::compile(self);
             Ok(())
         } else {
             Err(errors)

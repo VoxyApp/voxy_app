@@ -247,8 +247,10 @@ pub struct AudioRunner {
     frame_samples: usize,
     seq: u32,
     timestamp: u64,
-    /// Переиспользуемый буфер выходных кадров текущего тика (очищается без деаллокации).
-    topic_frames: FxHashMap<TopicId, PcmFrame>,
+    /// Плоская арена кадров текущего тика (индексируется через `ExecPlan`).
+    topic_slots: Vec<Option<PcmFrame>>,
+    /// Снимок `topic_to_slot` последнего тика для `frame(topic)`.
+    last_topic_slots: FxHashMap<TopicId, usize>,
     /// Переиспользуемый список входов для одного узла (очищается без деаллокации).
     inputs_buf: Vec<PcmFrame>,
     /// Неблокирующий SPSC-приёмник команд параметров.
@@ -275,7 +277,8 @@ impl AudioRunner {
             frame_samples,
             seq: 0,
             timestamp: 0,
-            topic_frames: FxHashMap::with_capacity_and_hasher(max_topics, Default::default()),
+            topic_slots: Vec::with_capacity(max_topics),
+            last_topic_slots: FxHashMap::with_capacity_and_hasher(max_topics, Default::default()),
             inputs_buf: Vec::with_capacity(max_inputs_per_node),
             param_rx: None,
             metrics: None,
@@ -332,36 +335,43 @@ impl AudioRunner {
             }
         }
 
-        self.topic_frames.clear();
-        for (topic, frame) in external_inputs {
-            self.topic_frames.insert(*topic, frame.clone());
+        let plan = &route.exec_plan;
+        if self.topic_slots.len() < plan.num_slots {
+            self.topic_slots.resize_with(plan.num_slots, || None);
+        }
+        for slot in &mut self.topic_slots[..plan.num_slots] {
+            *slot = None;
+        }
+
+        // Раскладываем внешние кадры по слотам арены.
+        for &(topic, ref frame) in external_inputs {
+            if let Some(&slot) = plan.topic_to_slot.get(&topic) {
+                self.topic_slots[slot] = Some(frame.clone());
+            }
         }
 
         let seq = self.seq;
         let timestamp = self.timestamp;
 
-        for &node_id in &route.exec_order {
-            if !nodes.contains_key(&node_id) {
+        for step in &plan.steps {
+            if !nodes.contains_key(&step.node_id) {
                 continue;
             }
 
             let slot_idx = if self.metrics.is_some() {
-                self.metric_slot_for(node_id)
+                self.metric_slot_for(step.node_id)
             } else {
                 None
             };
 
-            let Some(node) = nodes.get_mut(&node_id) else {
+            let Some(node) = nodes.get_mut(&step.node_id) else {
                 continue;
             };
 
-            // 1. Собираем входы из `route.subs_of[node_id]` (только уже готовые в этом тике).
             self.inputs_buf.clear();
-            if let Some(in_topics) = route.subs_of.get(&node_id) {
-                for topic in in_topics {
-                    if let Some(frame) = self.topic_frames.get(topic) {
-                        self.inputs_buf.push(frame.clone());
-                    }
+            for &in_slot in &step.inputs {
+                if let Some(frame) = &self.topic_slots[in_slot] {
+                    self.inputs_buf.push(frame.clone());
                 }
             }
 
@@ -370,13 +380,12 @@ impl AudioRunner {
                 channels: self.channels,
                 timestamp,
                 seq,
-                out_identity: route.identity_of.get(&node_id).copied().unwrap_or_default(),
+                out_identity: step.out_identity,
             };
 
             let node_start = slot_idx.map(|_| Instant::now());
 
-            // 2. Если у узла есть выходной топик (`route.topic_of`) — берём слот из FramePool.
-            if let Some(&out_topic) = route.topic_of.get(&node_id) {
+            if let Some(out_slot) = step.output {
                 let inputs = &self.inputs_buf;
                 let Some(mut frame) = self.pool.produce_frame(
                     self.frame_samples,
@@ -388,13 +397,12 @@ impl AudioRunner {
                     if let Some(metrics) = self.metrics.as_ref() {
                         metrics.record_pool_exhausted();
                     }
-                    continue; // пул временно исчерпан — пропускаем без аллокации
+                    continue;
                 };
                 frame.timestamp = timestamp;
                 frame.seq = seq;
-                self.topic_frames.insert(out_topic, frame);
+                self.topic_slots[out_slot] = Some(frame);
             } else {
-                // Sink-узел (выхода нет): передаём пустой срез.
                 node.process(&ctx, &self.inputs_buf, &mut []);
             }
 
@@ -405,8 +413,6 @@ impl AudioRunner {
             }
         }
 
-        // Отпускаем клоны входных кадров последнего узла: иначе они закрепляют слоты пула
-        // (вплоть до исчерпания) до тех пор, пока какой-нибудь узел снова не отработает.
         self.inputs_buf.clear();
 
         if let Some(metrics) = self.metrics.as_ref() {
@@ -421,8 +427,9 @@ impl AudioRunner {
 
     /// Возвращает кадр, опубликованный в `topic` на последнем тике.
     #[inline]
-    pub fn frame(&self, topic: TopicId) -> Option<&PcmFrame> {
-        self.topic_frames.get(&topic)
+    pub fn frame(&self, route: &RouteTable, topic: TopicId) -> Option<&PcmFrame> {
+        let slot = route.exec_plan.slot_of(topic)?;
+        self.topic_slots.get(slot)?.as_ref()
     }
 }
 
@@ -576,7 +583,7 @@ mod tests {
             .unwrap();
         runner.tick(&rt, &mut nodes, &[(t_src, frame)]);
 
-        assert_eq!(runner.frame(t_gain).unwrap().identity, gain_identity);
+        assert_eq!(runner.frame(&rt, t_gain).unwrap().identity, gain_identity);
     }
 
     #[test]
@@ -623,6 +630,151 @@ mod tests {
                 })
                 .expect("пул внешних кадров исчерпан: раннер удерживает клоны между тиками");
             runner.tick(&only_source, &mut no_nodes, &[(t_src, f)]);
+        }
+    }
+
+    /// Референсный обход через `FxHashMap` (старый on-fly интерпретатор) для сверки с `ExecPlan`.
+    fn run_interpreted_ref<N: Node<AudioPcmKind>>(
+        route: &RouteTable,
+        nodes: &mut FxHashMap<NodeId, N>,
+        pool: &mut FramePool,
+        sr: u32,
+        ch: Channels,
+        frame_samples: usize,
+        external_inputs: &[(TopicId, PcmFrame)],
+    ) -> FxHashMap<TopicId, PcmFrame> {
+        let mut topic_frames: FxHashMap<TopicId, PcmFrame> = FxHashMap::default();
+        for (topic, frame) in external_inputs {
+            topic_frames.insert(*topic, frame.clone());
+        }
+        let mut inputs_buf = Vec::new();
+        for &node_id in &route.exec_order {
+            let Some(node) = nodes.get_mut(&node_id) else {
+                continue;
+            };
+            inputs_buf.clear();
+            if let Some(in_topics) = route.subs_of.get(&node_id) {
+                for topic in in_topics {
+                    if let Some(frame) = topic_frames.get(topic) {
+                        inputs_buf.push(frame.clone());
+                    }
+                }
+            }
+            let ctx = AudioProcessCtx {
+                sample_rate: sr,
+                channels: ch,
+                timestamp: 0,
+                seq: 0,
+                out_identity: route.identity_of.get(&node_id).copied().unwrap_or_default(),
+            };
+            if let Some(&out_topic) = route.topic_of.get(&node_id) {
+                let frame = pool
+                    .produce_frame(frame_samples, sr, ch, ctx.out_identity, |out| {
+                        node.process(&ctx, &inputs_buf, out)
+                    })
+                    .unwrap();
+                topic_frames.insert(out_topic, frame);
+            } else {
+                node.process(&ctx, &inputs_buf, &mut []);
+            }
+        }
+        topic_frames
+    }
+
+    #[test]
+    fn exec_plan_matches_interpreted_bit_exact() {
+        const SR: u32 = 48_000;
+        const FRAME_LEN: usize = 64;
+
+        let ext_a = NodeId::from_u128(1);
+        let ext_b = NodeId::from_u128(2);
+        let gain_a = NodeId::from_u128(3);
+        let gain_b = NodeId::from_u128(4);
+        let sink = NodeId::from_u128(5);
+
+        let t_ext_a = TopicId::from_u128(10);
+        let t_ext_b = TopicId::from_u128(11);
+        let t_gain_a = TopicId::from_u128(20);
+        let t_gain_b = TopicId::from_u128(21);
+
+        let mut rt = RouteTable::new();
+        rt.register_node_with_ports(ext_a, Some(t_ext_a), Some(PortSpec::PCM_PLAIN), &[]);
+        rt.register_node_with_ports(ext_b, Some(t_ext_b), Some(PortSpec::PCM_PLAIN), &[]);
+        rt.register_node_with_ports(
+            gain_a,
+            Some(t_gain_a),
+            Some(PortSpec::PCM_PLAIN),
+            &[PortSpec::PCM_PLAIN],
+        );
+        rt.register_node_with_ports(
+            gain_b,
+            Some(t_gain_b),
+            Some(PortSpec::PCM_PLAIN),
+            &[PortSpec::PCM_PLAIN],
+        );
+        rt.register_node_with_ports(sink, None, None, &[PortSpec::PCM_PLAIN]);
+
+        rt.add_subscription(Subscription::audio(gain_a, t_ext_a));
+        rt.add_subscription(Subscription::audio(gain_b, t_ext_b));
+        rt.add_subscription(Subscription::audio(sink, t_gain_a));
+        rt.add_subscription(Subscription::audio(sink, t_gain_b));
+        rt.validate().unwrap();
+
+        let mut nodes_compiled = FxHashMap::default();
+        nodes_compiled.insert(gain_a, TestNode::Gain { factor: 0.75 });
+        nodes_compiled.insert(gain_b, TestNode::Gain { factor: 1.5 });
+        nodes_compiled.insert(sink, TestNode::Sink { last_sample: 0.0 });
+
+        let mut nodes_ref = FxHashMap::default();
+        nodes_ref.insert(gain_a, TestNode::Gain { factor: 0.75 });
+        nodes_ref.insert(gain_b, TestNode::Gain { factor: 1.5 });
+        nodes_ref.insert(sink, TestNode::Sink { last_sample: 0.0 });
+
+        let mut in_pool = FramePool::new(4, FRAME_LEN);
+        let fa = in_pool
+            .produce_frame(FRAME_LEN, SR, Channels::Mono, Identity::default(), |b| {
+                for (i, x) in b.iter_mut().enumerate() {
+                    *x = (i as f32) * 0.01 - 0.3;
+                }
+            })
+            .unwrap();
+        let fb = in_pool
+            .produce_frame(FRAME_LEN, SR, Channels::Mono, Identity::default(), |b| {
+                for (i, x) in b.iter_mut().enumerate() {
+                    *x = ((i * 3) as f32) * 0.005;
+                }
+            })
+            .unwrap();
+        let ext_inputs = [(t_ext_a, fa), (t_ext_b, fb)];
+
+        let mut runner = AudioRunner::new(
+            FramePool::new(8, FRAME_LEN),
+            SR,
+            Channels::Mono,
+            FRAME_LEN,
+            8,
+            4,
+        );
+        runner.tick(&rt, &mut nodes_compiled, &ext_inputs);
+
+        let mut ref_pool = FramePool::new(8, FRAME_LEN);
+        let ref_frames = run_interpreted_ref(
+            &rt,
+            &mut nodes_ref,
+            &mut ref_pool,
+            SR,
+            Channels::Mono,
+            FRAME_LEN,
+            &ext_inputs,
+        );
+
+        for tp in [t_gain_a, t_gain_b] {
+            let compiled = runner.frame(&rt, tp).expect("compiled frame");
+            let expected = ref_frames.get(&tp).expect("ref frame");
+            assert_eq!(compiled.samples.len(), expected.samples.len());
+            for (c, e) in compiled.samples.iter().zip(expected.samples.iter()) {
+                assert_eq!(c.to_bits(), e.to_bits(), "bit mismatch on topic {tp}");
+            }
         }
     }
 }

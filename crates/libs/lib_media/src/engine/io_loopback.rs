@@ -108,7 +108,7 @@ impl AudioIoPipeline {
 
         self.runner.tick(route, nodes, ext_slice);
 
-        let rendered = self.runner.frame(output_topic);
+        let rendered = self.runner.frame(route, output_topic);
         playback.render(rendered, out);
     }
 }
