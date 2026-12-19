@@ -2,14 +2,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lib_media::controller::{
-    ControllerNode, EffectSpec, Expectations, MediaConfig, MediaController, NodeRole, Preset,
-    RxOptions, SanityBounds, SanityNode, SchemaNode, SchemaSnapshot,
+    ControllerNode, EffectSpec, Expectations, MediaConfig, MediaController, NodeKindSpec, NodeRole,
+    Preset, SanityBounds, SanityNode, SchemaNode, SchemaSnapshot,
 };
 use lib_media::engine::{
-    AudioPcmKind, AudioProcessCtx, AudioRunner, FramePool, Node, NodeId, PortSpec, RouteTable,
-    RunnerMetrics, Subscription, TopicId,
+    AudioPcmKind, AudioProcessCtx, AudioRunner, FramePool, Node, NodeId, ParamId, PortSpec,
+    RouteTable, RunnerMetrics, Subscription, TopicId,
 };
-use lib_protocol::{Identity, Slot, Ssrc};
+use lib_protocol::Identity;
 use lib_utils::alloc::tracker::{CountingAllocator, measure_allocs};
 use rustc_hash::FxHashMap;
 use vibraudio::core::Channels;
@@ -19,83 +19,116 @@ static GLOBAL: CountingAllocator = CountingAllocator;
 
 #[test]
 fn build_without_devices() {
-    let controller = MediaController::build(MediaConfig::default()).expect("build must succeed");
+    let mut controller = MediaController::new(MediaConfig::default()).expect("new must succeed");
     assert!(controller.schema().nodes.is_empty());
+    controller.stop();
 }
 
 #[test]
-fn subscribe_unsubscribe_roundtrip() {
-    let mut controller = MediaController::build(MediaConfig::default()).unwrap();
+fn add_connect_disconnect_remove_roundtrip() {
+    let mut controller = MediaController::new(MediaConfig::default()).unwrap();
     let rx = controller.schema_updates();
 
-    let h = controller
-        .subscribe(Identity(Ssrc(1), Slot(0)), RxOptions::default())
-        .expect("subscribe ok");
-    assert!(
-        rx.borrow()
-            .nodes
-            .iter()
-            .any(|n| n.output_topic == Some(h.topic))
-    );
+    let src = controller
+        .add_node(NodeKindSpec::Passthrough)
+        .expect("add src ok");
+    let gain = controller
+        .add_node(NodeKindSpec::Effect(EffectSpec::Gain { level_db: -3.0 }))
+        .expect("add gain ok");
 
-    controller.unsubscribe(h).expect("unsubscribe ok");
+    controller.connect(src, gain).expect("connect ok");
+    assert_eq!(rx.borrow().nodes.len(), 2);
+    assert_eq!(rx.borrow().edges.len(), 1);
+
+    controller.disconnect(src, gain).expect("disconnect ok");
+    assert!(rx.borrow().edges.is_empty());
+
+    controller.remove_node(gain).expect("remove gain ok");
+    controller.remove_node(src).expect("remove src ok");
     assert!(controller.schema().nodes.is_empty());
 }
 
 #[test]
-fn add_effect_inserts_and_rewires() {
-    let mut controller = MediaController::build(MediaConfig::default()).unwrap();
-    let h = controller
-        .subscribe(Identity(Ssrc(1), Slot(0)), RxOptions::default())
-        .unwrap();
-    let src_id = controller
-        .schema()
-        .nodes
-        .iter()
-        .find(|n| n.output_topic == Some(h.topic))
-        .unwrap()
-        .id;
+fn insert_between_rewires_graph() {
+    let mut controller = MediaController::new(MediaConfig::default()).unwrap();
 
+    let src = controller.add_node(NodeKindSpec::Passthrough).unwrap();
     let e1 = controller
-        .add_effect(src_id, EffectSpec::HighPass { cutoff_hz: 100.0 })
-        .expect("add_effect ok");
+        .add_node(NodeKindSpec::Effect(EffectSpec::HighPass {
+            cutoff_hz: 100.0,
+        }))
+        .unwrap();
     let e2 = controller
-        .add_effect(src_id, EffectSpec::Gain { level_db: -3.0 })
-        .expect("insert second effect ok");
+        .add_node(NodeKindSpec::Effect(EffectSpec::Gain { level_db: -3.0 }))
+        .unwrap();
+
+    controller.connect(src, e1).expect("connect src -> e1 ok");
+    controller
+        .insert_between(src, e1, e2)
+        .expect("insert_between ok");
 
     let snap = controller.schema();
+    let src_topic = controller.output_topic_of(src).unwrap();
+    let e2_topic = controller.output_topic_of(e2).unwrap();
+
     let e1_node = snap.nodes.iter().find(|n| n.id == e1).unwrap();
     let e2_node = snap.nodes.iter().find(|n| n.id == e2).unwrap();
-    assert_eq!(e1_node.input_topics, vec![e2_node.output_topic.unwrap()]);
+    assert_eq!(e2_node.input_topics, vec![src_topic]);
+    assert_eq!(e1_node.input_topics, vec![e2_topic]);
 }
 
 #[test]
-fn remove_node_bypass() {
-    let mut controller = MediaController::build(MediaConfig::default()).unwrap();
-    let h = controller
-        .subscribe(Identity(Ssrc(1), Slot(0)), RxOptions::default())
-        .unwrap();
-    let src_id = controller
-        .schema()
-        .nodes
-        .iter()
-        .find(|n| n.output_topic == Some(h.topic))
-        .unwrap()
-        .id;
+fn bypass_node_reconnects_downstream_to_upstream() {
+    let mut controller = MediaController::new(MediaConfig::default()).unwrap();
 
+    let src = controller.add_node(NodeKindSpec::Passthrough).unwrap();
     let e1 = controller
-        .add_effect(src_id, EffectSpec::HighPass { cutoff_hz: 100.0 })
+        .add_node(NodeKindSpec::Effect(EffectSpec::HighPass {
+            cutoff_hz: 100.0,
+        }))
         .unwrap();
     let e2 = controller
-        .add_effect(e1, EffectSpec::Limiter { threshold: 0.9 })
+        .add_node(NodeKindSpec::Effect(EffectSpec::Limiter { threshold: 0.9 }))
         .unwrap();
 
-    controller.remove_node(e1).expect("remove_node ok");
+    controller.connect(src, e1).unwrap();
+    controller.connect(e1, e2).unwrap();
+
+    controller.bypass_node(e1).expect("bypass_node ok");
 
     let snap = controller.schema();
+    let src_topic = controller.output_topic_of(src).unwrap();
     assert!(!snap.nodes.iter().any(|n| n.id == e1));
     let e2_node = snap.nodes.iter().find(|n| n.id == e2).unwrap();
-    assert_eq!(e2_node.input_topics, vec![h.topic]);
+    assert_eq!(e2_node.input_topics, vec![src_topic]);
+}
+
+#[test]
+fn edit_batch_and_set_param_work_atomically() {
+    let mut controller = MediaController::new(MediaConfig::default()).unwrap();
+
+    let n_src = NodeId::from_u128(1);
+    let n_gain = NodeId::from_u128(2);
+    let t_src = TopicId::from_u128(10);
+    let t_gain = TopicId::from_u128(20);
+
+    controller
+        .edit_batch(|draft| {
+            draft
+                .add_node(n_src, ControllerNode::Passthrough, Some(t_src))
+                .add_node(
+                    n_gain,
+                    ControllerNode::from_effect_spec(EffectSpec::Gain { level_db: 0.0 }),
+                    Some(t_gain),
+                )
+                .subscribe(n_gain, t_src);
+        })
+        .expect("edit_batch ok");
+
+    assert_eq!(controller.schema().nodes.len(), 2);
+    controller
+        .set_param(n_gain, ParamId(0), -6.0)
+        .expect("set_param ok");
 }
 
 #[test]

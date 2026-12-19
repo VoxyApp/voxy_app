@@ -2,16 +2,81 @@
 //! Все `process` работают с нулём аллокаций и без паник на RT.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use lib_protocol::Identity;
 use rustc_hash::FxHashMap;
+use vibraudio::ringbuffer::Producer;
 
 use crate::engine::{
-    AudioPcmKind, AudioPrepareCtx, AudioProcessCtx, Node, NodeSpec, ParamId, PcmFrame, PortSpec,
+    AudioPcmKind, AudioPrepareCtx, AudioProcessCtx, Node, NodeSpec, ParamId, PcmFrame,
+    PlaybackSink, PortSpec,
 };
 
 use super::EffectSpec;
+
+/// Общая ручка выхода в кольцо динамиков: сам узел графа не меняется при hot-swap устройства.
+#[derive(Clone)]
+pub struct RingOut {
+    slot: Arc<RingOutSlot>,
+}
+
+struct RingOutSlot {
+    ptr: AtomicPtr<Producer<f32>>,
+}
+
+impl Default for RingOut {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RingOut {
+    pub fn new() -> Self {
+        Self {
+            slot: Arc::new(RingOutSlot {
+                ptr: AtomicPtr::new(std::ptr::null_mut()),
+            }),
+        }
+    }
+
+    /// Подменяет активный `Producer<f32>` (вызывать с control-потока; старый дропается там же).
+    pub fn swap(&self, next: Option<Producer<f32>>) -> Option<Producer<f32>> {
+        let next_ptr = match next {
+            Some(p) => Box::into_raw(Box::new(p)),
+            None => std::ptr::null_mut(),
+        };
+        let prev_ptr = self.slot.ptr.swap(next_ptr, Ordering::AcqRel);
+        if prev_ptr.is_null() {
+            None
+        } else {
+            Some(unsafe { *Box::from_raw(prev_ptr) })
+        }
+    }
+
+    #[inline]
+    fn with_producer<F>(&self, f: F)
+    where
+        F: FnOnce(&mut Producer<f32>),
+    {
+        let p = self.slot.ptr.load(Ordering::Acquire);
+        if !p.is_null() {
+            // SAFETY: указатель живёт до следующего `swap` или `Drop` `RingOutSlot`,
+            // запись в кольцо потокобезопасна по контракту `Producer<f32>`.
+            let prod = unsafe { &mut *p };
+            f(prod);
+        }
+    }
+}
+
+impl Drop for RingOutSlot {
+    fn drop(&mut self) {
+        let prev = self.ptr.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !prev.is_null() {
+            unsafe { drop(Box::from_raw(prev)) };
+        }
+    }
+}
 
 /// Диагностический узел sanity-проверок (NaN/Inf, пик, монотонность timestamp).
 /// Нарушения пишутся в `AtomicU64` — никаких паник на RT.
@@ -59,7 +124,7 @@ pub struct GoldenNode {
 }
 
 /// Единый enum всех узлов графа `MediaController`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ControllerNode {
     Passthrough,
     Gain {
@@ -96,6 +161,13 @@ pub enum ControllerNode {
         amplitude: f32,
         phase: f32,
         sample_rate: f32,
+    },
+    SpeakersSink {
+        out: RingOut,
+        playback: PlaybackSink,
+        mix_buf: Box<[f32]>,
+        tmp_buf: Box<[f32]>,
+        ch: usize,
     },
     Sanity(SanityNode),
     Probe(ProbeNode),
@@ -139,6 +211,16 @@ impl ControllerNode {
                 release,
                 makeup_gain,
             },
+        }
+    }
+
+    pub fn speakers_sink(out: RingOut) -> Self {
+        Self::SpeakersSink {
+            out,
+            playback: PlaybackSink::with_declick(),
+            mix_buf: Box::new([]),
+            tmp_buf: Box::new([]),
+            ch: 1,
         }
     }
 
@@ -203,6 +285,12 @@ impl Node<AudioPcmKind> for ControllerNode {
                 output: Some(PortSpec::PCM_PLAIN),
                 latency_frames: 0,
             },
+            Self::SpeakersSink { .. } => NodeSpec {
+                name: "speakers",
+                inputs: &[PortSpec::PCM_PLAIN],
+                output: None,
+                latency_frames: 0,
+            },
             Self::Sanity(_) => NodeSpec {
                 name: "sanity",
                 inputs: &[PortSpec::PCM_PLAIN],
@@ -235,6 +323,20 @@ impl Node<AudioPcmKind> for ControllerNode {
             }
             Self::ToneGen { sample_rate, .. } => {
                 *sample_rate = ctx.sample_rate.max(1) as f32;
+            }
+            Self::SpeakersSink {
+                mix_buf,
+                tmp_buf,
+                ch,
+                ..
+            } => {
+                *ch = ctx.channels.as_usize().max(1);
+                if mix_buf.len() != ctx.frame_samples {
+                    *mix_buf = vec![0.0_f32; ctx.frame_samples].into_boxed_slice();
+                }
+                if tmp_buf.len() != ctx.frame_samples {
+                    *tmp_buf = vec![0.0_f32; ctx.frame_samples].into_boxed_slice();
+                }
             }
             _ => {}
         }
@@ -345,6 +447,42 @@ impl Node<AudioPcmKind> for ControllerNode {
                         *phase -= 2.0 * core::f32::consts::PI;
                     }
                 }
+            }
+            Self::SpeakersSink {
+                out: ring_out,
+                playback,
+                mix_buf,
+                tmp_buf,
+                ch,
+            } => {
+                if mix_buf.is_empty() {
+                    return;
+                }
+                match inputs.len() {
+                    0 => playback.render(None, mix_buf),
+                    1 => playback.render(Some(&inputs[0]), mix_buf),
+                    _ => {
+                        mix_buf.fill(0.0);
+                        for frame in inputs {
+                            playback.render(Some(frame), tmp_buf);
+                            for (dst, &src) in mix_buf.iter_mut().zip(tmp_buf.iter()) {
+                                *dst = (*dst + src).clamp(-1.0, 1.0);
+                            }
+                        }
+                    }
+                }
+                let channels = (*ch).max(1);
+                let block_frames = (mix_buf.len() / channels).max(1);
+                ring_out.with_producer(|tx| {
+                    let mut pushed = 0usize;
+                    while pushed < block_frames {
+                        let n = tx.push(&mix_buf[pushed * channels..]);
+                        if n == 0 {
+                            break;
+                        }
+                        pushed += n;
+                    }
+                });
             }
             Self::Sanity(s) => {
                 if s.has_seen_frame && ctx.timestamp < s.last_timestamp {

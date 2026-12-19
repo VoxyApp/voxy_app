@@ -9,7 +9,7 @@ use super::frame::PcmFrame;
 /// По умолчанию ([`PlaybackSink::new`]) при отсутствии кадра пишется тишина «как есть».
 /// [`PlaybackSink::with_declick`] включает ту же политику, что и в `vibraudio` на всех
 /// платформах: при обрыве звук плавно затухает, при возврате плавно нарастает (без щелчков).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct PlaybackSink {
     rendered_frames: usize,
     underruns: usize,

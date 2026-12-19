@@ -21,7 +21,7 @@ mp3 = ["vibraudio/mp3"]
 
 [dependencies]
 # -- External
-vibraudio = { workspace = true }
+vibraudio = { workspace = true, features = ["serde"] }
 
 lib_protocol = { workspace = true, features = [
     "envelope",
