@@ -17,6 +17,7 @@ pub mod kind;
 pub mod node;
 pub mod params;
 pub mod playback;
+pub mod port;
 pub mod route;
 pub mod rt;
 pub mod runner;
@@ -49,6 +50,7 @@ pub use node::{
 };
 pub use params::{ParamCmd, ParamReceiver, ParamSender, param_channel};
 pub use playback::PlaybackSink;
+pub use port::{NodePort, PortIndex};
 pub use route::{PortFlags, PortSpec, RouteTable};
 pub use rt::EngineRt;
 pub use runner::{AudioRunner, NodeCostSnapshot, RunnerMetrics, TickStatsSnapshot};

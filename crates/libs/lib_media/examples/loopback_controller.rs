@@ -14,7 +14,7 @@ fn main() -> lib_media::Result<()> {
         DeviceSelector, EffectSpec, GraphEdgeSpec, GraphNodeSpec, GraphSchema, MediaConfig,
         MediaController, NodeKindSpec,
     };
-    use lib_media::engine::{NodeId, ParamId};
+    use lib_media::engine::{NodeId, NodePort, ParamId};
 
     let mut media = MediaController::new(MediaConfig::voice_default())?;
 
@@ -48,19 +48,10 @@ fn main() -> lib_media::Result<()> {
             },
         ],
         edges: vec![
-            GraphEdgeSpec { from: mic, to: hpf },
-            GraphEdgeSpec {
-                from: hpf,
-                to: gain,
-            },
-            GraphEdgeSpec {
-                from: gain,
-                to: limiter,
-            },
-            GraphEdgeSpec {
-                from: limiter,
-                to: spk,
-            },
+            GraphEdgeSpec::new(NodePort::new(mic), NodePort::new(hpf)),
+            GraphEdgeSpec::new(NodePort::new(hpf), NodePort::new(gain)),
+            GraphEdgeSpec::new(NodePort::new(gain), NodePort::new(limiter)),
+            GraphEdgeSpec::new(NodePort::new(limiter), NodePort::new(spk)),
         ],
     };
 
@@ -91,11 +82,12 @@ fn main() -> lib_media::Result<()> {
         if cmd == "b" {
             if !hpf_bypassed {
                 schema.nodes.retain(|n| n.id != hpf);
-                schema.edges.retain(|e| e.from != hpf && e.to != hpf);
-                schema.edges.push(GraphEdgeSpec {
-                    from: mic,
-                    to: gain,
-                });
+                schema
+                    .edges
+                    .retain(|e| e.from.node() != hpf && e.to.node() != hpf);
+                schema
+                    .edges
+                    .push(GraphEdgeSpec::new(NodePort::new(mic), NodePort::new(gain)));
                 media.apply_schema(&schema)?;
                 hpf_bypassed = true;
                 println!("HPF вырезан через apply_schema.");
@@ -111,7 +103,9 @@ fn main() -> lib_media::Result<()> {
             continue;
         }
 
-        if let Ok(db) = cmd.parse::<f32>() {
+        if let Ok(db) = cmd.parse::<f32>()
+            && db.is_finite()
+        {
             media.set_param(gain, ParamId(0), db)?;
             println!("Gain = {db:.1} dB");
         } else {
@@ -119,13 +113,15 @@ fn main() -> lib_media::Result<()> {
         }
     }
 
-    let stats = media.stats();
-    println!(
-        "Остановка: ticks={}, avg_tick_ns={}, max_tick_ns={}",
-        stats.tick.ticks,
-        stats.tick.avg_tick_ns(),
-        stats.tick.max_tick_ns
-    );
+    if let Some(m) = media.metrics() {
+        let tick = m.snapshot();
+        println!(
+            "Остановка: ticks={}, avg_tick_ns={}, max_tick_ns={}",
+            tick.ticks,
+            tick.avg_tick_ns(),
+            tick.max_tick_ns
+        );
+    }
     media.stop();
     Ok(())
 }

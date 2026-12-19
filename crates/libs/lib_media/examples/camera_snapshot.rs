@@ -6,8 +6,6 @@
 //! PNG сохраняется дополнительно — JPEG теряет качество и цвет,
 //! а при отладке YUV→RGB конверсии нужен lossless-формат.
 
-use std::time::Duration;
-
 use lib_media::clock::MediaClock;
 use lib_media::vibravidio::core::{OwnedFrame, PixelFormat, VideoConfig};
 use lib_media::vibravidio::devices::Camera;
@@ -16,6 +14,7 @@ use lib_media::video::kind::VideoBus;
 use lib_media::video::source::VideoSource;
 use lib_protocol::{Identity, Slot, Ssrc};
 use lib_thread::Priority;
+use lib_utils::time::Duration;
 
 const RING: usize = 4;
 

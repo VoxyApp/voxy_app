@@ -21,7 +21,7 @@ use vibraudio::core::Channels;
 
 use crate::engine::spsc::Rx;
 use crate::engine::{
-    AudioEngine, AudioPcmKind, DraftGraph, NodeId, ParamId, PortSpec, RunnerMetrics,
+    AudioEngine, AudioPcmKind, DraftGraph, NodeId, NodePort, ParamId, PortSpec, RunnerMetrics,
     TickStatsSnapshot, TopicId,
 };
 use crate::{Error, Result};
@@ -120,8 +120,17 @@ pub struct GraphNodeSpec {
 /// Декларативное описание направленного ребра `from -> to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GraphEdgeSpec {
-    pub from: NodeId,
-    pub to: NodeId,
+    pub from: NodePort,
+    pub to: NodePort,
+}
+
+impl GraphEdgeSpec {
+    pub fn new(from: impl Into<NodePort>, to: impl Into<NodePort>) -> Self {
+        Self {
+            from: from.into(),
+            to: to.into(),
+        }
+    }
 }
 
 /// Полное декларативное описание графа: узлы + рёбра.
@@ -557,7 +566,7 @@ impl MediaController {
             for (&dst, in_topics) in &route.subs_of {
                 for &tp in in_topics {
                     if let Some(&src) = owner_of.get(&tp) {
-                        edges.push(GraphEdgeSpec { from: src, to: dst });
+                        edges.push(GraphEdgeSpec::new(NodePort::new(src), NodePort::new(dst)));
                     }
                 }
             }
@@ -723,13 +732,13 @@ impl MediaController {
         }
 
         for edge in &target.edges {
-            let Some(&src_tp) = topic_of.get(&edge.from) else {
+            let Some(&src_tp) = topic_of.get(&edge.from.node()) else {
                 return Err(Error::Controller(format!(
                     "apply_schema: edge source {} has no output",
                     edge.from
                 )));
             };
-            draft.subscribe(edge.to, src_tp);
+            draft.subscribe(edge.to.node(), src_tp);
         }
 
         self.commit(draft)?;
@@ -790,16 +799,16 @@ impl MediaController {
             }
         }
         for e in &target.edges {
-            let from = kinds.get(&e.from).ok_or_else(|| {
+            let from = kinds.get(&e.from.node()).ok_or_else(|| {
                 Error::Controller(format!(
                     "apply_schema: edge source {} not in schema",
                     e.from
                 ))
             })?;
-            let to = kinds.get(&e.to).ok_or_else(|| {
+            let to = kinds.get(&e.to.node()).ok_or_else(|| {
                 Error::Controller(format!("apply_schema: edge target {} not in schema", e.to))
             })?;
-            if e.from == e.to {
+            if e.from.node() == e.to.node() {
                 return Err(Error::Controller(format!(
                     "apply_schema: self loop on {}",
                     e.from

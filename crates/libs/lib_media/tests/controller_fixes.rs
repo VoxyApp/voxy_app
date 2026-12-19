@@ -10,7 +10,7 @@ use lib_media::controller::{
     GraphSchema, MediaConfig, MediaController, NodeKindSpec, NodeRole, Preset, SanityBounds,
     SchemaNode, SchemaSnapshot, save_preset_to_path,
 };
-use lib_media::engine::{NodeId, TopicId};
+use lib_media::engine::{NodeId, NodePort, TopicId};
 
 fn presets_dir() -> PathBuf {
     static INIT: Once = Once::new();
@@ -113,7 +113,11 @@ fn insert_between_is_a_single_atomic_commit() {
     );
 
     let schema = c.export_schema();
-    let has = |f: NodeId, t: NodeId| schema.edges.contains(&GraphEdgeSpec { from: f, to: t });
+    let has = |f: NodeId, t: NodeId| {
+        schema
+            .edges
+            .contains(&GraphEdgeSpec::new(NodePort::new(f), NodePort::new(t)))
+    };
     assert!(has(a, mid) && has(mid, b));
     assert!(!has(a, b));
     c.stop();
@@ -136,7 +140,7 @@ fn apply_schema_rejects_invalid_targets_before_any_side_effect() {
                     id: a,
                     spec: NodeKindSpec::Passthrough,
                 }],
-                edges: vec![GraphEdgeSpec { from: a, to: ghost }],
+                edges: vec![GraphEdgeSpec::new(NodePort::new(a), NodePort::new(ghost))],
             },
             "not in schema",
         ),
@@ -171,7 +175,7 @@ fn apply_schema_rejects_invalid_targets_before_any_side_effect() {
                         spec: NodeKindSpec::Passthrough,
                     },
                 ],
-                edges: vec![GraphEdgeSpec { from: spk, to: a }],
+                edges: vec![GraphEdgeSpec::new(NodePort::new(spk), NodePort::new(a))],
             },
             "has no output",
         ),
@@ -208,8 +212,8 @@ fn apply_schema_roundtrip_without_devices() {
             },
         ],
         edges: vec![
-            GraphEdgeSpec { from: a, to: g },
-            GraphEdgeSpec { from: g, to: b },
+            GraphEdgeSpec::new(NodePort::new(a), NodePort::new(g)),
+            GraphEdgeSpec::new(NodePort::new(g), NodePort::new(b)),
         ],
     };
     c.apply_schema(&schema).unwrap();
@@ -232,7 +236,7 @@ fn apply_schema_roundtrip_without_devices() {
                 spec: NodeKindSpec::Passthrough,
             },
         ],
-        edges: vec![GraphEdgeSpec { from: a, to: b }],
+        edges: vec![GraphEdgeSpec::new(NodePort::new(a), NodePort::new(b))],
     };
     c.apply_schema(&direct).unwrap();
     assert_eq!(c.schema().nodes.len(), 2);
