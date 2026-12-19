@@ -9,6 +9,7 @@ use rustc_hash::FxHashMap;
 use vibraudio::Slot;
 use vibraudio::ringbuffer::Producer;
 
+use crate::engine::nodes::{NetInNode, NetOutNode};
 use crate::engine::{
     AudioPcmKind, AudioPrepareCtx, AudioProcessCtx, Node, NodeSpec, ParamId, PcmFrame,
     PlaybackSink, PortSpec,
@@ -107,7 +108,6 @@ pub struct GoldenNode {
 }
 
 /// Единый enum всех узлов графа `MediaController`.
-#[derive(Clone)]
 pub enum ControllerNode {
     Passthrough,
     Gain {
@@ -155,6 +155,8 @@ pub enum ControllerNode {
     Sanity(SanityNode),
     Probe(ProbeNode),
     Golden(GoldenNode),
+    NetIn(NetInNode),
+    NetOut(NetOutNode),
 }
 
 impl ControllerNode {
@@ -292,11 +294,15 @@ impl Node<AudioPcmKind> for ControllerNode {
                 output: None,
                 latency_frames: 0,
             },
+            Self::NetIn(n) => n.spec(),
+            Self::NetOut(n) => n.spec(),
         }
     }
 
     fn prepare(&mut self, ctx: &AudioPrepareCtx) {
         match self {
+            Self::NetIn(n) => n.prepare(ctx),
+            Self::NetOut(n) => n.prepare(ctx),
             Self::HighPass {
                 cutoff_hz, alpha, ..
             } => {
@@ -327,6 +333,8 @@ impl Node<AudioPcmKind> for ControllerNode {
 
     fn process(&mut self, ctx: &AudioProcessCtx, inputs: &[PcmFrame], out: &mut [f32]) {
         match self {
+            Self::NetIn(n) => n.process(ctx, inputs, out),
+            Self::NetOut(n) => n.process(ctx, inputs, out),
             Self::Passthrough => {
                 if let Some(inp) = inputs.first() {
                     let n = out.len().min(inp.samples.len());

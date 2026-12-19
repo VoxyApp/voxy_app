@@ -19,10 +19,15 @@ use tokio::sync::watch;
 use vibraudio::DeviceInfo;
 use vibraudio::core::Channels;
 
+use crate::audio::decoder::opus::OpusDecoderConfig;
+use crate::audio::encoder::opus::OpusEncoder;
+use crate::engine::nodes::{
+    GlobalNetHandle, NetInNode, NetOutNode, net_in_channel, net_out_channel,
+};
 use crate::engine::spsc::Rx;
 use crate::engine::{
     AudioEngine, AudioPcmKind, DraftGraph, NodeId, NodePort, ParamId, PortSpec, RunnerMetrics,
-    TickStatsSnapshot, TopicId,
+    RxConfig, TickStatsSnapshot, TopicId,
 };
 use crate::{Error, Result};
 
@@ -76,6 +81,10 @@ pub enum NodeKindSpec {
     Mic(DeviceSelector),
     /// Приёмник: динамики `vibraudio` (обычный sink-узел в графе со сменным `RingOut`).
     Speakers(DeviceSelector),
+    /// Сетевой источник (принимает пакеты из GlobalNet по Identity).
+    NetIn { identity: Identity },
+    /// Сетевой приёмник (кодирует и шлёт в GlobalNet по Identity).
+    NetOut { identity: Identity },
     /// Процессор: один из встроенных эффектов.
     Effect(EffectSpec),
     /// Процессор: микшер с произвольным числом входов.
@@ -201,6 +210,7 @@ pub struct MediaController {
     specs: FxHashMap<NodeId, NodeKindSpec>,
     speaker_rings: FxHashMap<NodeId, RingOut>,
     next_ssrc: u32,
+    net: Option<GlobalNetHandle>,
 }
 
 impl MediaController {
@@ -243,7 +253,12 @@ impl MediaController {
             specs: FxHashMap::default(),
             speaker_rings: FxHashMap::default(),
             next_ssrc: 1,
+            net: None,
         })
+    }
+
+    pub fn set_global_net(&mut self, net: GlobalNetHandle) {
+        self.net = Some(net);
     }
 
     pub fn stop(&mut self) {
@@ -357,6 +372,40 @@ impl MediaController {
                     w.send(RtCmd::SetSpeakersDevice(dev))?;
                 }
                 self.speaker_rings.insert(node_id, ring);
+                self.roles.insert(node_id, NodeRole::Sink);
+            }
+
+            NodeKindSpec::NetIn { identity } => {
+                let tp = TopicId::new_v4();
+                let (tx, rx) = net_in_channel(64);
+                if let Some(net) = &self.net {
+                    net.register_in(*identity, tx);
+                }
+                let node = NetInNode::new(
+                    *identity,
+                    rx,
+                    &OpusDecoderConfig::mono_48khz(),
+                    RxConfig::default(),
+                )?;
+                let mut draft = self.engine.draft();
+                draft.add_node(node_id, ControllerNode::NetIn(node), Some(tp));
+                self.commit(draft)?;
+                self.roles.insert(node_id, NodeRole::Source);
+            }
+            NodeKindSpec::NetOut { identity } => {
+                let (tx, rx) = net_out_channel(64);
+                if let Some(net) = &self.net {
+                    net.register_out(*identity, rx);
+                }
+                let node = NetOutNode::new(
+                    *identity,
+                    tx,
+                    OpusEncoder::voice_optimized()?,
+                    self.cfg.channels,
+                );
+                let mut draft = self.engine.draft();
+                draft.add_node(node_id, ControllerNode::NetOut(node), None);
+                self.commit(draft)?;
                 self.roles.insert(node_id, NodeRole::Sink);
             }
             NodeKindSpec::Effect(effect) => {
@@ -534,11 +583,21 @@ impl MediaController {
             self.publish_schema();
             return Ok(());
         }
+
         if matches!(self.roles.get(&id), Some(NodeRole::Source)) {
             if let Some(w) = &self.worker {
                 w.send(RtCmd::RemoveMic(id))?;
             }
         }
+
+        if let Some(net) = &self.net {
+            match self.specs.get(&id) {
+                Some(NodeKindSpec::NetIn { identity }) => net.unregister_in(*identity),
+                Some(NodeKindSpec::NetOut { identity }) => net.unregister_out(*identity),
+                _ => {}
+            }
+        }
+
         self.bypass_node(id)
     }
 
@@ -608,6 +667,10 @@ impl MediaController {
                         // Смена устройства не трогает граф: выполняется ПОСЛЕ успешного коммита.
                         NodeKindSpec::Mic(_) | NodeKindSpec::Speakers(_) => {
                             reconfigs.push((node.id, node.spec.clone()));
+                            continue;
+                        }
+                        NodeKindSpec::NetIn { .. } | NodeKindSpec::NetOut { .. } => {
+                            // При смене identity пересоздаём узел с новыми SPSC-каналами/слотом.
                             continue;
                         }
                         NodeKindSpec::Effect(effect) => {
@@ -687,6 +750,36 @@ impl MediaController {
                     new_spks.push(dev);
                     new_roles.push((node.id, NodeRole::Sink));
                 }
+                NodeKindSpec::NetIn { identity } => {
+                    let tp = TopicId::new_v4();
+                    let (tx, rx) = net_in_channel(64);
+                    if let Some(net) = &self.net {
+                        net.register_in(*identity, tx);
+                    }
+                    let net_in = NetInNode::new(
+                        *identity,
+                        rx,
+                        &OpusDecoderConfig::mono_48khz(),
+                        RxConfig::default(),
+                    )?;
+                    draft.add_node(node.id, ControllerNode::NetIn(net_in), Some(tp));
+                    topic_of.insert(node.id, tp);
+                    new_roles.push((node.id, NodeRole::Source));
+                }
+                NodeKindSpec::NetOut { identity } => {
+                    let (tx, rx) = net_out_channel(64);
+                    if let Some(net) = &self.net {
+                        net.register_out(*identity, rx);
+                    }
+                    let net_out = NetOutNode::new(
+                        *identity,
+                        tx,
+                        OpusEncoder::voice_optimized()?,
+                        self.cfg.channels,
+                    );
+                    draft.add_node(node.id, ControllerNode::NetOut(net_out), None);
+                    new_roles.push((node.id, NodeRole::Sink));
+                }
                 NodeKindSpec::Effect(effect) => {
                     let tp = TopicId::new_v4();
                     draft.add_node(
@@ -728,6 +821,13 @@ impl MediaController {
         });
 
         for &id in &to_remove {
+            if let Some(net) = &self.net {
+                match self.specs.get(&id) {
+                    Some(NodeKindSpec::NetIn { identity }) => net.unregister_in(*identity),
+                    Some(NodeKindSpec::NetOut { identity }) => net.unregister_out(*identity),
+                    _ => {}
+                }
+            }
             draft.remove_node(id);
         }
 
@@ -823,6 +923,21 @@ impl MediaController {
             if matches!(to, NodeKindSpec::Mic(_)) {
                 return Err(Error::Controller(format!(
                     "apply_schema: mic {} has no input",
+                    e.to
+                )));
+            }
+            if matches!(
+                from,
+                NodeKindSpec::Speakers(_) | NodeKindSpec::NetOut { .. }
+            ) {
+                return Err(Error::Controller(format!(
+                    "apply_schema: node {} has no output",
+                    e.from
+                )));
+            }
+            if matches!(to, NodeKindSpec::Mic(_) | NodeKindSpec::NetIn { .. }) {
+                return Err(Error::Controller(format!(
+                    "apply_schema: node {} has no input",
                     e.to
                 )));
             }

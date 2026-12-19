@@ -1,5 +1,4 @@
 mod codec;
-mod converters;
 mod frame;
 mod processing;
 mod sink;
@@ -12,6 +11,7 @@ pub use processing::jitter::JitterBuffer;
 pub use processing::processor::MicrophoneProcessor;
 pub use traits::AudioComponent;
 
+pub mod converters;
 pub mod decoder;
 pub mod encoder;
 pub mod kind;

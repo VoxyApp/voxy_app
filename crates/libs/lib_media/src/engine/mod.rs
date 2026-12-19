@@ -15,6 +15,7 @@ pub mod graph;
 pub mod io_loopback;
 pub mod kind;
 pub mod node;
+pub mod nodes;
 pub mod params;
 pub mod playback;
 pub mod port;
@@ -24,6 +25,7 @@ pub mod runner;
 pub mod schema_errors;
 pub mod sim_clock;
 pub mod spsc;
+pub mod stream_rx;
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -56,6 +58,7 @@ pub use rt::EngineRt;
 pub use runner::{AudioRunner, NodeCostSnapshot, RunnerMetrics, TickStatsSnapshot};
 pub use schema_errors::{SchemaError, SchemaErrors, format_schema_errors};
 pub use sim_clock::SimClock;
+pub use stream_rx::{PushOutcome, RxConfig, RxEvent, RxStats, StreamRx};
 
 /// Специализированный движок для несжатого аудио PCM (`AudioPcmKind`).
 pub type AudioEngine<N> = Engine<AudioPcmKind, N>;
