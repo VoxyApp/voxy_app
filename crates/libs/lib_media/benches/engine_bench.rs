@@ -5,7 +5,9 @@ use lib_media::engine::{
     AudioEngine, AudioPcmKind, CaptureSource, FramePool, Node, NodeId, NodeSpec, PcmFrame,
     PlaybackSink, PortSpec, ProcessCtx, SimClock, TopicId,
 };
+use lib_media::engine::{AudioRunner, RouteTable, Subscription};
 use lib_protocol::{Identity, Slot, Ssrc};
+use rustc_hash::FxHashMap;
 use vibraudio::core::Channels;
 
 enum BenchNode {
@@ -210,11 +212,86 @@ fn bench_loop_node_960(c: &mut Criterion) {
     });
 }
 
+/// Цена исполнения графа интерпретатором (текущий on-fly путь) на цепочке из K узлов `Gain`.
+/// База для сравнения с compiled-планом (0008): вычитая `direct_loop`, получаем накладные
+/// расходы раннера на узел (хеш-поиски, `Arc`-кадры, разрешение портов).
+fn bench_runner_chain(c: &mut Criterion) {
+    const FRAME: usize = 960;
+    let mut group = c.benchmark_group("runner_chain_960");
+
+    for &k in &[1usize, 8, 32, 128] {
+        // ext -> g0 -> g1 -> ... -> g(k-1)
+        let src = NodeId::from_u128(1);
+        let t_src = TopicId::from_u128(10);
+        let mut route = RouteTable::new();
+        route.register_node_with_ports(src, Some(t_src), Some(PortSpec::PCM_PLAIN), &[]);
+
+        let mut nodes: FxHashMap<NodeId, BenchNode> = FxHashMap::default();
+        let mut prev_topic = t_src;
+        for i in 0..k as u128 {
+            let id = NodeId::from_u128(100 + i);
+            let topic = TopicId::from_u128(1000 + i);
+            route.register_node_with_ports(
+                id,
+                Some(topic),
+                Some(PortSpec::PCM_PLAIN),
+                &[PortSpec::PCM_PLAIN],
+            );
+            route.add_subscription(Subscription::audio(id, prev_topic));
+            nodes.insert(id, BenchNode::Gain { factor: 0.999 });
+            prev_topic = topic;
+        }
+        route.validate().expect("valid chain");
+
+        let mut input_pool = FramePool::new(4, FRAME);
+        let mut runner = AudioRunner::new(
+            FramePool::new(k + 4, FRAME),
+            48_000,
+            Channels::Mono,
+            FRAME,
+            k + 4,
+            4,
+        );
+
+        group.bench_function(format!("interpreted/{k}"), |b| {
+            b.iter(|| {
+                let f = input_pool
+                    .produce_frame(FRAME, 48_000, Channels::Mono, Identity::default(), |b| {
+                        b.fill(0.5)
+                    })
+                    .expect("input pool");
+                runner.tick(&route, &mut nodes, &[(t_src, f)]);
+                black_box(runner.frame(prev_topic));
+            })
+        });
+
+        // Нижняя граница: те же K умножений на двух буферах без графа.
+        let mut a = vec![0.5f32; FRAME];
+        let mut bbuf = vec![0.0f32; FRAME];
+        group.bench_function(format!("direct_loop/{k}"), |b| {
+            b.iter(|| {
+                // Вход обновляется каждую итерацию, как в интерпретируемом варианте; иначе
+                // значения затухают до денормалей и замер уходит в десятки микросекунд.
+                a.fill(0.5);
+                for _ in 0..k {
+                    for (o, x) in bbuf.iter_mut().zip(a.iter()) {
+                        *o = *x * 0.999;
+                    }
+                    std::mem::swap(&mut a, &mut bbuf);
+                }
+                black_box(&a);
+            })
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_frame_pool,
     bench_hot_tick,
     bench_draft_validate_and_apply,
-    bench_loop_node_960
+    bench_loop_node_960,
+    bench_runner_chain
 );
 criterion_main!(benches);
