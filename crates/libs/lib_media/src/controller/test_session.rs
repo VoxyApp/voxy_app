@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lib_utils::time::Instant;
+use rustc_hash::FxHashSet;
 
-use crate::Result;
-use crate::engine::{AudioEngine, NodeId};
+use crate::engine::{AudioEngine, NodeId, TopicId};
+use crate::{Error, Result};
 
 use super::effects::{ControllerNode, SanityNode};
 use super::presets::Preset;
@@ -22,6 +23,23 @@ pub struct TestSession {
 impl TestSession {
     /// Подключает тестовые узлы из пресета Tap-веткой через отдельный `draft + apply_draft`.
     pub fn attach(engine: &mut AudioEngine<ControllerNode>, preset: Preset) -> Result<Self> {
+        // Топики пресета обязаны существовать в живом графе: иначе тестовый узел молча
+        // не получал бы кадров и сессия выглядела бы рабочей, ничего не проверяя.
+        let live: FxHashSet<TopicId> =
+            engine.with_route(|route| route.topic_of.values().copied().collect());
+        let mut test_nodes = 0usize;
+        for node in preset.diff.nodes.iter().filter(|n| n.is_test) {
+            test_nodes += 1;
+            if let Some(tp) = node.input_topics.iter().find(|tp| !live.contains(tp)) {
+                return Err(Error::Preset(format!(
+                    "test node taps unknown topic {tp}: preset does not match the live graph"
+                )));
+            }
+        }
+        if test_nodes == 0 {
+            return Err(Error::Preset("preset contains no test nodes".into()));
+        }
+
         let violations = Arc::new(AtomicU64::new(0));
         let mut attached_nodes = Vec::new();
         let mut draft = engine.draft();

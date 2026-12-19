@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use vibraudio::DeviceInfo;
 use vibraudio::core::Channels;
 
+use crate::engine::spsc::Rx;
 use crate::engine::{
     AudioEngine, AudioPcmKind, DraftGraph, NodeId, ParamId, PortSpec, RunnerMetrics,
     TickStatsSnapshot, TopicId,
@@ -30,7 +31,9 @@ pub use effects::{ControllerNode, GoldenNode, ProbeNode, RingOut, SanityNode};
 pub use presets::{Expectations, Preset, SanityBounds, load_preset, save_preset_to_path};
 pub use test_session::TestSession;
 
-use runtime::{RtCmd, RtWorkerHandle, open_mic, open_speakers_ring, spawn_rt_worker};
+use runtime::{
+    DeviceGarbage, RtCmd, RtWorkerHandle, open_mic, open_speakers_ring, spawn_rt_worker,
+};
 
 /// Конфигурация `MediaController`.
 #[derive(Debug, Clone, Copy)]
@@ -181,6 +184,10 @@ pub struct MediaController {
     schema_tx: watch::Sender<SchemaSnapshot>,
     metrics: Option<Arc<RunnerMetrics>>,
     worker: Option<RtWorkerHandle>,
+    /// Устройства, которые RT вернул на control (их `Drop` блокирует, поэтому не на RT).
+    device_garbage: Rx<DeviceGarbage>,
+    /// Сколько правок графа применено (одна атомарная правка = один коммит).
+    commits: u64,
     roles: FxHashMap<NodeId, NodeRole>,
     specs: FxHashMap<NodeId, NodeKindSpec>,
     speaker_rings: FxHashMap<NodeId, RingOut>,
@@ -203,7 +210,7 @@ impl MediaController {
         let audio_devices = AudioDeviceWatcher::new();
         let (schema_tx, _rx) = watch::channel(SchemaSnapshot::default());
 
-        let worker = spawn_rt_worker(
+        let (worker, device_garbage) = spawn_rt_worker(
             rt,
             cfg.sample_rate,
             cfg.channels,
@@ -221,6 +228,8 @@ impl MediaController {
             schema_tx,
             metrics,
             worker: Some(worker),
+            device_garbage,
+            commits: 0,
             roles: FxHashMap::default(),
             specs: FxHashMap::default(),
             speaker_rings: FxHashMap::default(),
@@ -232,6 +241,32 @@ impl MediaController {
         if let Some(mut w) = self.worker.take() {
             w.stop();
         }
+        self.collect_garbage();
+    }
+
+    /// Освобождает всё, что RT вернул на control: узлы и маршруты движка и устройства.
+    pub fn collect_garbage(&mut self) -> usize {
+        let mut n = self.engine.collect_garbage();
+        while let Some(g) = self.device_garbage.try_pop() {
+            drop(g);
+            n += 1;
+        }
+        n
+    }
+
+    /// Сколько правок графа применено. Атомарная операция (например, `insert_between`) — ровно
+    /// один коммит: RT никогда не видит промежуточного состояния.
+    pub fn commit_count(&self) -> u64 {
+        self.commits
+    }
+
+    /// Применяет черновик одним коммитом и освобождает мусор. Схема публикуется вызывающим —
+    /// после обновления собственных метаданных (`roles`, `specs`).
+    fn commit(&mut self, draft: DraftGraph<AudioPcmKind, ControllerNode>) -> Result<()> {
+        self.engine.apply_draft(draft)?;
+        self.commits += 1;
+        self.collect_garbage();
+        Ok(())
     }
 
     fn alloc_identity(&mut self) -> Identity {
@@ -251,8 +286,7 @@ impl MediaController {
     {
         let mut draft = self.engine.draft();
         f(&mut draft);
-        self.engine.apply_draft(draft)?;
-        let _ = self.engine.collect_garbage();
+        self.commit(draft)?;
         self.publish_schema();
         Ok(())
     }
@@ -291,7 +325,7 @@ impl MediaController {
                 draft
                     .add_external_source(node_id, topic, PortSpec::PCM_PLAIN)
                     .set_identity(node_id, id);
-                self.engine.apply_draft(draft)?;
+                self.commit(draft)?;
                 if let Some(w) = &self.worker {
                     w.send(RtCmd::AddMic(mic))?;
                 }
@@ -306,10 +340,10 @@ impl MediaController {
                     self.block_frames(),
                 )?;
                 let ring = RingOut::new();
-                let _ = ring.swap(Some(tx));
+                ring.swap(Some(tx));
                 let mut draft = self.engine.draft();
                 draft.add_node(node_id, ControllerNode::speakers_sink(ring.clone()), None);
-                self.engine.apply_draft(draft)?;
+                self.commit(draft)?;
                 if let Some(w) = &self.worker {
                     w.send(RtCmd::SetSpeakersDevice(dev))?;
                 }
@@ -321,7 +355,7 @@ impl MediaController {
                 let node = ControllerNode::from_effect_spec(effect.clone());
                 let mut draft = self.engine.draft();
                 draft.add_node(node_id, node, Some(out_topic));
-                self.engine.apply_draft(draft)?;
+                self.commit(draft)?;
                 self.roles.insert(node_id, NodeRole::Effect);
             }
             NodeKindSpec::Mixer => {
@@ -331,14 +365,14 @@ impl MediaController {
                 };
                 let mut draft = self.engine.draft();
                 draft.add_node(node_id, node, Some(out_topic));
-                self.engine.apply_draft(draft)?;
+                self.commit(draft)?;
                 self.roles.insert(node_id, NodeRole::Effect);
             }
             NodeKindSpec::Passthrough => {
                 let out_topic = TopicId::new_v4();
                 let mut draft = self.engine.draft();
                 draft.add_node(node_id, ControllerNode::Passthrough, Some(out_topic));
-                self.engine.apply_draft(draft)?;
+                self.commit(draft)?;
                 self.roles.insert(node_id, NodeRole::Effect);
             }
         }
@@ -384,11 +418,11 @@ impl MediaController {
                     self.cfg.channels,
                     self.block_frames(),
                 )?;
-                let _ = ring.swap(Some(new_tx));
+                ring.swap(Some(new_tx));
                 if let Some(w) = &self.worker {
                     w.send(RtCmd::SetSpeakersDevice(new_dev))?;
                 }
-                let _ = self.engine.collect_garbage();
+                self.collect_garbage();
                 self.specs.insert(node_id, new_spec);
                 Ok(())
             }
@@ -409,7 +443,7 @@ impl MediaController {
             .ok_or_else(|| Error::Controller(format!("connect: node {from} has no output")))?;
         let mut draft = self.engine.draft();
         draft.subscribe(to, src_topic);
-        self.engine.apply_draft(draft)?;
+        self.commit(draft)?;
         self.publish_schema();
         Ok(())
     }
@@ -421,16 +455,27 @@ impl MediaController {
         };
         let mut draft = self.engine.draft();
         draft.unsubscribe(to, src_topic);
-        self.engine.apply_draft(draft)?;
+        self.commit(draft)?;
         self.publish_schema();
         Ok(())
     }
 
-    /// Врезает узел `mid` прямо в существующую связь `from -> to`.
+    /// Врезает узел `mid` прямо в существующую связь `from -> to` **одним коммитом**: RT не видит
+    /// промежуточного состояния без связи.
     pub fn insert_between(&mut self, from: NodeId, to: NodeId, mid: NodeId) -> Result<()> {
-        self.disconnect(from, to)?;
-        self.connect(from, mid)?;
-        self.connect(mid, to)?;
+        let src_topic = self.output_topic_of(from).ok_or_else(|| {
+            Error::Controller(format!("insert_between: node {from} has no output"))
+        })?;
+        let mid_topic = self.output_topic_of(mid).ok_or_else(|| {
+            Error::Controller(format!("insert_between: node {mid} has no output"))
+        })?;
+
+        let mut draft = self.engine.draft();
+        draft.unsubscribe(to, src_topic);
+        draft.subscribe(mid, src_topic);
+        draft.subscribe(to, mid_topic);
+        self.commit(draft)?;
+        self.publish_schema();
         Ok(())
     }
 
@@ -458,8 +503,7 @@ impl MediaController {
                 draft.subscribe(d, u);
             }
         }
-        self.engine.apply_draft(draft)?;
-        let _ = self.engine.collect_garbage();
+        self.commit(draft)?;
         self.roles.remove(&id);
         self.specs.remove(&id);
         self.publish_schema();
@@ -469,11 +513,10 @@ impl MediaController {
     /// Удаляет узел (Mic, Speakers или процессор) из графа.
     pub fn remove_node(&mut self, id: NodeId) -> Result<()> {
         if let Some(ring) = self.speaker_rings.remove(&id) {
-            let _ = ring.swap(None);
+            ring.swap(None);
             let mut draft = self.engine.draft();
             draft.remove_node(id);
-            self.engine.apply_draft(draft)?;
-            let _ = self.engine.collect_garbage();
+            self.commit(draft)?;
             if let Some(w) = &self.worker {
                 w.send(RtCmd::RemoveSpeakersDevice(id))?;
             }
@@ -525,6 +568,9 @@ impl MediaController {
 
     /// Атомарно приводит живой граф к целевому [`GraphSchema`].
     pub fn apply_schema(&mut self, target: &GraphSchema) -> Result<()> {
+        // Фаза 0: чистая проверка цели ДО любых побочных эффектов (открытие устройств, подмены).
+        Self::validate_schema(target)?;
+
         let target_nodes: FxHashMap<NodeId, &NodeKindSpec> =
             target.nodes.iter().map(|n| (n.id, &n.spec)).collect();
 
@@ -544,16 +590,16 @@ impl MediaController {
         let mut new_rings: Vec<(NodeId, RingOut)> = Vec::new();
         let mut new_roles: Vec<(NodeId, NodeRole)> = Vec::new();
         let mut new_specs: Vec<(NodeId, NodeKindSpec)> = Vec::new();
+        let mut reconfigs: Vec<(NodeId, NodeKindSpec)> = Vec::new();
 
         for node in &target.nodes {
             if let Some(cur_spec) = self.specs.get(&node.id) {
                 if cur_spec != &node.spec {
                     match &node.spec {
-                        NodeKindSpec::Mic(_) => {
-                            self.reconfigure_node(node.id, node.spec.clone())?;
-                        }
-                        NodeKindSpec::Speakers(_) => {
-                            self.reconfigure_node(node.id, node.spec.clone())?;
+                        // Смена устройства не трогает граф: выполняется ПОСЛЕ успешного коммита.
+                        NodeKindSpec::Mic(_) | NodeKindSpec::Speakers(_) => {
+                            reconfigs.push((node.id, node.spec.clone()));
+                            continue;
                         }
                         NodeKindSpec::Effect(effect) => {
                             let tp = topic_of
@@ -626,7 +672,7 @@ impl MediaController {
                         self.block_frames(),
                     )?;
                     let ring = RingOut::new();
-                    let _ = ring.swap(Some(tx));
+                    ring.swap(Some(tx));
                     draft.add_node(node.id, ControllerNode::speakers_sink(ring.clone()), None);
                     new_rings.push((node.id, ring));
                     new_spks.push(dev);
@@ -673,9 +719,6 @@ impl MediaController {
         });
 
         for &id in &to_remove {
-            if let Some(ring) = self.speaker_rings.get(&id) {
-                let _ = ring.swap(None);
-            }
             draft.remove_node(id);
         }
 
@@ -689,8 +732,7 @@ impl MediaController {
             draft.subscribe(edge.to, src_tp);
         }
 
-        self.engine.apply_draft(draft)?;
-        let _ = self.engine.collect_garbage();
+        self.commit(draft)?;
 
         if let Some(w) = &self.worker {
             for &id in &to_remove {
@@ -709,9 +751,12 @@ impl MediaController {
         }
 
         for id in to_remove {
+            // Выход отключается только теперь: при отказе коммита звук не должен пропасть.
+            if let Some(ring) = self.speaker_rings.remove(&id) {
+                ring.swap(None);
+            }
             self.roles.remove(&id);
             self.specs.remove(&id);
-            self.speaker_rings.remove(&id);
         }
         for (id, ring) in new_rings {
             self.speaker_rings.insert(id, ring);
@@ -724,6 +769,55 @@ impl MediaController {
         }
 
         self.publish_schema();
+
+        // Смена устройств существующих узлов — после коммита графа (граф уже согласован).
+        for (id, spec) in reconfigs {
+            self.reconfigure_node(id, spec)?;
+        }
+        Ok(())
+    }
+
+    /// Проверяет `GraphSchema` без побочных эффектов: уникальность id, существование концов рёбер,
+    /// наличие выхода у источника ребра и входа у приёмника.
+    fn validate_schema(target: &GraphSchema) -> Result<()> {
+        let mut kinds: FxHashMap<NodeId, &NodeKindSpec> = FxHashMap::default();
+        for n in &target.nodes {
+            if kinds.insert(n.id, &n.spec).is_some() {
+                return Err(Error::Controller(format!(
+                    "apply_schema: duplicate node id {}",
+                    n.id
+                )));
+            }
+        }
+        for e in &target.edges {
+            let from = kinds.get(&e.from).ok_or_else(|| {
+                Error::Controller(format!(
+                    "apply_schema: edge source {} not in schema",
+                    e.from
+                ))
+            })?;
+            let to = kinds.get(&e.to).ok_or_else(|| {
+                Error::Controller(format!("apply_schema: edge target {} not in schema", e.to))
+            })?;
+            if e.from == e.to {
+                return Err(Error::Controller(format!(
+                    "apply_schema: self loop on {}",
+                    e.from
+                )));
+            }
+            if matches!(from, NodeKindSpec::Speakers(_)) {
+                return Err(Error::Controller(format!(
+                    "apply_schema: speakers {} has no output",
+                    e.from
+                )));
+            }
+            if matches!(to, NodeKindSpec::Mic(_)) {
+                return Err(Error::Controller(format!(
+                    "apply_schema: mic {} has no input",
+                    e.to
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -764,10 +858,34 @@ impl MediaController {
         }
     }
 
+    /// Подключает тестовую ветку из пресета. Топики пресета должны существовать в живом графе;
+    /// тестовые узлы видны в схеме с ролью [`NodeRole::Test`].
     pub fn attach_test(&mut self, preset_name: &str) -> Result<TestSession> {
         let preset = load_preset(preset_name)?;
         preset.expectations.check()?;
-        TestSession::attach(&mut self.engine, preset)
+        let session = TestSession::attach(&mut self.engine, preset)?;
+        self.commits += 1;
+        for &id in session.attached_nodes() {
+            self.roles.insert(id, NodeRole::Test);
+        }
+        self.collect_garbage();
+        self.publish_schema();
+        Ok(session)
+    }
+
+    /// Снимает тестовую ветку, подключённую `attach_test`.
+    pub fn detach_test(&mut self, session: TestSession) -> Result<()> {
+        let ids = session.attached_nodes().to_vec();
+        let mut draft = self.engine.draft();
+        for &id in &ids {
+            draft.remove_node(id);
+        }
+        self.commit(draft)?;
+        for id in ids {
+            self.roles.remove(&id);
+        }
+        self.publish_schema();
+        Ok(())
     }
 
     fn publish_schema(&self) {
@@ -801,7 +919,7 @@ impl MediaController {
                     cost_last_ns: cost.map_or(0, |c| c.last_ns),
                     cost_avg_ns: cost.map_or(0, |c| c.avg_ns()),
                     cost_max_ns: cost.map_or(0, |c| c.max_ns),
-                    is_test: false,
+                    is_test: matches!(self.roles.get(&id), Some(NodeRole::Test)),
                 });
             }
             (nodes, edges)

@@ -2,10 +2,11 @@
 //! Все `process` работают с нулём аллокаций и без паник на RT.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lib_protocol::Identity;
 use rustc_hash::FxHashMap;
+use vibraudio::Slot;
 use vibraudio::ringbuffer::Producer;
 
 use crate::engine::{
@@ -16,13 +17,13 @@ use crate::engine::{
 use super::EffectSpec;
 
 /// Общая ручка выхода в кольцо динамиков: сам узел графа не меняется при hot-swap устройства.
+///
+/// Состояние `Producer` лежит в [`Slot`]: RT берёт его через `try_lock` (не блокируется), а
+/// control подменяет атомарно и дропает старый `Producer` у себя. (Прежняя реализация на
+/// `AtomicPtr` позволяла control-потоку освободить `Producer`, пока RT ещё писал в него.)
 #[derive(Clone)]
 pub struct RingOut {
-    slot: Arc<RingOutSlot>,
-}
-
-struct RingOutSlot {
-    ptr: AtomicPtr<Producer<f32>>,
+    slot: Arc<Slot<Producer<f32>>>,
 }
 
 impl Default for RingOut {
@@ -34,23 +35,19 @@ impl Default for RingOut {
 impl RingOut {
     pub fn new() -> Self {
         Self {
-            slot: Arc::new(RingOutSlot {
-                ptr: AtomicPtr::new(std::ptr::null_mut()),
-            }),
+            slot: Arc::new(Slot::new()),
         }
     }
 
     /// Подменяет активный `Producer<f32>` (вызывать с control-потока; старый дропается там же).
-    pub fn swap(&self, next: Option<Producer<f32>>) -> Option<Producer<f32>> {
-        let next_ptr = match next {
-            Some(p) => Box::into_raw(Box::new(p)),
-            None => std::ptr::null_mut(),
-        };
-        let prev_ptr = self.slot.ptr.swap(next_ptr, Ordering::AcqRel);
-        if prev_ptr.is_null() {
-            None
-        } else {
-            Some(unsafe { *Box::from_raw(prev_ptr) })
+    /// `None` отключает выход. RT-сторона не видит «пустого» окна при замене.
+    pub fn swap(&self, next: Option<Producer<f32>>) {
+        match next {
+            Some(p) => {
+                // При отказе захвата слота (RT завис) новый producer дропается, выход не меняется.
+                let _ = self.slot.replace(p);
+            }
+            None => self.slot.clear(),
         }
     }
 
@@ -59,22 +56,8 @@ impl RingOut {
     where
         F: FnOnce(&mut Producer<f32>),
     {
-        let p = self.slot.ptr.load(Ordering::Acquire);
-        if !p.is_null() {
-            // SAFETY: указатель живёт до следующего `swap` или `Drop` `RingOutSlot`,
-            // запись в кольцо потокобезопасна по контракту `Producer<f32>`.
-            let prod = unsafe { &mut *p };
-            f(prod);
-        }
-    }
-}
-
-impl Drop for RingOutSlot {
-    fn drop(&mut self) {
-        let prev = self.ptr.swap(std::ptr::null_mut(), Ordering::AcqRel);
-        if !prev.is_null() {
-            unsafe { drop(Box::from_raw(prev)) };
-        }
+        // Занят (идёт подмена) или пуст — кадр просто не записывается.
+        let _ = self.slot.run(f);
     }
 }
 
@@ -524,5 +507,73 @@ impl Node<AudioPcmKind> for ControllerNode {
             *level_db = value;
             *factor = db_to_linear(value);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use vibraudio::ringbuffer::{Consumer, frame_ring_with};
+
+    /// Регресс: подмена `Producer` во время записи не должна приводить к use-after-free
+    /// и порче данных — каждый потребитель видит строго возрастающие значения.
+    #[test]
+    fn swap_while_rt_writes_never_corrupts_frames() {
+        let ring = RingOut::new();
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let rt_ring = ring.clone();
+        let rt_stop = Arc::clone(&stop);
+        let rt = std::thread::spawn(move || {
+            let mut n = 0.0f32;
+            while !rt_stop.load(Ordering::Relaxed) {
+                rt_ring.with_producer(|p| {
+                    let _ = p.push(&[n]);
+                });
+                n += 1.0;
+                std::thread::yield_now();
+            }
+        });
+
+        let mut consumers: Vec<Consumer<f32>> = Vec::new();
+        for _ in 0..500 {
+            let (tx, rx) = frame_ring_with::<f32>(4096, 1, 0.0).unwrap();
+            ring.swap(Some(tx));
+            consumers.push(rx);
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::Relaxed);
+        rt.join().unwrap();
+        ring.swap(None);
+
+        let mut seen = 0usize;
+        for mut rx in consumers {
+            let mut buf = vec![0.0f32; 4096];
+            let n = rx.pop(&mut buf);
+            seen += n;
+            assert!(
+                buf[..n].windows(2).all(|w| w[1] > w[0]),
+                "значения должны строго возрастать"
+            );
+        }
+        assert!(seen > 0, "RT должен был успеть записать кадры");
+    }
+
+    #[test]
+    fn swap_none_silences_and_swap_some_restores() {
+        let ring = RingOut::new();
+        let (tx, mut rx) = frame_ring_with::<f32>(16, 1, 0.0).unwrap();
+        ring.swap(Some(tx));
+        ring.with_producer(|p| {
+            let _ = p.push(&[1.0]);
+        });
+        ring.swap(None);
+        ring.with_producer(|p| {
+            let _ = p.push(&[2.0]);
+        });
+        let mut b = [0.0f32; 4];
+        assert_eq!(rx.pop(&mut b), 1);
+        assert_eq!(b[0], 1.0);
     }
 }
