@@ -124,6 +124,9 @@ pub struct StreamRx<P> {
     /// Есть ли опорный номер (получен хотя бы один пакет).
     has_base: bool,
     started: bool,
+    /// Поток уже хоть раз выдавал кадры: `next_seq` нельзя сдвигать назад (иначе запоздавший
+    /// дубликат проигранного пакета был бы воспроизведён повторно).
+    has_output: bool,
     buffered: usize,
     buffering_ticks: u32,
     conceal_run: u32,
@@ -155,6 +158,7 @@ impl<P> StreamRx<P> {
             next_seq: 0,
             has_base: false,
             started: false,
+            has_output: false,
             buffered: 0,
             buffering_ticks: 0,
             conceal_run: 0,
@@ -186,7 +190,7 @@ impl<P> StreamRx<P> {
         let diff = seq_diff(seq, self.next_seq);
 
         // До старта разрешаем пакетам «обогнать» первый (переупорядочивание на входе).
-        if !self.started && diff < 0 && diff > -cap {
+        if !self.started && !self.has_output && diff < 0 && diff > -cap {
             self.next_seq = seq;
         }
         let diff = seq_diff(seq, self.next_seq);
@@ -237,6 +241,7 @@ impl<P> StreamRx<P> {
         self.buffered = 0;
         self.next_seq = seq;
         self.started = false;
+        self.has_output = false;
         self.buffering_ticks = 0;
         self.conceal_run = 0;
         self.prev = None;
@@ -293,6 +298,7 @@ impl<P> StreamRx<P> {
                 return RxEvent::Silence;
             }
             self.started = true;
+            self.has_output = true;
             self.conceal_run = 0;
             // Старт с самого раннего принятого номера, а не с «первого пришедшего».
             self.align_to_earliest();
