@@ -71,9 +71,11 @@ impl SimClock {
 
 #[cfg(test)]
 mod tests {
+    use lib_utils::test::target_test;
+
     use super::*;
 
-    #[test]
+    #[target_test]
     fn sim_clock_advances_deterministically() {
         let mut clock = SimClock::new(48_000, 960);
 

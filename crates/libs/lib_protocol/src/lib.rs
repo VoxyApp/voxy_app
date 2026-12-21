@@ -16,9 +16,6 @@ pub mod types;
 #[cfg(feature = "perm_mask")]
 pub mod perm_mask;
 
-#[cfg(feature = "state")]
-pub mod state;
-
 pub mod macros;
 
 #[cfg(feature = "handler")]

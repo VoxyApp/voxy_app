@@ -1,6 +1,5 @@
 use crate::audio::kind::AudioStreamAsync;
 use crate::audio::{OPUS_MAX_PACKET_SIZE, OPUS_SAMPLE_RATE};
-use crate::runtime::tokio;
 use crate::{
     Result,
     audio::{
@@ -21,6 +20,7 @@ use lib_protocol::{Identity, bytes::BytesMut};
 use lib_transport::DatagramTransport;
 use lib_transport::datagram::ReceivedDatagram;
 use lib_transport::datagram::{Datagram, DatagramType};
+use lib_utils::runtime::tokio;
 use std::collections::HashMap;
 use tracing::warn;
 use vibraudio::core::Channels;

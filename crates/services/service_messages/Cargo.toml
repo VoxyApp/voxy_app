@@ -22,7 +22,6 @@ grapple_db = { workspace = true }
 lib_protocol = { workspace = true, features = [
     "envelope",
     "commands",
-    "state",
     "handler",
 ] }
 lib_transport = { workspace = true, features = ["server", "quic"] }

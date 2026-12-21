@@ -2,6 +2,7 @@
 //! перезапуск отправителя, обрывы. Время виртуальное и детерминированное.
 
 use lib_media::engine::{PushOutcome, RxConfig, RxEvent, StreamRx};
+use lib_utils::test::target_test;
 
 const FRAME_US: u64 = 20_000;
 
@@ -113,7 +114,7 @@ fn longest_non_packet_run_after_start(o: &Outcome) -> usize {
     best
 }
 
-#[test]
+#[target_test]
 fn clean_stream_is_played_in_order_with_stable_delay() {
     let o = simulate(
         RxConfig::default(),
@@ -130,7 +131,7 @@ fn clean_stream_is_played_in_order_with_stable_delay() {
     );
 }
 
-#[test]
+#[target_test]
 fn single_loss_is_concealed_once_and_the_stream_continues() {
     let mut p = stream(120, 0, 0, 20_000.0, 10_000);
     p.retain(|x| x.seq != 50);
@@ -143,7 +144,7 @@ fn single_loss_is_concealed_once_and_the_stream_continues() {
     assert_eq!(o.rx.stats().lost, 1);
 }
 
-#[test]
+#[target_test]
 fn burst_loss_recovers_without_accumulating_delay() {
     let mut p = stream(200, 0, 0, 20_000.0, 10_000);
     p.retain(|x| !(40..60).contains(&x.seq));
@@ -164,7 +165,7 @@ fn burst_loss_recovers_without_accumulating_delay() {
     assert_eq!(*played(&o).last().unwrap(), 199);
 }
 
-#[test]
+#[target_test]
 fn reordering_within_the_window_loses_nothing() {
     let mut p = stream(200, 0, 0, 20_000.0, 10_000);
     for pair in p.chunks_exact_mut(2) {
@@ -177,7 +178,7 @@ fn reordering_within_the_window_loses_nothing() {
     assert_eq!(o.rx.stats().lost, 0);
 }
 
-#[test]
+#[target_test]
 fn duplicates_are_dropped_and_counted() {
     let mut p = stream(100, 0, 0, 20_000.0, 10_000);
     let dups: Vec<Pkt> = p
@@ -193,7 +194,7 @@ fn duplicates_are_dropped_and_counted() {
     assert!(o.rx.stats().duplicate + o.rx.stats().late >= 99);
 }
 
-#[test]
+#[target_test]
 fn sequence_and_timestamp_wraparound_are_transparent() {
     let o = simulate(
         RxConfig::default(),
@@ -207,7 +208,7 @@ fn sequence_and_timestamp_wraparound_are_transparent() {
     assert_eq!(o.rx.stats().lost, 0);
 }
 
-#[test]
+#[target_test]
 fn sender_restart_resyncs_and_playback_resumes() {
     let mut p = stream(100, 5000, 5000 * 960, 20_000.0, 10_000);
     // Через 2 с отправитель перезапускается: нумерация и таймстамп с нуля.
@@ -228,7 +229,7 @@ fn sender_restart_resyncs_and_playback_resumes() {
     assert!(longest_non_packet_run_after_start(&o) <= 30);
 }
 
-#[test]
+#[target_test]
 fn total_outage_conceals_briefly_then_rebuffers_and_recovers() {
     let mut p = stream(300, 0, 0, 20_000.0, 10_000);
     p.retain(|x| !(100..150).contains(&x.seq)); // 1 с тишины в канале
@@ -255,7 +256,7 @@ fn total_outage_conceals_briefly_then_rebuffers_and_recovers() {
     );
 }
 
-#[test]
+#[target_test]
 fn random_jitter_never_stalls_and_keeps_invariants() {
     for (jit_ms, min_played_pct) in [(5u64, 99.0), (15, 97.0), (40, 90.0), (80, 80.0)] {
         for seed in 0..20u64 {
@@ -289,7 +290,7 @@ fn random_jitter_never_stalls_and_keeps_invariants() {
     }
 }
 
-#[test]
+#[target_test]
 fn fast_sender_clock_does_not_grow_latency() {
     // Отправитель быстрее на 0.1% (1000 ppm), 10 минут виртуального времени.
     let n = 30_000u32;
@@ -311,7 +312,7 @@ fn fast_sender_clock_does_not_grow_latency() {
     );
 }
 
-#[test]
+#[target_test]
 fn slow_sender_clock_costs_only_occasional_concealment() {
     let n = 30_000u32;
     let o = simulate(
@@ -326,7 +327,7 @@ fn slow_sender_clock_costs_only_occasional_concealment() {
     assert!(longest_non_packet_run_after_start(&o) <= 12);
 }
 
-#[test]
+#[target_test]
 fn target_delay_grows_with_jitter_and_shrinks_back_slowly() {
     let mut rng = Lcg(42);
     let mut p = stream(6000, 0, 0, 20_000.0, 10_000);
@@ -354,7 +355,7 @@ fn target_delay_grows_with_jitter_and_shrinks_back_slowly() {
     );
 }
 
-#[test]
+#[target_test]
 fn fuzzed_input_keeps_internal_invariants() {
     for seed in 0..200u64 {
         let mut rng = Lcg(seed + 1);
@@ -395,7 +396,7 @@ fn fuzzed_input_keeps_internal_invariants() {
     }
 }
 
-#[test]
+#[target_test]
 fn stale_packets_after_rebuffer_are_never_replayed() {
     // Регресс: во время повторной буферизации запоздавший дубликат уже проигранного пакета
     // сдвигал `next_seq` назад, и фрагмент речи звучал дважды.

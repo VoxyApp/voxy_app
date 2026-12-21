@@ -9,6 +9,7 @@ use lib_protocol::{
     codec,
     identifiers::{IdUuid, MessageId},
 };
+use lib_utils::runtime::tokio;
 use serde::Deserialize;
 
 #[path = "indexed_db.rs"]

@@ -3,7 +3,10 @@ use lib_media::engine::{
     PlaybackSink, PortSpec, ProcessCtx, SchemaError, SimClock, TopicId,
 };
 use lib_protocol::{Identity, Slot, Ssrc};
-use lib_utils::alloc::tracker::{CountingAllocator, measure_allocs};
+use lib_utils::{
+    alloc::tracker::{CountingAllocator, measure_allocs},
+    test::target_test,
+};
 use vibraudio::core::Channels;
 
 #[global_allocator]
@@ -86,7 +89,7 @@ impl Node<AudioPcmKind> for TestAudioNode {
     }
 }
 
-#[test]
+#[target_test]
 fn end_to_end_capture_gain_mix_playback() {
     const SR: u32 = 48_000;
     const FRAME_LEN: usize = 4;
@@ -210,7 +213,7 @@ fn end_to_end_capture_gain_mix_playback() {
     assert_eq!(sink.underruns(), 1);
 }
 
-#[test]
+#[target_test]
 fn hot_tick_zero_allocs() {
     const SR: u32 = 48_000;
     const FRAME_LEN: usize = 960;
@@ -280,7 +283,7 @@ fn hot_tick_zero_allocs() {
     assert_eq!(sink.underruns(), 0);
 }
 
-#[test]
+#[target_test]
 fn draft_cycle_rollback_and_subgraph_clear() {
     let mut engine: AudioEngine<TestAudioNode> = AudioEngine::builder().build();
     let a = NodeId::from_u128(1);
@@ -326,7 +329,7 @@ fn draft_cycle_rollback_and_subgraph_clear() {
     assert!(!after.topic_of.contains_key(&c));
 }
 
-#[test]
+#[target_test]
 fn draft_rejects_encrypted_into_pcm_and_add_remove_same_node() {
     let mut engine: AudioEngine<TestAudioNode> = AudioEngine::builder().build();
     let working_node = NodeId::from_u128(1);

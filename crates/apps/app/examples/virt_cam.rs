@@ -21,6 +21,12 @@ const fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
     ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    panic!("Native audio bus example is not supported on wasm32");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     const WIDTH: usize = 640;
     const HEIGHT: usize = 480;

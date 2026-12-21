@@ -31,7 +31,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use lib_protocol::Identity;
-use lib_protocol::state::{StateHandle, StateReader, StateWriter};
+use lib_utils::state::{StateHandle, StateReader, StateWriter};
 use rustc_hash::FxHashMap;
 use vibraudio::core::Channels;
 
@@ -346,7 +346,7 @@ impl<N: Node<AudioPcmKind>> AudioEngine<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lib_utils::alloc::tracker::CountingAllocator;
+    use lib_utils::{alloc::tracker::CountingAllocator, test::target_test};
 
     #[global_allocator]
     static GLOBAL: CountingAllocator = CountingAllocator;
@@ -379,7 +379,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn apply_draft_applies_nodes_and_routes() {
         let mut engine: AudioEngine<TestNode> = AudioEngine::builder()
             .pool_slots(4)
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(route.exec_order.len(), 2);
     }
 
-    #[test]
+    #[target_test]
     fn apply_draft_rejects_cycle_and_keeps_working() {
         let mut engine: AudioEngine<TestNode> = AudioEngine::builder().build();
         let a = NodeId::from_u128(1);
@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(route.subs_of.get(&a).map(Vec::len), Some(0));
     }
 
-    #[test]
+    #[target_test]
     fn draft_rejects_invalid_port_without_breaking_working() {
         let mut engine: AudioEngine<TestNode> = AudioEngine::builder().build();
         let working_node = NodeId::from_u128(1);

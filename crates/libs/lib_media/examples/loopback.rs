@@ -10,13 +10,13 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use lib_utils::thread;
+    use lib_utils::time::Duration;
     use std::future::Future;
     use std::pin::pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Poll, Waker};
-    use std::thread;
-    use std::time::Duration;
 
     use lib_media::audio::{AudioFormat, AudioFrame};
     use lib_media::bus::{Bus, BusKind, OverflowPolicy};

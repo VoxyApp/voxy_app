@@ -1,7 +1,7 @@
 use lib_protocol::ResumeHash;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::StateReader;
+use lib_utils::state::StateReader;
 use rustc_hash::FxHashMap;
 use std::time::Duration;
 use std::time::Instant;
@@ -419,9 +419,9 @@ mod tests {
     use crate::testing::{
         MockControlOut, MockLogic, MockRole, MockStreamEvent, auth, base_state, conn_id,
     };
-    use lib_protocol::state::StateHandle;
     use lib_protocol::{PermMask, ResumeSecret};
     use lib_transport::stream::Kind;
+    use lib_utils::state::StateHandle;
 
     type S = MockRole;
     type L = MockLogic;

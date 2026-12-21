@@ -8,6 +8,7 @@ use crate::audio::{
     },
 };
 use channel::ChannelConverter;
+use lib_utils::test::target_test;
 use vibraudio::core::Channels;
 
 pub mod channel;
@@ -136,20 +137,25 @@ impl AudioPipeline {
     }
 }
 
-#[test]
-fn test_pipeline_process() {
-    let mut pipeline = AudioPipeline::new(44_100, Channels::Stereo)
-        .to_channel(Channels::Mono)
-        .to_sample_rate(OPUS_SAMPLE_RATE);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let input = [0.5f32; 1764];
-    let mut output = [0.0f32; 8192];
+    #[target_test]
+    fn test_pipeline_process() {
+        let mut pipeline = AudioPipeline::new(44_100, Channels::Stereo)
+            .to_channel(Channels::Mono)
+            .to_sample_rate(OPUS_SAMPLE_RATE);
 
-    // Прогрев
-    let _ = pipeline.process(&input, &mut output);
+        let input = [0.5f32; 1764];
+        let mut output = [0.0f32; 8192];
 
-    // Реальный тест
-    let result = pipeline.process(&input, &mut output).unwrap();
-    assert_eq!(result.len(), 960);
-    assert!((result[0] - 0.5).abs() < 0.001);
+        // Прогрев
+        let _ = pipeline.process(&input, &mut output);
+
+        // Реальный тест
+        let result = pipeline.process(&input, &mut output).unwrap();
+        assert_eq!(result.len(), 960);
+        assert!((result[0] - 0.5).abs() < 0.001);
+    }
 }

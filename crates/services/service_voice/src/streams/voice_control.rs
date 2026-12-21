@@ -7,8 +7,8 @@ use lib_models::voice_control::VoiceControlCommand;
 use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::StateReader;
 use lib_transport::StreamTransport;
+use lib_utils::state::StateReader;
 use service_framework::stream::models::{VoiceControlReader, VoiceControlWriter};
 use service_framework::{
     InboundMessage, OrchestratorClient, OutboundMessage, ServiceRole, StreamEvent, StreamEventRx,

@@ -11,6 +11,7 @@ use lib_media::controller::{
     SchemaNode, SchemaSnapshot, save_preset_to_path,
 };
 use lib_media::engine::{NodeId, NodePort, TopicId};
+use lib_utils::test::target_test;
 
 fn presets_dir() -> PathBuf {
     static INIT: Once = Once::new();
@@ -51,7 +52,7 @@ fn tap_preset(topic: TopicId) -> Preset {
     }
 }
 
-#[test]
+#[target_test]
 fn attach_test_rejects_presets_that_tap_unknown_topics() {
     let dir = presets_dir();
     save_preset_to_path(&tap_preset(TopicId::new_v4()), &dir.join("foreign.msgpack")).unwrap();
@@ -69,7 +70,7 @@ fn attach_test_rejects_presets_that_tap_unknown_topics() {
     c.stop();
 }
 
-#[test]
+#[target_test]
 fn attach_and_detach_test_are_visible_in_the_schema() {
     let dir = presets_dir();
     let mut c = MediaController::new(MediaConfig::default()).unwrap();
@@ -94,7 +95,7 @@ fn attach_and_detach_test_are_visible_in_the_schema() {
     c.stop();
 }
 
-#[test]
+#[target_test]
 fn insert_between_is_a_single_atomic_commit() {
     let mut c = MediaController::new(MediaConfig::default()).unwrap();
     let a = c.add_node(NodeKindSpec::Passthrough).unwrap();
@@ -123,7 +124,7 @@ fn insert_between_is_a_single_atomic_commit() {
     c.stop();
 }
 
-#[test]
+#[target_test]
 fn apply_schema_rejects_invalid_targets_before_any_side_effect() {
     let mut c = MediaController::new(MediaConfig::default()).unwrap();
     let a = NodeId::new_v4();
@@ -192,7 +193,7 @@ fn apply_schema_rejects_invalid_targets_before_any_side_effect() {
     c.stop();
 }
 
-#[test]
+#[target_test]
 fn apply_schema_roundtrip_without_devices() {
     let mut c = MediaController::new(MediaConfig::default()).unwrap();
     let (a, g, b) = (NodeId::new_v4(), NodeId::new_v4(), NodeId::new_v4());
@@ -244,7 +245,7 @@ fn apply_schema_roundtrip_without_devices() {
     c.stop();
 }
 
-#[test]
+#[target_test]
 fn rt_worker_really_ticks_the_live_graph() {
     let mut c = MediaController::new(MediaConfig::default()).unwrap();
     let tone = NodeId::new_v4();

@@ -3,10 +3,10 @@ use std::marker::PhantomData;
 use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::StateReader;
 use lib_transport::Result as QuicResult;
 use lib_transport::StreamTransport;
 use lib_transport::stream::{Kind, StreamKind, StreamReader, StreamWriter};
+use lib_utils::state::StateReader;
 use tracing::{debug, error, warn};
 
 use crate::channel::StreamEventRx;

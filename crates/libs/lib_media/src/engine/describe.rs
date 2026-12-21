@@ -81,10 +81,12 @@ impl RouteTable {
 
 #[cfg(test)]
 mod tests {
+    use lib_utils::test::target_test;
+
     use super::*;
     use crate::engine::bus::{NodeId, Subscription, TopicId};
 
-    #[test]
+    #[target_test]
     fn describe_is_deterministic_and_readable() {
         let mut rt = RouteTable::new();
         let n1 = NodeId::from_u128(1);

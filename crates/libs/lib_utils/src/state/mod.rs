@@ -2,6 +2,7 @@ mod guard;
 #[cfg(test)]
 mod tests;
 
+use crate::runtime::{MaybeSend, MaybeSync};
 use std::{clone, sync::Arc};
 use tokio::sync::watch;
 
@@ -21,12 +22,12 @@ use tokio_with_wasm as tokio;
 )))]
 use tokio;
 
-pub struct StateHandle<T: Clone + Send + Sync + 'static> {
+pub struct StateHandle<T: Clone + MaybeSend + MaybeSync + 'static> {
     tx: watch::Sender<Arc<T>>,
     rx: watch::Receiver<Arc<T>>,
 }
 
-impl<T: Clone + Send + Sync + 'static> StateHandle<T> {
+impl<T: Clone + MaybeSend + MaybeSync + 'static> StateHandle<T> {
     pub fn new(initial: T) -> Self {
         let (tx, rx) = watch::channel(Arc::new(initial));
         Self { tx, rx }
@@ -37,12 +38,12 @@ impl<T: Clone + Send + Sync + 'static> StateHandle<T> {
     }
 }
 
-pub struct StateWriter<T: Clone + Send + Sync + 'static> {
+pub struct StateWriter<T: Clone + MaybeSend + MaybeSync + 'static> {
     tx: watch::Sender<Arc<T>>,
     shadow: Arc<T>,
 }
 
-impl<T: Clone + Send + Sync + 'static> StateWriter<T> {
+impl<T: Clone + MaybeSend + MaybeSync + 'static> StateWriter<T> {
     fn new(tx: watch::Sender<Arc<T>>) -> Self {
         let shadow = tx.borrow().clone();
         Self { tx, shadow }
@@ -121,11 +122,11 @@ impl<T: Clone + Send + Sync + 'static> StateWriter<T> {
 }
 
 #[derive(Debug)]
-pub struct StateReader<T: Clone + Send + Sync + 'static> {
+pub struct StateReader<T: Clone + MaybeSend + MaybeSync + 'static> {
     rx: watch::Receiver<Arc<T>>,
 }
 
-impl<T: Clone + Send + Sync + 'static> StateReader<T> {
+impl<T: Clone + MaybeSend + MaybeSync + 'static> StateReader<T> {
     fn new(rx: watch::Receiver<Arc<T>>) -> Self {
         Self { rx }
     }
@@ -140,19 +141,26 @@ impl<T: Clone + Send + Sync + 'static> StateReader<T> {
         self.rx.borrow().clone()
     }
 
+    /// Получить текущее значение и пометить его как просмотренное,
+    /// чтобы следующий `next_change()` ждал именно НОВОГО изменения.
+    #[inline(always)]
+    pub fn get_arc_and_update(&mut self) -> Arc<T> {
+        self.rx.borrow_and_update().clone()
+    }
+
     /// Подождать изменений
     pub async fn wait_for<F>(&mut self, mut predicate: F) -> Arc<T>
     where
         F: FnMut(&T) -> bool,
     {
         loop {
-            let current = self.get_arc();
+            let current = self.get_arc_and_update();
             if predicate(&current) {
                 return current;
             }
 
             if self.rx.changed().await.is_err() {
-                return self.get_arc();
+                return self.get_arc_and_update();
             }
         }
     }
@@ -160,7 +168,7 @@ impl<T: Clone + Send + Sync + 'static> StateReader<T> {
     /// Подождать следующего изменения
     pub async fn next_change(&mut self) -> Option<Arc<T>> {
         self.rx.changed().await.ok()?;
-        Some(self.get_arc())
+        Some(self.get_arc_and_update())
     }
 
     /// Создать новый reader
@@ -169,7 +177,7 @@ impl<T: Clone + Send + Sync + 'static> StateReader<T> {
     }
 }
 
-impl<T: Clone + Send + Sync + 'static> clone::Clone for StateReader<T> {
+impl<T: Clone + MaybeSend + MaybeSync + 'static> clone::Clone for StateReader<T> {
     fn clone(&self) -> Self {
         self.subscribe()
     }

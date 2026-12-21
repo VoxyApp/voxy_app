@@ -32,14 +32,13 @@ grapple_utils = { workspace = true }
 lib_protocol = { workspace = true, features = [
     "envelope",
     "commands",
-    "state",
     "handler",
 ] }
 lib_media = { workspace = true }
 lib_transport = { workspace = true }
 lib_crypto = { workspace = true }
 lib_token = { workspace = true }
-lib_utils = { workspace = true }
+lib_utils = { workspace = true, features = ["state"] }
 lib_models = { workspace = true }
 lib_bus = { workspace = true }
 
@@ -91,7 +90,12 @@ sqlx = { version = "0.9.0", default-features = false, features = [
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-tokio_with_wasm = { workspace = true, features = ["sync"] }
+tokio_with_wasm = { workspace = true, features = [
+    "sync",
+    "time",
+    "rt",
+    "macros",
+] }
 console_error_panic_hook = "0.1"
 tracing-wasm = "0.2"
 wasm-bindgen = "0.2"

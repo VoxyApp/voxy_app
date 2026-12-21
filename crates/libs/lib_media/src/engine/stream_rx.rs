@@ -453,9 +453,9 @@ impl<P> StreamRx<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lib_utils::alloc::tracker::measure_allocs;
+    use lib_utils::{alloc::tracker::measure_allocs, test::target_test};
 
-    #[test]
+    #[target_test]
     fn recovers_after_single_packet_loss_c2() {
         let mut rx = StreamRx::new(RxConfig {
             initial_delay_frames: 2,
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(st.lost, 1);
     }
 
-    #[test]
+    #[target_test]
     fn reorders_out_of_order_packets() {
         let mut rx = StreamRx::new(RxConfig {
             initial_delay_frames: 3,
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(rx.pop(), RxEvent::Packet(3));
     }
 
-    #[test]
+    #[target_test]
     fn skips_long_gap_keeping_gap_conceal_frames() {
         let mut rx = StreamRx::new(RxConfig {
             initial_delay_frames: 2,
@@ -519,7 +519,7 @@ mod tests {
         assert_eq!(rx.stats().lost, 11);
     }
 
-    #[test]
+    #[target_test]
     fn resyncs_on_sender_restart() {
         let mut rx = StreamRx::new(RxConfig {
             initial_delay_frames: 2,
@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(rx.stats().resyncs, 1);
     }
 
-    #[test]
+    #[target_test]
     fn push_pop_steady_state_zero_allocs() {
         let mut rx = StreamRx::new(RxConfig {
             initial_delay_frames: 2,
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!((count, bytes), (0, 0));
     }
 
-    #[test]
+    #[target_test]
     fn long_500ms_pause_retriggers_rebuffering_and_recovers() {
         let mut rx = StreamRx::new(RxConfig {
             initial_delay_frames: 2,

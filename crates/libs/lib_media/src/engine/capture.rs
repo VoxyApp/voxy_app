@@ -77,8 +77,9 @@ impl CaptureSource {
 mod tests {
     use super::*;
     use lib_protocol::{Slot, Ssrc};
+    use lib_utils::test::target_test;
 
-    #[test]
+    #[target_test]
     fn capture_stamps_monotonic_timestamp_and_seq() {
         let pool = FramePool::new(4, 480);
         let id = Identity(Ssrc(7), Slot(0));

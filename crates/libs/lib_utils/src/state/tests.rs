@@ -1,3 +1,4 @@
+use crate::runtime::tokio;
 use crate::state::StateHandle;
 use std::hint::black_box;
 use std::sync::Arc;
@@ -529,7 +530,7 @@ async fn bench_read_performance() {
     let handle = StateHandle::new(TestState::new("test"));
     let (_, reader) = handle.split();
 
-    let start = lib_utils::time::Instant::now();
+    let start = crate::time::Instant::now();
     for _ in 0..100_000 {
         let _ = black_box(reader.get());
     }
@@ -548,7 +549,7 @@ async fn bench_read_arc_performance() {
     let handle = StateHandle::new(TestState::new("test"));
     let (_, reader) = handle.split();
 
-    let start = lib_utils::time::Instant::now();
+    let start = crate::time::Instant::now();
     for _ in 0..100_000 {
         let _ = black_box(reader.get_arc());
     }
@@ -567,7 +568,7 @@ async fn bench_write_performance() {
     let handle = StateHandle::new(TestState::new("test"));
     let (mut writer, _reader) = handle.split();
 
-    let start = lib_utils::time::Instant::now();
+    let start = crate::time::Instant::now();
     for i in 0..10_000 {
         writer.modify(|state| {
             state.counter = i;
@@ -579,5 +580,240 @@ async fn bench_write_performance() {
         "10,000 writes: {:?} ({:.1} µs/write)",
         duration,
         duration.as_micros() as f64 / 10_000.0
+    );
+}
+
+// ========== Тесты get_arc_and_update и паттерна select! ==========
+
+#[tokio::test]
+async fn test_get_arc_and_update_marks_seen_for_cloned_reader() {
+    let handle = StateHandle::new(TestState::new("v0"));
+    let (mut writer, reader) = handle.split();
+
+    // Пишем v1, но исходный reader его ещё не помечал как просмотренное.
+    writer.modify(|s| s.counter = 1);
+
+    // Клон наследует старую версию seen от reader.
+    let mut sub = reader.clone();
+    assert_eq!(sub.get_arc_and_update().counter, 1);
+
+    // После get_arc_and_update следующий next_change НЕ должен сработать мгновенно (нет spin-loop).
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), sub.next_change())
+            .await
+            .is_err(),
+        "next_change сработал повторно на уже прочитанном значении"
+    );
+
+    // Новое изменение должно разбудить читателя.
+    writer.modify(|s| s.counter = 2);
+    let next = tokio::time::timeout(Duration::from_millis(100), sub.next_change())
+        .await
+        .expect("timeout")
+        .expect("writer alive");
+    assert_eq!(next.counter, 2);
+}
+
+#[tokio::test]
+async fn test_get_arc_and_update_no_lost_wakeup() {
+    let handle = StateHandle::new(TestState::new("v0"));
+    let (mut writer, mut reader) = handle.split();
+
+    // Прочитали v0, зафиксировали версию.
+    assert_eq!(reader.get_arc_and_update().counter, 0);
+
+    // Запись случилась ДО вызова next_change().await — пробуждение не должно потеряться.
+    writer.modify(|s| s.counter = 1);
+
+    let next = tokio::time::timeout(Duration::from_millis(50), reader.next_change())
+        .await
+        .expect("wakeup lost")
+        .expect("writer alive");
+    assert_eq!(next.counter, 1);
+}
+
+#[tokio::test]
+async fn test_next_change_coalesces_burst_without_double_fire() {
+    let handle = StateHandle::new(TestState::new("v0"));
+    let (mut writer, mut reader) = handle.split();
+
+    // Несколько записей подряд, пока читатель не слушает.
+    for i in 1..=5 {
+        writer.modify(|s| s.counter = i);
+    }
+
+    // Должны получить последнее значение ровно один раз.
+    let latest = tokio::time::timeout(Duration::from_millis(50), reader.next_change())
+        .await
+        .expect("timeout")
+        .expect("writer alive");
+    assert_eq!(latest.counter, 5);
+
+    // Повторного срабатывания на том же значении быть не должно.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), reader.next_change())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn test_select_loop_migration_pattern() {
+    let handle = StateHandle::new(TestState::new("quic"));
+    let (mut writer, reader) = handle.split();
+
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        let mut r = reader.subscribe();
+        let current = r.get_arc_and_update();
+        assert_eq!(current.name, "quic");
+        let _ = ready_tx.send(());
+
+        tokio::select! {
+            biased;
+            changed = r.next_change() => changed.map(|s| s.name.clone()),
+            _ = sleep(Duration::from_secs(1)) => Some("timeout".to_string()),
+        }
+    });
+
+    ready_rx.await.unwrap();
+    writer.set(TestState::new("ws_udp"));
+
+    let result = task.await.unwrap();
+    assert_eq!(result.as_deref(), Some("ws_udp"));
+}
+
+// ========== Тесты отсутствия ложных пробуждений и видимости shadow ==========
+
+#[tokio::test]
+async fn test_modify_if_false_and_rollback_do_not_notify() {
+    let handle = StateHandle::new(TestState::new("test"));
+    let (mut writer, mut reader) = handle.split();
+
+    assert!(!writer.modify_if(|s| {
+        s.counter = 99;
+        false
+    }));
+
+    writer.begin_modify().counter = 77;
+    writer.rollback();
+
+    // Ни modify_if(false), ни rollback не должны будить next_change.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), reader.next_change())
+            .await
+            .is_err()
+    );
+    assert_eq!(reader.get_arc().counter, 0);
+}
+
+#[tokio::test]
+async fn test_uncommitted_shadow_invisible_until_commit() {
+    let handle = StateHandle::new(TestState::new("initial"));
+    let (mut writer, reader) = handle.split();
+
+    // Несколько последовательных begin_modify до commit.
+    writer.begin_modify().counter = 10;
+    writer.begin_modify().name = "draft".to_string();
+
+    // Ни читатели, ни writer.get_arc() не видят незакоммиченную тень.
+    assert_eq!(reader.get_arc().counter, 0);
+    assert_eq!(reader.get_arc().name, "initial");
+    assert_eq!(writer.get_arc().counter, 0);
+
+    writer.commit();
+
+    assert_eq!(reader.get_arc().counter, 10);
+    assert_eq!(reader.get_arc().name, "draft");
+}
+
+#[tokio::test]
+async fn test_snapshot_isolation_and_cow_pointer() {
+    let handle = StateHandle::new(TestState::new("v1"));
+    let (mut writer, reader) = handle.split();
+
+    let snap1 = reader.get_arc();
+    writer.modify(|s| {
+        s.counter = 42;
+        s.name = "v2".to_string();
+    });
+    let snap2 = reader.get_arc();
+
+    // Старый снапшот не мутировался и указывает на другой Arc.
+    assert_eq!(snap1.counter, 0);
+    assert_eq!(snap1.name, "v1");
+    assert_eq!(snap2.counter, 42);
+    assert!(!Arc::ptr_eq(&snap1, &snap2));
+}
+
+// ========== Краевые случаи wait_for и subscribe ==========
+
+#[tokio::test]
+async fn test_wait_for_no_redundant_eval_and_marks_seen() {
+    let handle = StateHandle::new(TestState::new("test"));
+    let (mut writer, mut reader) = handle.split();
+
+    // Обновили до входа в wait_for (предикат ещё false).
+    writer.modify(|s| s.counter = 1);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_bg = calls.clone();
+
+    let waiter = tokio::spawn(async move {
+        let state = reader
+            .wait_for(|s| {
+                calls_bg.fetch_add(1, Ordering::SeqCst);
+                s.counter == 2
+            })
+            .await;
+        assert_eq!(state.counter, 2);
+
+        // После возврата из wait_for значение 2 уже должно считаться просмотренным.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), reader.next_change())
+                .await
+                .is_err(),
+            "next_change после wait_for сработал на том же значении"
+        );
+    });
+
+    sleep(Duration::from_millis(15)).await;
+    writer.modify(|s| s.counter = 2);
+    waiter.await.unwrap();
+
+    // Ровно 2 вызова предиката: на counter=1 и на counter=2 (без холостого повтора на 1).
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn test_wait_for_sees_final_write_before_writer_drop() {
+    let handle = StateHandle::new(TestState::new("test"));
+    let (mut writer, mut reader) = handle.split();
+
+    writer.modify(|s| {
+        s.authenticated = true;
+        s.counter = 7;
+    });
+    drop(writer);
+
+    let state = reader.wait_for(|s| s.authenticated).await;
+    assert!(state.authenticated);
+    assert_eq!(state.counter, 7);
+}
+
+#[tokio::test]
+async fn test_writer_subscribe_starts_as_seen() {
+    let handle = StateHandle::new(TestState::new("test"));
+    let (mut writer, _reader) = handle.split();
+
+    writer.modify(|s| s.counter = 5);
+
+    // Новый reader от writer видит 5, но ждёт только БУДУЩИХ изменений.
+    let mut fresh = writer.subscribe();
+    assert_eq!(fresh.get_arc().counter, 5);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), fresh.next_change())
+            .await
+            .is_err()
     );
 }

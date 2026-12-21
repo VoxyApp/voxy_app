@@ -1,3 +1,4 @@
+pub mod alloc;
 #[cfg(all(
     feature = "file",
     not(all(
@@ -9,9 +10,9 @@
 pub mod file;
 #[cfg(feature = "runtime")]
 pub mod runtime;
+#[cfg(feature = "state")]
+pub mod state;
 pub mod test;
-
-pub mod alloc;
 pub mod thread;
 pub mod time;
 

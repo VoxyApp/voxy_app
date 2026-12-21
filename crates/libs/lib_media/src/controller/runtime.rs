@@ -1,17 +1,17 @@
 //! Внутренний RT-воркер `MediaController`: владеет `EngineRt`, `AudioRunner`,
 //! `MediaClock`, `ParamReceiver` и жизненным циклом устройств `Mic`/`Speakers`.
 
+use crossfire::{MAsyncRx, MAsyncTx, mpmc};
+use lib_protocol::Identity;
+use lib_thread::Priority;
+use lib_utils::thread;
+use lib_utils::thread::JoinHandle;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
-use std::thread::{self, JoinHandle};
 use std::time::Duration;
-
-use crossfire::{MAsyncRx, MAsyncTx, mpmc};
-use lib_protocol::Identity;
-use lib_thread::Priority;
 use vibraudio::core::{AudioConfig, Channels};
 use vibraudio::devices::{Mic, Speakers, ThreadConfig};
 use vibraudio::ringbuffer::{Consumer, Producer, frame_ring_with};
@@ -118,7 +118,10 @@ pub(crate) struct RtWorkerHandle {
     pub param_tx: ParamSender,
     pub running: Arc<AtomicBool>,
     pub timer: Option<MediaClock>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub thread: Option<JoinHandle<()>>,
+    #[cfg(target_arch = "wasm32")]
+    pub thread: Option<lib_utils::runtime::tokio::task::JoinHandle<()>>,
 }
 
 impl RtWorkerHandle {
@@ -134,7 +137,11 @@ impl RtWorkerHandle {
             timer.stop();
         }
         if let Some(handle) = self.thread.take() {
+            #[cfg(not(target_arch = "wasm32"))]
             let _ = handle.join();
+
+            #[cfg(target_arch = "wasm32")]
+            let _ = handle.abort();
         }
     }
 }
@@ -219,6 +226,48 @@ pub(crate) fn spawn_rt_worker(
     let waiter = timer.create_waiter();
     let ch = channels.as_usize();
 
+    let thread = spawn_thread(
+        rt,
+        sample_rate,
+        channels,
+        frame_samples,
+        pool_slots,
+        metrics,
+        garbage_tx,
+        cmd_rx,
+        param_rx,
+        running_w,
+        waiter,
+        ch,
+    );
+
+    (
+        RtWorkerHandle {
+            cmd_tx,
+            param_tx,
+            running,
+            timer: Some(timer),
+            thread: Some(thread),
+        },
+        garbage_rx,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_thread(
+    mut rt: EngineRt<ControllerNode>,
+    sample_rate: u32,
+    channels: Channels,
+    frame_samples: usize,
+    pool_slots: usize,
+    metrics: Option<Arc<RunnerMetrics>>,
+    mut garbage_tx: Tx<DeviceGarbage>,
+    cmd_rx: MAsyncRx<mpmc::Array<RtCmd>>,
+    param_rx: crate::engine::ParamReceiver,
+    running_w: Arc<AtomicBool>,
+    waiter: crate::clock::ClockWaiter,
+    ch: usize,
+) -> JoinHandle<()> {
     let thread = thread::Builder::new()
         .name("voxy-media-rt".into())
         .spawn(move || {
@@ -261,17 +310,66 @@ pub(crate) fn spawn_rt_worker(
             }
         })
         .expect("failed to spawn voxy-media-rt thread");
+    thread
+}
 
-    (
-        RtWorkerHandle {
-            cmd_tx,
-            param_tx,
-            running,
-            timer: Some(timer),
-            thread: Some(thread),
-        },
-        garbage_rx,
-    )
+#[cfg(target_arch = "wasm32")]
+fn spawn_thread(
+    mut rt: EngineRt<ControllerNode>,
+    sample_rate: u32,
+    channels: Channels,
+    frame_samples: usize,
+    pool_slots: usize,
+    metrics: Option<Arc<RunnerMetrics>>,
+    mut garbage_tx: Tx<DeviceGarbage>,
+    cmd_rx: MAsyncRx<mpmc::Array<RtCmd>>,
+    param_rx: crate::engine::ParamReceiver,
+    running_w: Arc<AtomicBool>,
+    waiter: crate::clock::ClockWaiter,
+    ch: usize,
+) -> lib_utils::runtime::tokio::task::JoinHandle<()> {
+    use lib_utils::runtime::tokio;
+
+    let thread = tokio::task::spawn(async move {
+        let mut runner = AudioRunner::new(
+            FramePool::new(pool_slots, frame_samples),
+            sample_rate,
+            channels,
+            frame_samples,
+            16,
+            4,
+        )
+        .with_param_receiver(param_rx);
+        if let Some(m) = metrics {
+            runner = runner.with_metrics(m);
+        }
+
+        let mut mics: Vec<ActiveMic> = Vec::new();
+        let mut speakers_devs: Vec<DeviceSpeakers> = Vec::new();
+        let mut raw_in = vec![0.0_f32; frame_samples];
+        let mut ext_inputs: Vec<(TopicId, PcmFrame)> = Vec::with_capacity(8);
+
+        while running_w.load(Ordering::Relaxed) {
+            if !waiter.wait_for_tick_async().await {
+                break;
+            }
+
+            drain_cmds(&cmd_rx, &mut mics, &mut speakers_devs, &mut garbage_tx);
+
+            ext_inputs.clear();
+            for mic in &mut mics {
+                if let CaptureTake::Block { .. } = take_capture_block(&mut mic.rx, &mut raw_in, ch)
+                    && let Some(frame) = mic.capture.capture_slice(&raw_in)
+                {
+                    ext_inputs.push((mic.topic, frame));
+                }
+            }
+
+            rt.tick(&mut runner, &ext_inputs);
+        }
+    });
+
+    thread
 }
 
 /// Применяет команды control-потока. Заменённые и удалённые устройства не дропаются здесь,
@@ -327,13 +425,14 @@ pub(crate) fn drain_cmds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lib_utils::test::target_test;
     use vibraudio::ringbuffer::frame_ring_with;
 
     fn ring(frames: usize) -> (Producer<f32>, Consumer<f32>) {
         frame_ring_with::<f32>(frames, 1, 0.0).unwrap()
     }
 
-    #[test]
+    #[target_test]
     fn underrun_skips_the_tick_instead_of_inserting_silence() {
         let (mut tx, mut rx) = ring(4096);
         let mut out = vec![0.0f32; 960];
@@ -351,7 +450,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[target_test]
     fn backlog_is_bounded_so_latency_cannot_creep_up() {
         let (mut tx, mut rx) = ring(8192);
         let mut out = vec![0.0f32; 960];
@@ -382,7 +481,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[target_test]
     fn slower_capture_just_skips_ticks_without_growing_anything() {
         let (mut tx, mut rx) = ring(8192);
         let mut out = vec![0.0f32; 960];
@@ -417,7 +516,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn replaced_and_removed_devices_go_back_to_control_not_dropped_on_rt() {
         let (cmd_tx, cmd_rx) = mpmc::bounded_async::<RtCmd>(16);
         let (mut garbage_tx, mut garbage_rx) = spsc::channel::<DeviceGarbage>(16);

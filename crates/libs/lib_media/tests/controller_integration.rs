@@ -11,20 +11,21 @@ use lib_media::engine::{
 };
 use lib_protocol::Identity;
 use lib_utils::alloc::tracker::{CountingAllocator, measure_allocs};
+use lib_utils::test::target_test;
 use rustc_hash::FxHashMap;
 use vibraudio::core::Channels;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
-#[test]
+#[target_test]
 fn build_without_devices() {
     let mut controller = MediaController::new(MediaConfig::default()).expect("new must succeed");
     assert!(controller.schema().nodes.is_empty());
     controller.stop();
 }
 
-#[test]
+#[target_test]
 fn add_connect_disconnect_remove_roundtrip() {
     let mut controller = MediaController::new(MediaConfig::default()).unwrap();
     let rx = controller.schema_updates();
@@ -48,7 +49,7 @@ fn add_connect_disconnect_remove_roundtrip() {
     assert!(controller.schema().nodes.is_empty());
 }
 
-#[test]
+#[target_test]
 fn insert_between_rewires_graph() {
     let mut controller = MediaController::new(MediaConfig::default()).unwrap();
 
@@ -77,7 +78,7 @@ fn insert_between_rewires_graph() {
     assert_eq!(e1_node.input_topics, vec![e2_topic]);
 }
 
-#[test]
+#[target_test]
 fn bypass_node_reconnects_downstream_to_upstream() {
     let mut controller = MediaController::new(MediaConfig::default()).unwrap();
 
@@ -103,7 +104,7 @@ fn bypass_node_reconnects_downstream_to_upstream() {
     assert_eq!(e2_node.input_topics, vec![src_topic]);
 }
 
-#[test]
+#[target_test]
 fn edit_batch_and_set_param_work_atomically() {
     let mut controller = MediaController::new(MediaConfig::default()).unwrap();
 
@@ -131,7 +132,7 @@ fn edit_batch_and_set_param_work_atomically() {
         .expect("set_param ok");
 }
 
-#[test]
+#[target_test]
 fn hot_tick_zero_allocs_with_metrics() {
     const SR: u32 = 48_000;
     const FRAME_LEN: usize = 960;
@@ -201,7 +202,7 @@ fn hot_tick_zero_allocs_with_metrics() {
     }
 }
 
-#[test]
+#[target_test]
 fn sanity_counts_violations_not_panics() {
     let violations = Arc::new(AtomicU64::new(0));
     let mut node = ControllerNode::Sanity(SanityNode::new(Arc::clone(&violations), 1.0));
@@ -224,7 +225,7 @@ fn sanity_counts_violations_not_panics() {
     assert_eq!(violations.load(Ordering::Relaxed), 1);
 }
 
-#[test]
+#[target_test]
 fn preset_msgpack_roundtrip() {
     let preset = Preset {
         diff: SchemaSnapshot {

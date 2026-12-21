@@ -4,8 +4,8 @@ use crossfire::oneshot::oneshot;
 use lib_protocol::PermMask;
 use lib_protocol::ResumeHash;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::StateReader;
 use lib_transport::stream::Kind;
+use lib_utils::state::StateReader;
 
 use crate::channel::{ConnCmdTx, OrchCmdTx};
 use crate::command::{DisconnectReason, OrchestratorCommand, RegisterOutcome};
@@ -102,7 +102,7 @@ mod tests {
     use super::*;
     use crate::channel::{conn_channel, orchestrator_channel};
     use crate::testing::{MockRole, base_state, conn_id};
-    use lib_protocol::state::StateHandle;
+    use lib_utils::state::StateHandle;
 
     async fn register(client: &OrchestratorClient<MockRole>) -> Result<RegisterOutcome> {
         let (_writer, reader) = StateHandle::new(base_state()).split();

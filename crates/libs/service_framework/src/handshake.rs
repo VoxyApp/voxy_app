@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use lib_protocol::Envelope;
 use lib_protocol::handler::Handler;
-use lib_protocol::state::StateHandle;
 use lib_transport::StreamTransport;
 use lib_transport::quic::transport::QuicTransport;
 use lib_transport::stream::reset_code;
+use lib_utils::state::StateHandle;
 use tracing::{debug, error};
 
 use crate::channel::conn_channel;

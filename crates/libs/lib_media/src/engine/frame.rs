@@ -203,11 +203,11 @@ impl FramePool {
 
 #[cfg(test)]
 mod tests {
-    use lib_utils::alloc::tracker::measure_allocs;
+    use lib_utils::{alloc::tracker::measure_allocs, test::target_test};
 
     use super::*;
 
-    #[test]
+    #[target_test]
     fn produce_clone_drop_zero_allocs() {
         let mut pool = FramePool::new(4, 960);
 
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(pool.exhausted_count(), 0);
     }
 
-    #[test]
+    #[target_test]
     fn exhausted_pool_returns_none_and_recovers_after_drop() {
         let mut pool = FramePool::new(2, 480);
 
@@ -254,7 +254,7 @@ mod tests {
         drop(c);
     }
 
-    #[test]
+    #[target_test]
     fn slot_stays_busy_until_last_clone_drops() {
         let mut pool = FramePool::new(1, 256);
 
@@ -272,7 +272,7 @@ mod tests {
         assert!(pool.produce(256, |_| {}).is_some(), "slot must be free now");
     }
 
-    #[test]
+    #[target_test]
     fn slot_bit_isolation_across_neighbors() {
         let mut pool = FramePool::new(4, 128);
 
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(s3[0], 40.0);
     }
 
-    #[test]
+    #[target_test]
     fn produce_frame_sets_metadata_and_clamps_len() {
         let mut pool = FramePool::new(2, 480);
         let identity = Identity::default();
@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(frame.samples[0], -0.5);
     }
 
-    #[test]
+    #[target_test]
     fn multithreaded_fanout_releases_slot_back_to_pool() {
         let mut pool = FramePool::new(2, 512);
 
@@ -332,7 +332,7 @@ mod tests {
         assert_eq!(again[0], 0.5);
     }
 
-    #[test]
+    #[target_test]
     fn concurrent_clone_drops_never_leak_a_slot() {
         // Регресс: раньше два одновременных последних `drop` клонов оставляли слот занятым навсегда.
         const SLOTS: usize = 2;
@@ -380,7 +380,7 @@ mod tests {
         assert!(produced > 0);
     }
 
-    #[test]
+    #[target_test]
     fn lowest_free_slot_is_reused_without_exhaustion() {
         let mut pool = FramePool::new(3, 16);
         for i in 0..100 {
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(pool.exhausted_count(), 0);
     }
 
-    #[test]
+    #[target_test]
     fn many_slots_beyond_old_bitmask_limit_work() {
         let mut pool = FramePool::new(100, 8);
         let held: Vec<_> = (0..100).map(|_| pool.produce(8, |_| {}).unwrap()).collect();

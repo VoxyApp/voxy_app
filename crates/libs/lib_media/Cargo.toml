@@ -26,13 +26,12 @@ vibraudio = { workspace = true, features = ["serde"] }
 lib_protocol = { workspace = true, features = [
     "envelope",
     "commands",
-    "state",
     "handler",
 ] }
 lib_transport = { workspace = true, features = ["quic", "rustls_aws"] }
 lib_thread = { workspace = true }
 lib_bus = { workspace = true }
-lib_utils = { workspace = true }
+lib_utils = { workspace = true, features = ["state"] }
 
 # -- Tracing
 tracing = { workspace = true }
@@ -54,11 +53,10 @@ rmp-serde = { workspace = true }
 winapi = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, features = ["sync"] }
 vibravidio = { workspace = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-tokio_with_wasm = { workspace = true, features = ["sync"] }
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }

@@ -14,6 +14,7 @@ workspace = true
 [features]
 default = ["runtime"]
 runtime = ["dep:tokio", "dep:tokio_with_wasm"]
+state = ["runtime"]
 file = ["dep:tokio"]
 serde = ["dep:serde"]
 alloc-profiling = []
@@ -37,7 +38,12 @@ serde = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["sync"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-tokio_with_wasm = { workspace = true, optional = true, features = ["sync"] }
+tokio_with_wasm = { workspace = true, optional = true, features = [
+    "sync",
+    "time",
+    "rt",
+    "macros",
+] }
 web-time = "1"
 wasm_thread = { workspace = true }
 getrandom_04 = { package = "getrandom", version = "0.4", features = [

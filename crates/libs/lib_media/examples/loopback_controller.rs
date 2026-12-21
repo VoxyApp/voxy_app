@@ -12,8 +12,6 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> lib_media::Result<()> {
-    use std::sync::Arc;
-
     use lib_media::controller::{
         DeviceSelector, EffectSpec, GraphEdgeSpec, GraphNodeSpec, GraphSchema, MediaConfig,
         MediaController, NodeKindSpec,
@@ -24,6 +22,8 @@ fn main() -> lib_media::Result<()> {
     use lib_protocol::{Identity, Slot, Ssrc};
     use lib_transport::datagram::{DatagramSender, DatagramStats};
     use lib_transport::{DatagramTransport, Result as TransportResult};
+    use lib_utils::runtime::tokio;
+    use std::sync::Arc;
     use tokio::sync::{Mutex, mpsc};
 
     /// Простой in-memory `DatagramTransport` для локального тестирования `NetOut -> NetIn`.

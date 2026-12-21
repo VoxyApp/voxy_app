@@ -336,6 +336,7 @@ fn yuv_to_rgb(y: f32, u: f32, v: f32, c: YuvCoeffs) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use lib_protocol::{Slot, Ssrc};
+    use lib_utils::test::target_test;
 
     use super::*;
 
@@ -359,7 +360,7 @@ mod tests {
 
     // ---- VideoFormat / ColorSpace -------------------------------------
 
-    #[test]
+    #[target_test]
     fn format_roundtrip_core() {
         for vf in [
             VideoFormat::Rgba8,
@@ -373,14 +374,14 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn color_space_roundtrip_core() {
         for cs in [ColorSpace::Srgb, ColorSpace::Bt601, ColorSpace::Bt709] {
             assert_eq!(ColorSpace::from_core(cs.to_core()), cs);
         }
     }
 
-    #[test]
+    #[target_test]
     fn bytes_per_pixel_packed() {
         assert_eq!(VideoFormat::Rgba8.bytes_per_pixel(), 4);
         assert_eq!(VideoFormat::Bgra8.bytes_per_pixel(), 4);
@@ -388,13 +389,13 @@ mod tests {
         assert_eq!(VideoFormat::Yuyv.bytes_per_pixel(), 2);
     }
 
-    #[test]
+    #[target_test]
     fn bytes_per_pixel_planar() {
         assert_eq!(VideoFormat::Nv12.bytes_per_pixel(), 0);
         assert_eq!(VideoFormat::I420.bytes_per_pixel(), 0);
     }
 
-    #[test]
+    #[target_test]
     fn buffer_len_packed_1080p() {
         assert_eq!(
             VideoFormat::Rgba8.buffer_len(1080, 1920 * 4),
@@ -414,20 +415,20 @@ mod tests {
         );
     }
 
-    #[test]
+    #[target_test]
     fn buffer_len_planar_1080p() {
         let expected = 1920 * 1080 * 3 / 2;
         assert_eq!(VideoFormat::Nv12.buffer_len(1080, 1920), expected);
         assert_eq!(VideoFormat::I420.buffer_len(1080, 1920), expected);
     }
 
-    #[test]
+    #[target_test]
     fn buffer_len_with_stride_padding() {
         // V4L2 YUYV: bytesperline = 3872 (выравнивание), width*2 = 3844.
         assert_eq!(VideoFormat::Yuyv.buffer_len(1080, 3872), 3872 * 1080);
     }
 
-    #[test]
+    #[target_test]
     fn buffer_len_zero_dimensions() {
         assert_eq!(VideoFormat::Rgba8.buffer_len(0, 100), 0);
         assert_eq!(VideoFormat::Rgba8.buffer_len(100, 0), 0);
@@ -435,14 +436,14 @@ mod tests {
 
     // ---- VideoFrame accessors -----------------------------------------
 
-    #[test]
+    #[target_test]
     fn pixel_count_and_buffer_len() {
         let f = rgba_frame(vec![0u8; 64], 4, 4, 16);
         assert_eq!(f.pixel_count(), 16);
         assert_eq!(f.buffer_len(), 64);
     }
 
-    #[test]
+    #[target_test]
     fn as_rgba8_slice_only_for_rgba() {
         let rgba = rgba_frame(vec![0u8; 8], 2, 1, 8);
         assert!(rgba.as_rgba8_slice().is_some());
@@ -454,7 +455,7 @@ mod tests {
         assert!(bgra.as_rgba8_slice().is_none());
     }
 
-    #[test]
+    #[target_test]
     fn clone_shares_bytes_zero_copy() {
         let f = rgba_frame(vec![0u8; 1024], 16, 16, 64);
         let c = f.clone();
@@ -463,7 +464,7 @@ mod tests {
 
     // ---- to_rgba8 -----------------------------------------------------
 
-    #[test]
+    #[target_test]
     fn to_rgba8_rgba_direct_copy() {
         let data = vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
         let f = rgba_frame(data.clone(), 2, 2, 8);
@@ -472,7 +473,7 @@ mod tests {
         assert_eq!(&out, data.as_slice());
     }
 
-    #[test]
+    #[target_test]
     fn to_rgba8_rgba_stride_padding_ignored() {
         // width=2, stride=12 (2*4 + 4 pad per row)
         let data = vec![
@@ -485,7 +486,7 @@ mod tests {
         assert_eq!(&out[8..], &[9, 10, 11, 12, 13, 14, 15, 16]);
     }
 
-    #[test]
+    #[target_test]
     fn to_rgba8_bgra_swaps_r_b() {
         let f = VideoFrame {
             pixels: Bytes::from(vec![10u8, 20, 30, 40, 50, 60, 70, 80]),
@@ -504,7 +505,7 @@ mod tests {
         assert_eq!(&out[4..8], &[70, 60, 50, 255]);
     }
 
-    #[test]
+    #[target_test]
     fn to_rgba8_rgb_adds_alpha() {
         let f = VideoFrame {
             pixels: Bytes::from(vec![255u8, 128, 64, 10, 20, 30]),
@@ -523,7 +524,7 @@ mod tests {
         assert_eq!(&out[4..8], &[10, 20, 30, 255]);
     }
 
-    #[test]
+    #[target_test]
     fn to_rgba8_yuyv_gray() {
         // Y=128 U=128 V=128 → серый (R≈G≈B).
         let f = VideoFrame {
@@ -547,14 +548,14 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn to_rgba8_dst_too_small_returns_zero() {
         let f = rgba_frame(vec![0u8; 16], 2, 2, 8);
         let mut small = vec![0u8; 4];
         assert_eq!(f.to_rgba8(&mut small), 0);
     }
 
-    #[test]
+    #[target_test]
     fn to_rgba8_zero_dimensions_returns_zero() {
         let f = rgba_frame(Vec::new(), 0, 0, 0);
         let mut out = vec![0u8; 16];

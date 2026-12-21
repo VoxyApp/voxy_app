@@ -19,8 +19,8 @@ mod supervisor;
 use std::ops::{Deref, DerefMut};
 
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::StateReader;
 use lib_transport::quic::transport::QuicTransport;
+use lib_utils::state::StateReader;
 
 use crate::role::ServiceRole;
 use crate::stream::{ControlReader, ControlWriter};
@@ -50,7 +50,7 @@ impl<S: ServiceRole> Connection<S> {
         orchestrator: crate::client::OrchestratorClient<S>,
         cmd_rx: crate::channel::ConnCmdRx<S>,
         budget: crate::role::StreamBudget,
-        state: lib_protocol::state::StateWriter<S::State>,
+        state: lib_utils::state::StateWriter<S::State>,
         opened_streams: lib_transport::stream::opened::OpenedStreams,
         control: ControlParts,
     ) -> Self {

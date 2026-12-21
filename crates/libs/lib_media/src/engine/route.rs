@@ -471,10 +471,12 @@ impl RouteTable {
 
 #[cfg(test)]
 mod tests {
+    use lib_utils::test::target_test;
+
     use super::*;
     use crate::engine::bus::Subscription;
 
-    #[test]
+    #[target_test]
     fn normalize_removes_dead_topics_and_subscriptions() {
         let mut rt = RouteTable::new();
         let n1 = NodeId::from_u128(1);
@@ -494,7 +496,7 @@ mod tests {
         assert_eq!(rt.subs_of[&n2], vec![t1]);
     }
 
-    #[test]
+    #[target_test]
     fn is_acyclic_detects_direct_and_indirect_cycles() {
         let mut rt = RouteTable::new();
         let a = NodeId::from_u128(1);
@@ -511,7 +513,7 @@ mod tests {
         assert!(!rt.is_acyclic());
     }
 
-    #[test]
+    #[target_test]
     fn remove_node_cleans_outgoing_and_incoming_edges() {
         let mut rt = RouteTable::new();
         let a = NodeId::from_u128(1);
@@ -530,7 +532,7 @@ mod tests {
         assert!(rt.subs_of[&b].is_empty());
     }
 
-    #[test]
+    #[target_test]
     fn validate_detects_encryption_media_and_unexpected_input() {
         let mut rt = RouteTable::new();
         let net_in = NodeId::from_u128(1);

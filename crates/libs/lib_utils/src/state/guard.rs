@@ -1,3 +1,5 @@
+use crate::runtime::{MaybeSend, MaybeSync};
+
 use super::StateWriter;
 
 /// Guard, который откатывает `shadow` к последней закоммиченной версии,
@@ -13,12 +15,12 @@ use super::StateWriter;
 /// guard.commit();   // выставляет committed = true, drop не откатит
 /// // если f паникнул или commit не вызван — drop вызовет rollback
 /// ```
-pub struct ShadowGuard<'a, T: Clone + Send + Sync + 'static> {
+pub struct ShadowGuard<'a, T: Clone + MaybeSend + MaybeSync + 'static> {
     writer: &'a mut StateWriter<T>,
     committed: bool,
 }
 
-impl<'a, T: Clone + Send + Sync + 'static> ShadowGuard<'a, T> {
+impl<'a, T: Clone + MaybeSend + MaybeSync + 'static> ShadowGuard<'a, T> {
     pub fn new(writer: &'a mut StateWriter<T>) -> Self {
         Self {
             writer,
@@ -40,7 +42,7 @@ impl<'a, T: Clone + Send + Sync + 'static> ShadowGuard<'a, T> {
     }
 }
 
-impl<T: Clone + Send + Sync + 'static> Drop for ShadowGuard<'_, T> {
+impl<T: Clone + MaybeSend + MaybeSync + 'static> Drop for ShadowGuard<'_, T> {
     fn drop(&mut self) {
         if !self.committed {
             self.writer.rollback();

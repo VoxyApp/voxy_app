@@ -5,18 +5,17 @@
 //! Для отправки выгребает `EncodedPacket` из `spsc::Rx<EncodedPacket>` и шлёт через
 //! `DatagramSender::send_opus`.
 
-use std::time::Duration;
-
 use lib_protocol::Identity;
 use lib_transport::DatagramTransport;
 use lib_transport::datagram::{DatagramReceiver, DatagramSender, DatagramType};
+use lib_utils::runtime::tokio;
 use lib_utils::time::Instant;
 use rustc_hash::FxHashMap;
+use std::time::Duration;
 use tracing::warn;
 
 use crate::audio::{OPUS_FRAME_DURATION_MS, OPUS_SAMPLE_RATE};
 use crate::engine::spsc;
-use crate::runtime::tokio;
 
 use super::net::{EncodedPacket, NetPacket};
 
@@ -83,6 +82,7 @@ pub fn spawn_global_net<T: DatagramTransport + Clone + 'static>(
 
         // Периодический опрос исходящих SPSC (5 мс для 20 мс кадров без busy-loop).
         let mut flush = tokio::time::interval(Duration::from_millis(5));
+        #[cfg(not(target_arch = "wasm32"))]
         flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {

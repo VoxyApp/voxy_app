@@ -147,6 +147,7 @@ mod tests {
     use crate::engine::{AudioEngine, FramePool, SchemaError};
     use lib_protocol::Identity;
     use lib_utils::alloc::tracker::measure_allocs;
+    use lib_utils::test::target_test;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::ThreadId;
@@ -269,7 +270,7 @@ mod tests {
         d
     }
 
-    #[test]
+    #[target_test]
     fn nodes_and_route_reach_rt_in_one_consistent_step() {
         let (mut engine, mut rt) = builder().build_split(16, 8);
         engine.apply_draft(chain(&engine, 2.0)).unwrap();
@@ -292,7 +293,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn removed_nodes_are_dropped_on_the_control_thread_only() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let dropped = Arc::new(AtomicUsize::new(0));
@@ -338,7 +339,7 @@ mod tests {
         assert_eq!(rt.garbage_overflow(), 0);
     }
 
-    #[test]
+    #[target_test]
     fn full_queue_rejects_commit_without_touching_the_working_graph() {
         let (mut engine, mut rt) = builder().build_split(2, 8);
 
@@ -361,7 +362,7 @@ mod tests {
         assert!(rt.route().topic_of.contains_key(&SRC));
     }
 
-    #[test]
+    #[target_test]
     fn steady_state_rt_tick_is_allocation_free() {
         let (mut engine, mut rt) = builder().build_split(16, 8);
         engine.apply_draft(chain(&engine, 2.0)).unwrap();
@@ -401,7 +402,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn live_edits_while_rt_ticks_keep_working_and_release_everything_on_control() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let dropped = Arc::new(AtomicUsize::new(0));

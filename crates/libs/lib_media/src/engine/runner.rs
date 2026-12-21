@@ -437,6 +437,7 @@ impl AudioRunner {
 mod tests {
     use lib_protocol::{Identity, Slot, Ssrc};
     use lib_utils::alloc::tracker::measure_allocs;
+    use lib_utils::test::target_test;
 
     use super::*;
     use crate::engine::bus::Subscription;
@@ -492,7 +493,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn tick_processes_chain_with_zero_allocs() {
         const SR: u32 = 48_000;
         const FRAME_LEN: usize = 960;
@@ -551,7 +552,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn output_frames_carry_the_node_identity_from_the_route() {
         let src = NodeId::from_u128(1);
         let gain = NodeId::from_u128(2);
@@ -586,7 +587,7 @@ mod tests {
         assert_eq!(runner.frame(&rt, t_gain).unwrap().identity, gain_identity);
     }
 
-    #[test]
+    #[target_test]
     fn tick_does_not_pin_input_frames_after_the_last_node_ran() {
         // Регресс: `inputs_buf` держал клоны входов последнего узла между тиками, и пул
         // внешних кадров на 2 слота исчерпывался, как только узлов в графе не оставалось.
@@ -681,7 +682,7 @@ mod tests {
         topic_frames
     }
 
-    #[test]
+    #[target_test]
     fn exec_plan_matches_interpreted_bit_exact() {
         const SR: u32 = 48_000;
         const FRAME_LEN: usize = 64;

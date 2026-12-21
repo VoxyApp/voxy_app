@@ -120,10 +120,12 @@ impl<T> Rx<T> {
 
 #[cfg(test)]
 mod tests {
+    use lib_utils::test::target_test;
+
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    #[test]
+    #[target_test]
     fn push_pop_fifo_and_full_returns_item() {
         let (mut tx, mut rx) = channel::<u32>(4);
         assert_eq!(tx.capacity(), 4);
@@ -139,7 +141,7 @@ mod tests {
         assert_eq!(tx.free_slots(), 4);
     }
 
-    #[test]
+    #[target_test]
     fn wraps_around_many_times() {
         let (mut tx, mut rx) = channel::<usize>(8);
         let (mut w, mut r) = (0usize, 0usize);
@@ -164,7 +166,7 @@ mod tests {
         assert_eq!(r, w);
     }
 
-    #[test]
+    #[target_test]
     fn drop_releases_unread_items() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         struct D;
@@ -181,7 +183,7 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 2);
     }
 
-    #[test]
+    #[target_test]
     fn threads_preserve_order() {
         let (mut tx, mut rx) = channel::<u64>(64);
         const N: u64 = 100_000;

@@ -6,24 +6,30 @@
 //! PNG сохраняется дополнительно — JPEG теряет качество и цвет,
 //! а при отладке YUV→RGB конверсии нужен lossless-формат.
 
-use lib_media::clock::MediaClock;
-use lib_media::vibravidio::core::{OwnedFrame, PixelFormat, VideoConfig};
-use lib_media::vibravidio::devices::Camera;
-use lib_media::vibravidio::ringbuffer;
-use lib_media::video::kind::VideoBus;
-use lib_media::video::source::VideoSource;
-use lib_protocol::{Identity, Slot, Ssrc};
-use lib_thread::Priority;
-use lib_utils::time::Duration;
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    panic!("Native audio bus example is not supported on wasm32");
+}
 
-const RING: usize = 4;
-
-/// V4L2 после VIDIOC_STREAMON отдаёт первый осмысленный кадр через
-/// 200-500 ms (экспозиция, sensor warm-up). За это время frames идут,
-/// но subscriber'а ещё нет — он получит только свежие кадры.
-const WARMUP: Duration = Duration::from_secs(1);
-
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use lib_media::clock::MediaClock;
+    use lib_media::vibravidio::core::{OwnedFrame, PixelFormat, VideoConfig};
+    use lib_media::vibravidio::devices::Camera;
+    use lib_media::vibravidio::ringbuffer;
+    use lib_media::video::kind::VideoBus;
+    use lib_media::video::source::VideoSource;
+    use lib_protocol::{Identity, Slot, Ssrc};
+    use lib_thread::Priority;
+    use lib_utils::time::Duration;
+
+    const RING: usize = 4;
+
+    /// V4L2 после VIDIOC_STREAMON отдаёт первый осмысленный кадр через
+    /// 200-500 ms (экспозиция, sensor warm-up). За это время frames идут,
+    /// но subscriber'а ещё нет — он получит только свежие кадры.
+    const WARMUP: Duration = Duration::from_secs(1);
+
     tracing_subscriber::fmt()
         .with_env_filter("info,lib_media=debug,vibravidio=debug")
         .init();

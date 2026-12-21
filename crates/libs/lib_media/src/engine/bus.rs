@@ -180,15 +180,17 @@ impl Subscription {
 
 #[cfg(test)]
 mod tests {
+    use lib_utils::test::target_test;
+
     use super::*;
 
-    #[test]
+    #[target_test]
     fn id_sizes_and_copy_semantics() {
         assert_eq!(std::mem::size_of::<TopicId>(), 16);
         assert_eq!(std::mem::size_of::<NodeId>(), 16);
     }
 
-    #[test]
+    #[target_test]
     fn audio_and_command_defaults_match_plan() {
         let sub = NodeId::from_u128(1);
         let topic = TopicId::from_u128(2);
@@ -204,7 +206,7 @@ mod tests {
         assert_eq!(cmd.resolved_topic(), Some(topic));
     }
 
-    #[test]
+    #[target_test]
     fn resolve_created_target() {
         let sub = NodeId::from_u128(10);
         let created = [TopicId::from_u128(100), TopicId::from_u128(200)];

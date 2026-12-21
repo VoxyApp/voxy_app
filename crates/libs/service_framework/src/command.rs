@@ -4,8 +4,8 @@ use crossfire::oneshot::TxOneshot;
 use lib_protocol::PermMask;
 use lib_protocol::ResumeHash;
 use lib_protocol::identifiers::{ConnectionId, StreamId};
-use lib_protocol::state::StateReader;
 use lib_transport::stream::Kind;
+use lib_utils::state::StateReader;
 
 use crate::channel::ConnCmdTx;
 use crate::error::Error;

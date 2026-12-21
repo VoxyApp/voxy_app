@@ -15,10 +15,10 @@ use lib_protocol::ResumeHash;
 use lib_protocol::bytes::Bytes;
 use lib_protocol::envelope::EnvelopePayload;
 use lib_protocol::identifiers::{ConnectionId, StreamId, UserId};
-use lib_protocol::state::StateReader;
 use lib_transport::StreamTransport;
 use lib_transport::stream::Kind;
 use lib_transport::stream::opened::OpenedStreams;
+use lib_utils::state::StateReader;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::channel::StreamEventRx;

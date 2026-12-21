@@ -94,7 +94,7 @@ pub async fn run_audio<T: StreamTransport + DatagramTransport + Clone>(
     let audio_bus: AudioBusHandler = AudioBus::spawn();
 
     let mic_identity = Identity(Ssrc(1001), Slot(0));
-    let mic_publisher = audio_bus.add_publisher(mic_identity)?;
+    let mic_publisher = audio_bus.add_publisher_async(mic_identity).await?;
 
     let mic_source = MicSource::new(
         mic_identity,
@@ -105,7 +105,9 @@ pub async fn run_audio<T: StreamTransport + DatagramTransport + Clone>(
     .spawn();
 
     let net_out_identity = Identity(Ssrc(4001), Slot(0));
-    let net_sender_subscriber = audio_bus.add_subscriber(mic_identity, net_out_identity)?;
+    let net_sender_subscriber = audio_bus
+        .add_subscriber_async(mic_identity, net_out_identity)
+        .await?;
 
     let net_sender = NetworkSender::new(
         net_out_identity,
@@ -117,7 +119,7 @@ pub async fn run_audio<T: StreamTransport + DatagramTransport + Clone>(
     .spawn();
 
     let net_identity = Identity(Ssrc(2001), Slot(0));
-    let net_publisher = audio_bus.add_publisher(net_identity)?;
+    let net_publisher = audio_bus.add_publisher_async(net_identity).await?;
     let net_receiver = NetReceiver::<1920>::spawn(net_identity, net_publisher);
 
     let net_source = NetSource::new(Datagram::new(transport.clone()))
@@ -127,7 +129,9 @@ pub async fn run_audio<T: StreamTransport + DatagramTransport + Clone>(
     let mixer_identity = Identity(Ssrc(3001), Slot(0)).with_slot(Slot(0));
     let (mixer_writer, mixer_reader) = audio_rb::create_pair::<TRACK_BUFFER_SIZE, f32>();
 
-    let mixer_subscriber = audio_bus.add_subscriber(net_identity, mixer_identity)?;
+    let mixer_subscriber = audio_bus
+        .add_subscriber_async(net_identity, mixer_identity)
+        .await?;
     let mixer = MixerReceiver::new(mixer_identity, mixer_writer, mixer_subscriber).spawn();
 
     let speakers_sink = SpeakersSink::new(audio_timer.create_waiter(), speakers_writer)
@@ -142,14 +146,18 @@ pub async fn run_audio<T: StreamTransport + DatagramTransport + Clone>(
     let audio_logger_net = AudioLogger::new(
         audio_logger_id.with_slot(Slot(0)),
         "net",
-        audio_bus.add_subscriber(net_identity, audio_logger_id.with_slot(Slot(0)))?,
+        audio_bus
+            .add_subscriber_async(net_identity, audio_logger_id.with_slot(Slot(0)))
+            .await?,
     )
     .spawn();
 
     let audio_logger_mic = AudioLogger::new(
         audio_logger_id.with_slot(Slot(1)),
         "mic",
-        audio_bus.add_subscriber(mic_identity, audio_logger_id.with_slot(Slot(1)))?,
+        audio_bus
+            .add_subscriber_async(mic_identity, audio_logger_id.with_slot(Slot(1)))
+            .await?,
     )
     .spawn();
 

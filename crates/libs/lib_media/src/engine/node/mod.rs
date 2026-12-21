@@ -79,6 +79,7 @@ mod tests {
     use crate::engine::frame::{FramePool, PcmFrame};
     use crate::engine::kind::AudioPcmKind;
     use lib_protocol::{Slot, Ssrc};
+    use lib_utils::test::target_test;
     use rustc_hash::FxHashMap;
 
     const PARAM_GAIN: ParamId = ParamId(0);
@@ -147,7 +148,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn gain_node_scales_and_preserves_out_identity() {
         let mut pool = FramePool::new(4, 4);
         let in_id = Identity(Ssrc(1), Slot(0));
@@ -180,7 +181,7 @@ mod tests {
         assert_eq!(&out_frame.samples[..], &[0.125, -0.25, 0.25, 0.5]);
     }
 
-    #[test]
+    #[target_test]
     fn mix_node_sums_partial_inputs_and_limits() {
         let mut pool = FramePool::new(4, 4);
         let id_a = Identity(Ssrc(10), Slot(0));

@@ -154,7 +154,7 @@ mod tests {
     use super::*;
     use crate::engine::{PcmFrame, frame::FramePool};
     use lib_protocol::{Identity, Slot, Ssrc};
-    use lib_utils::alloc::tracker::measure_allocs;
+    use lib_utils::{alloc::tracker::measure_allocs, test::target_test};
 
     fn make_frame(pool: &mut FramePool, len: usize, val: f32) -> PcmFrame {
         pool.produce_frame(
@@ -177,7 +177,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn loop_node_sets_all_960_samples_to_one() {
         const LEN: usize = 960;
 
@@ -210,7 +210,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[target_test]
     fn loop_node_stops_early_on_condition() {
         const LEN: usize = 64;
 
@@ -241,7 +241,7 @@ mod tests {
         assert!(out.iter().all(|&v| (v - 0.125).abs() < f32::EPSILON));
     }
 
-    #[test]
+    #[target_test]
     fn loop_node_process_zero_allocs_after_prepare() {
         const LEN: usize = 960;
 
@@ -280,7 +280,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[target_test]
     fn stereo_prepare_sizes_scratch_to_one_frame_and_process_never_reallocates() {
         const LEN: usize = 960 * 2; // 20 мс стерео: frame_samples уже включает каналы
 

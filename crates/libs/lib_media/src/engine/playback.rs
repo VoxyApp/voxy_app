@@ -79,9 +79,10 @@ mod tests {
     use super::*;
     use crate::engine::frame::FramePool;
     use lib_protocol::{Identity, Slot, Ssrc};
+    use lib_utils::test::target_test;
     use vibraudio::core::Channels;
 
-    #[test]
+    #[target_test]
     fn playback_renders_frame_and_fills_silence_on_underrun() {
         let mut pool = FramePool::new(2, 4);
         let frame = pool
@@ -109,7 +110,7 @@ mod tests {
         assert_eq!(sink.underruns(), 1);
     }
 
-    #[test]
+    #[target_test]
     fn declick_fades_out_on_underrun_and_fades_in_on_resume() {
         let mut pool = FramePool::new(4, 64);
         let id = Identity(Ssrc(1), Slot(0));
@@ -149,7 +150,7 @@ mod tests {
         assert!(out[..32].windows(2).all(|w| w[1] >= w[0]));
     }
 
-    #[test]
+    #[target_test]
     fn plain_sink_keeps_hard_silence_behavior() {
         let mut sink = PlaybackSink::new();
         let mut out = [1.0f32; 8];

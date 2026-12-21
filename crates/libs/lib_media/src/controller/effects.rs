@@ -521,12 +521,13 @@ impl Node<AudioPcmKind> for ControllerNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lib_utils::test::target_test;
     use std::sync::atomic::AtomicBool;
     use vibraudio::ringbuffer::{Consumer, frame_ring_with};
 
     /// Регресс: подмена `Producer` во время записи не должна приводить к use-after-free
     /// и порче данных — каждый потребитель видит строго возрастающие значения.
-    #[test]
+    #[target_test]
     fn swap_while_rt_writes_never_corrupts_frames() {
         let ring = RingOut::new();
         let stop = Arc::new(AtomicBool::new(false));
@@ -568,7 +569,7 @@ mod tests {
         assert!(seen > 0, "RT должен был успеть записать кадры");
     }
 
-    #[test]
+    #[target_test]
     fn swap_none_silences_and_swap_some_restores() {
         let ring = RingOut::new();
         let (tx, mut rx) = frame_ring_with::<f32>(16, 1, 0.0).unwrap();

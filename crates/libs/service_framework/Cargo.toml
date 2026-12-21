@@ -21,13 +21,14 @@ workspace = true
 
 [dependencies]
 lib_models = { workspace = true, optional = true }
-lib_auth     = { workspace = true }
-lib_protocol = { workspace = true, features = ["state"] }
-lib_transport     = { workspace = true, features = ["server"] }
+lib_auth = { workspace = true }
+lib_protocol = { workspace = true }
+lib_utils = { workspace = true, features = ["state"] }
+lib_transport = { workspace = true, features = ["server"] }
 
-crossfire    = { workspace = true }
-serde        = { workspace = true }
-tracing      = { workspace = true }
-thiserror    = { workspace = true }
-rustc-hash   = { workspace = true }
-tokio        = { workspace = true, features = ["sync", "macros", "time", "rt"] }
+crossfire = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+rustc-hash = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros", "time", "rt"] }

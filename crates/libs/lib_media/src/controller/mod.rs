@@ -13,9 +13,9 @@ pub mod test_session;
 use std::sync::Arc;
 
 use lib_protocol::{Identity, Slot, Ssrc};
+use lib_utils::runtime::tokio::sync::watch;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
 use vibraudio::DeviceInfo;
 use vibraudio::core::Channels;
 

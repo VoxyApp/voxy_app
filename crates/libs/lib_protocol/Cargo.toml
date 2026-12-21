@@ -9,7 +9,7 @@ readme.workspace = true
 repository.workspace = true
 
 [features]
-default = ["codec", "identifiers", "types", "envelope", "state", "commands"]
+default = ["codec", "identifiers", "types", "envelope", "commands"]
 envelope = ["dep:chrono", "identifiers", "types", "commands"]
 types = ["dep:chrono", "identifiers", "perm_mask"]
 identifiers = ["dep:uuid", "dep:paste"]
@@ -18,7 +18,6 @@ codec = ["dep:rmp-serde"]
 perm_mask = ["dep:uuid"]
 scylla = ["dep:scylla", "dep:charybdis", "dep:paste"]
 handler = ["envelope", "identifiers", "codec"]
-state = ["dep:tokio", "dep:tokio_with_wasm"]
 
 [lints]
 workspace = true
@@ -56,13 +55,6 @@ async-trait = { workspace = true }
 
 # -- Other
 thiserror = { workspace = true }
-
-#-- Async
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { workspace = true, optional = true, features = ["sync"] }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-tokio_with_wasm = { workspace = true, optional = true, features = ["sync"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

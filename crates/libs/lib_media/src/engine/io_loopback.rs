@@ -117,6 +117,7 @@ impl AudioIoPipeline {
 mod tests {
     use lib_protocol::{Identity, Slot, Ssrc};
     use lib_utils::alloc::tracker::measure_allocs;
+    use lib_utils::test::target_test;
 
     use super::*;
     use crate::engine::bus::Subscription;
@@ -153,7 +154,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[target_test]
     fn loopback_pipeline_processes_and_zero_allocs_after_prepare() {
         const SR: u32 = 48_000;
         const LEN: usize = 960;
@@ -224,7 +225,7 @@ mod tests {
         assert_eq!(playback.rendered_frames(), 501);
     }
 
-    #[test]
+    #[target_test]
     fn loopback_pipeline_records_underrun_when_runner_pool_exhausted() {
         const SR: u32 = 48_000;
         const LEN: usize = 64;
