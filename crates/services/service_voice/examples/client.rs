@@ -87,7 +87,7 @@ pub async fn main() -> Result<()> {
     let net_out_identity0 = Identity(Ssrc(4001), Slot(0));
     let _net_sender_handle = NetworkSender::new(
         net_out_identity0,
-        Datagram::new(connection.clone()).with_opus(net_out_identity0.slot()),
+        Datagram::new(connection.clone()).with_opus(net_out_identity0),
         OpusEncoder::music_optimized()?,
         bus.add_subscriber(mic_identity, net_out_identity0)?,
         Channels::Stereo,

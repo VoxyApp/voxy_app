@@ -96,10 +96,10 @@ pub fn spawn_global_net<T: DatagramTransport + Clone + 'static>(
                             in_routes.remove(&identity);
                         }
                         GlobalNetCmd::RegisterOut { identity, rx } => {
-                            // Гарантируем, что слот зарегистрирован в DatagramSender,
-                            // иначе send_opus вернёт Error::SlotNotFound.
-                            sender.add_slot(
-                                identity.slot(),
+                            // Поток регистрируется по полной `Identity` (ssrc + slot): состояние
+                            // seq/timestamp у разных плагинов с одинаковым слотом независимо.
+                            sender.add_stream(
+                                identity,
                                 OPUS_SAMPLE_RATE as u32,
                                 OPUS_FRAME_DURATION_MS as u32,
                             );
@@ -107,7 +107,7 @@ pub fn spawn_global_net<T: DatagramTransport + Clone + 'static>(
                         }
                         GlobalNetCmd::UnregisterOut(identity) => {
                             out_routes.remove(&identity);
-                            sender.remove_slot(identity.slot());
+                            sender.remove_stream(identity);
                         }
                         GlobalNetCmd::Stop => break,
                     }
@@ -133,7 +133,9 @@ pub fn spawn_global_net<T: DatagramTransport + Clone + 'static>(
                 _ = flush.tick() => {
                     for rx in out_routes.values_mut() {
                         while let Some(pkt) = rx.try_pop() {
-                            if let Err(e) = sender.send_opus(pkt.as_slice(), pkt.identity).await {
+                            if let Err(e) = sender
+                                .send_opus_at(pkt.as_slice(), pkt.identity, pkt.media_position)
+                                .await {
                                 warn!("GlobalNet: failed to send packet: {e}");
                             }
                         }

@@ -87,7 +87,8 @@ mod tests {
     use bytes::{Bytes, BytesMut};
     use lib_protocol::{Identity, Ssrc};
 
-    use crate::datagram::{DatagramFlags, DatagramType, ReceivedDatagram, Slot};
+    use crate::datagram::{DatagramFlags, DatagramType, ReceivedDatagram};
+    use lib_protocol::Slot;
 
     use super::*;
 

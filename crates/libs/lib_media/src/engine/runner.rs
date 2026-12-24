@@ -375,10 +375,14 @@ impl AudioRunner {
                 }
             }
 
+            // Позиция в медиапотоке наследуется от основного входа: обработка не меняет время
+            // кадра (иначе пропуски захвата/DTX терялись бы). У источников без входов — счётчик тиков.
+            let media_ts = self.inputs_buf.first().map_or(timestamp, |f| f.timestamp);
+
             let ctx = AudioProcessCtx {
                 sample_rate: self.sample_rate,
                 channels: self.channels,
-                timestamp,
+                timestamp: media_ts,
                 seq,
                 out_identity: step.out_identity,
             };
@@ -399,7 +403,7 @@ impl AudioRunner {
                     }
                     continue;
                 };
-                frame.timestamp = timestamp;
+                frame.timestamp = media_ts;
                 frame.seq = seq;
                 self.topic_slots[out_slot] = Some(frame);
             } else {
@@ -422,7 +426,14 @@ impl AudioRunner {
         }
 
         self.seq = self.seq.wrapping_add(1);
-        self.timestamp = self.timestamp.wrapping_add(self.frame_samples as u64);
+        self.timestamp = self
+            .timestamp
+            .wrapping_add((self.frame_samples / self.channels.as_usize().max(1)) as u64);
+    }
+
+    /// Позиция тик-счётчика (отсчётов на канал): таймстамп для источников без входов.
+    pub fn tick_position(&self) -> u64 {
+        self.timestamp
     }
 
     /// Возвращает кадр, опубликованный в `topic` на последнем тике.
@@ -777,5 +788,52 @@ mod tests {
                 assert_eq!(c.to_bits(), e.to_bits(), "bit mismatch on topic {tp}");
             }
         }
+    }
+
+    #[target_test]
+    fn node_outputs_inherit_the_media_position_of_their_input() {
+        let src = NodeId::from_u128(1);
+        let gain = NodeId::from_u128(2);
+        let t_src = TopicId::from_u128(10);
+        let t_gain = TopicId::from_u128(20);
+
+        let mut rt = RouteTable::new();
+        rt.register_node_with_ports(src, Some(t_src), Some(PortSpec::PCM_PLAIN), &[]);
+        rt.register_node_with_ports(
+            gain,
+            Some(t_gain),
+            Some(PortSpec::PCM_PLAIN),
+            &[PortSpec::PCM_PLAIN],
+        );
+        rt.add_subscription(Subscription::audio(gain, t_src));
+        rt.validate().unwrap();
+
+        let mut nodes = FxHashMap::default();
+        nodes.insert(gain, TestNode::Gain { factor: 1.0 });
+
+        let mut input_pool = FramePool::new(2, 64);
+        let mut runner = AudioRunner::new(FramePool::new(4, 64), 48_000, Channels::Mono, 64, 4, 4);
+
+        // Источник отдаёт кадр с позицией 123_456, тик раннера при этом другой: выход обработки
+        // обязан сохранить позицию источника, а не подставлять номер тика.
+        let mut f = input_pool
+            .produce_frame(64, 48_000, Channels::Mono, Identity::default(), |b| {
+                b.fill(0.5)
+            })
+            .unwrap();
+        f.timestamp = 123_456;
+        runner.tick(&rt, &mut nodes, &[(t_src, f)]);
+        assert_eq!(runner.frame(&rt, t_gain).unwrap().timestamp, 123_456);
+    }
+
+    #[target_test]
+    fn tick_position_advances_in_frames_per_channel() {
+        let mut stereo =
+            AudioRunner::new(FramePool::new(4, 128), 48_000, Channels::Stereo, 128, 4, 4);
+        let rt = RouteTable::new();
+        let mut nodes: FxHashMap<NodeId, TestNode> = FxHashMap::default();
+        stereo.tick(&rt, &mut nodes, &[]);
+        stereo.tick(&rt, &mut nodes, &[]);
+        assert_eq!(stereo.tick_position(), 128); // 2 тика × 64 кадра (128 интерлив-сэмплов / 2)
     }
 }

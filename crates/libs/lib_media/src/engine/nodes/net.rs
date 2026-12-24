@@ -39,8 +39,9 @@ pub struct NetPacket {
 #[derive(Clone)]
 pub struct EncodedPacket {
     pub identity: Identity,
-    pub timestamp: u32,
-    pub seq: u32,
+    /// Позиция первого отсчёта пакета в медиапотоке (отсчётов на канал от начала потока).
+    /// RTP-таймстамп и номер пакета назначает транспорт (`DatagramSender::send_opus_at`).
+    pub media_position: u64,
     pub len: usize,
     pub data: [u8; OPUS_MAX_PACKET_SIZE],
 }
@@ -168,8 +169,6 @@ pub struct NetOutNode {
     one_to_two: ChannelConverter,
     two_to_one: ChannelConverter,
     conv_buf: Box<[f32]>,
-    seq: u32,
-    timestamp: u32,
     dropped_packets: u64,
 }
 
@@ -188,8 +187,6 @@ impl NetOutNode {
             one_to_two: ChannelConverter::new(Channels::Mono, Channels::Stereo),
             two_to_one: ChannelConverter::new(Channels::Stereo, Channels::Mono),
             conv_buf: Box::new([]),
-            seq: 0,
-            timestamp: 0,
             dropped_packets: 0,
         }
     }
@@ -245,8 +242,7 @@ impl Node<AudioPcmKind> for NetOutNode {
 
         let mut pkt = EncodedPacket {
             identity: self.identity,
-            timestamp: self.timestamp,
-            seq: self.seq,
+            media_position: frame.timestamp,
             len: 0,
             data: [0u8; OPUS_MAX_PACKET_SIZE],
         };
@@ -256,12 +252,89 @@ impl Node<AudioPcmKind> for NetOutNode {
         };
         pkt.len = encoded_len;
 
-        let ch = self.target_channels.as_usize().max(1);
-        self.seq = self.seq.wrapping_add(1);
-        self.timestamp = self.timestamp.wrapping_add((pcm.len() / ch) as u32);
-
         if self.tx.try_push(pkt).is_err() {
             self.dropped_packets = self.dropped_packets.saturating_add(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::FramePool;
+    use crate::engine::node::{AudioPrepareCtx, AudioProcessCtx, Node};
+    use lib_protocol::{Slot, Ssrc};
+    use lib_utils::test::target_test;
+
+    const FRAME: usize = 960;
+
+    fn tone(pool: &mut FramePool, id: Identity, position: u64) -> PcmFrame {
+        let mut f = pool
+            .produce_frame(FRAME, OPUS_SAMPLE_RATE as u32, Channels::Mono, id, |b| {
+                for (i, s) in b.iter_mut().enumerate() {
+                    *s = 0.3 * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 48_000.0).sin();
+                }
+            })
+            .unwrap();
+        f.timestamp = position;
+        f
+    }
+
+    fn ctx(id: Identity) -> AudioProcessCtx {
+        AudioProcessCtx {
+            sample_rate: OPUS_SAMPLE_RATE as u32,
+            channels: Channels::Mono,
+            timestamp: 0,
+            seq: 0,
+            out_identity: id,
+        }
+    }
+
+    #[target_test]
+    fn packet_carries_the_media_position_of_its_frame() {
+        let id = Identity(Ssrc(9), Slot(0));
+        let (tx, mut rx) = net_out_channel(16);
+        let encoder = OpusEncoder::voice_optimized().unwrap();
+        let mut node = NetOutNode::new(id, tx, encoder, Channels::Mono);
+        node.prepare(&AudioPrepareCtx {
+            sample_rate: OPUS_SAMPLE_RATE as u32,
+            channels: Channels::Mono,
+            frame_samples: FRAME,
+        });
+
+        let mut pool = FramePool::new(4, FRAME);
+        // Кадры 0, 1 и сразу 4: два кадра захвата выпали (сброс/пропуск), время при этом прошло.
+        for position in [0u64, 960, 960 * 4] {
+            let f = tone(&mut pool, id, position);
+            node.process(&ctx(id), std::slice::from_ref(&f), &mut []);
+        }
+
+        let positions: Vec<u64> = std::iter::from_fn(|| rx.try_pop())
+            .map(|p| p.media_position)
+            .collect();
+        assert_eq!(positions, [0, 960, 3840]);
+    }
+
+    #[target_test]
+    fn packet_position_follows_the_frame_not_the_call_count() {
+        let id = Identity(Ssrc(9), Slot(0));
+        let (tx, mut rx) = net_out_channel(16);
+        let encoder = OpusEncoder::voice_optimized().unwrap();
+        let mut node = NetOutNode::new(id, tx, encoder, Channels::Mono);
+        node.prepare(&AudioPrepareCtx {
+            sample_rate: OPUS_SAMPLE_RATE as u32,
+            channels: Channels::Mono,
+            frame_samples: FRAME,
+        });
+        let mut pool = FramePool::new(4, FRAME);
+        let f = tone(&mut pool, id, 48_000);
+        for _ in 0..3 {
+            node.process(&ctx(id), std::slice::from_ref(&f), &mut []);
+        }
+        // Три вызова с одним и тем же кадром: позиция берётся из кадра, а не накапливается узлом.
+        let positions: Vec<u64> = std::iter::from_fn(|| rx.try_pop())
+            .map(|p| p.media_position)
+            .collect();
+        assert_eq!(positions, [48_000, 48_000, 48_000]);
     }
 }

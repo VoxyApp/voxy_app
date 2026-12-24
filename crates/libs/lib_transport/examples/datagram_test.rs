@@ -137,8 +137,8 @@ async fn client() -> Result<()> {
 
     let slot = Slot(1);
     let mut datagram = Datagram::new(transport)
-        .with_opus(slot)
-        .with_codec(Slot(0), 10, 10);
+        .with_opus(Identity(SSRC_CLIENT, slot))
+        .with_codec(Identity(SSRC_CLIENT, Slot(0)), 10, 10);
 
     // Генерируем тестовый звук (синусоида 440Hz)
     let test_audio = generate_test_audio();

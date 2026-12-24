@@ -111,7 +111,7 @@ pub async fn run_audio<T: StreamTransport + DatagramTransport + Clone>(
 
     let net_sender = NetworkSender::new(
         net_out_identity,
-        Datagram::new(transport.clone()).with_opus(net_out_identity.slot()),
+        Datagram::new(transport.clone()).with_opus(net_out_identity),
         OpusEncoder::music_optimized()?,
         net_sender_subscriber,
         Channels::Stereo,

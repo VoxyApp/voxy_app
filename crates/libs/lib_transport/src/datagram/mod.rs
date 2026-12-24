@@ -1,6 +1,6 @@
 use crate::Result;
 use crate::traits::DatagramTransport;
-use lib_protocol::{Identity, Slot};
+use lib_protocol::Identity;
 use lib_utils::time::Duration;
 use std::sync::Arc;
 
@@ -54,35 +54,43 @@ impl<T: DatagramTransport + Clone> Datagram<T> {
         (self.sender, self.receiver)
     }
 
+    /// Регистрирует исходящий поток `identity` (ключ — полная `Identity`, а не только слот).
     #[inline(always)]
-    pub fn with_codec(mut self, slot: Slot, clock_rate: u32, packet_interval_ms: u32) -> Self {
-        self.sender.add_slot(slot, clock_rate, packet_interval_ms);
+    pub fn with_codec(
+        mut self,
+        identity: Identity,
+        clock_rate: u32,
+        packet_interval_ms: u32,
+    ) -> Self {
+        self.sender
+            .add_stream(identity, clock_rate, packet_interval_ms);
         self
     }
 
     #[inline(always)]
-    pub fn with_opus(self, slot: Slot) -> Self {
-        self.with_codec(slot, 48_000, 20)
+    pub fn with_opus(self, identity: Identity) -> Self {
+        self.with_codec(identity, 48_000, 20)
     }
 
     #[inline(always)]
-    pub fn add_slot(&mut self, slot: Slot, clock_rate: u32, packet_interval_ms: u32) {
-        self.sender.add_slot(slot, clock_rate, packet_interval_ms);
+    pub fn add_stream(&mut self, identity: Identity, clock_rate: u32, packet_interval_ms: u32) {
+        self.sender
+            .add_stream(identity, clock_rate, packet_interval_ms);
     }
 
     #[inline(always)]
-    pub fn remove_slot(&mut self, slot: Slot) {
-        self.sender.remove_slot(slot);
+    pub fn remove_stream(&mut self, identity: Identity) {
+        self.sender.remove_stream(identity);
     }
 
     #[inline(always)]
-    pub fn set_slot_enabled(&mut self, slot: Slot, enabled: bool) {
-        self.sender.set_slot_enabled(slot, enabled);
+    pub fn set_stream_enabled(&mut self, identity: Identity, enabled: bool) {
+        self.sender.set_stream_enabled(identity, enabled);
     }
 
     #[inline(always)]
-    pub fn reset_slot_timestamp(&mut self, slot: Slot) {
-        self.sender.reset_slot_timestamp(slot);
+    pub fn reset_stream_timestamp(&mut self, identity: Identity) {
+        self.sender.reset_stream_timestamp(identity);
     }
 
     #[inline(always)]
@@ -101,13 +109,17 @@ impl<T: DatagramTransport + Clone> Datagram<T> {
         self.sender.send_opus(opus_data, identity).await
     }
 
+    /// Голос с явной позицией в медиапотоке: RTP-таймстамп = `base + media_position`.
     #[inline(always)]
-    pub async fn send_opus_with_fec(
+    pub async fn send_opus_at(
         &mut self,
         opus_data: &[u8],
         identity: Identity,
+        media_position: u64,
     ) -> Result<u32> {
-        self.sender.send_opus_with_fec(opus_data, identity).await
+        self.sender
+            .send_opus_at(opus_data, identity, media_position)
+            .await
     }
 
     #[inline(always)]
@@ -176,7 +188,7 @@ impl<T: DatagramTransport + Clone> Datagram<T> {
 #[cfg(test)]
 #[cfg(feature = "server")]
 mod tests {
-    use lib_protocol::Ssrc;
+    use lib_protocol::{Slot, Ssrc};
     use lib_utils::time::Duration;
     use std::net::SocketAddr;
     use std::path::Path;
@@ -249,8 +261,8 @@ mod tests {
             transport.session.max_datagram_size()
         );
 
-        let slot = Slot(1);
-        let datagram = Datagram::new(transport).with_opus(slot);
+        // Серверу состояние исходящих потоков не нужно: он только пересылает чужие датаграммы.
+        let datagram = Datagram::new(transport);
         let (mut sender, receiver) = datagram.into_split();
 
         tokio::spawn(async move {
@@ -284,7 +296,7 @@ mod tests {
         let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity);
 
         let payload = b"Hello Voice!";
         datagram.send_opus(payload, identity).await.unwrap();
@@ -308,7 +320,7 @@ mod tests {
         let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity);
 
         for i in 0..5 {
             let payload = format!("Packet {}", i);
@@ -336,7 +348,7 @@ mod tests {
         let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity);
 
         let payload = vec![0xAB; 3000];
         datagram
@@ -374,7 +386,7 @@ mod tests {
         let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let datagram = Datagram::new(transport).with_opus(identity.slot());
+        let datagram = Datagram::new(transport).with_opus(identity);
 
         // Ничего не отправляем — эха быть не должно
         let result = datagram.receive_timeout(Duration::from_millis(200)).await;
@@ -382,7 +394,7 @@ mod tests {
         assert!(result.is_none(), "Should timeout without incoming data");
     }
 
-    /// Счётчики статистики: отправлено 3 пакета — счётчик 3.
+    /// Счётчики статистики: отправлено 2 пакета — счётчик 2.
     #[tokio::test]
     async fn test_stats() {
         init_tests();
@@ -392,22 +404,17 @@ mod tests {
         let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity);
 
         datagram.send_opus(b"normal", identity).await.unwrap();
         datagram
             .send_opus_keyframe(b"keyframe", identity)
             .await
             .unwrap();
-        datagram
-            .send_opus_with_fec(b"with fec", identity)
-            .await
-            .unwrap();
-
         assert_eq!(
             datagram.stats().packets_sent.load(Ordering::Relaxed),
-            3,
-            "Should have sent 3 packets"
+            2,
+            "Should have sent 2 packets"
         );
 
         // Дожидаемся эха, чтобы фоновые задачи не рвались
@@ -424,9 +431,9 @@ mod tests {
         let transport = client.connect(url_for(server_addr)).await.unwrap();
 
         let identity = Identity(Ssrc(3), Slot(1));
-        let mut datagram = Datagram::new(transport).with_opus(identity.slot());
+        let mut datagram = Datagram::new(transport).with_opus(identity);
 
-        datagram.set_slot_enabled(identity.slot(), false);
+        datagram.set_stream_enabled(identity, false);
         let result = datagram.send_opus(b"should fail", identity).await;
 
         assert!(result.is_err(), "Send to disabled slot should fail");

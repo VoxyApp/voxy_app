@@ -298,11 +298,15 @@ fn spawn_thread(
 
                 ext_inputs.clear();
                 for mic in &mut mics {
-                    if let CaptureTake::Block { .. } =
+                    if let CaptureTake::Block { dropped_frames } =
                         take_capture_block(&mut mic.rx, &mut raw_in, ch)
-                        && let Some(frame) = mic.capture.capture_slice(&raw_in)
                     {
-                        ext_inputs.push((mic.topic, frame));
+                        // Сброшенный хвост реально прошёл во времени: позиция в медиапотоке
+                        // (а значит, и RTP-таймстамп) должна его учесть.
+                        mic.capture.skip_frames(dropped_frames as u64);
+                        if let Some(frame) = mic.capture.capture_slice(&raw_in) {
+                            ext_inputs.push((mic.topic, frame));
+                        }
                     }
                 }
 
