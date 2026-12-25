@@ -1,0 +1,1393 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use eframe::egui_glow;
+use eframe::glow::{self, HasContext};
+use video_concept::consts::{DATAGRAM_HEADER_BYTES, TILE_H, TILE_W};
+use video_concept::control::{
+    AdaptiveController, EarlyAbortReason, FrameEncodeStats, PowerProfile, VideoEncoderConfig,
+};
+use video_concept::format::{TileMode, VideoCodecId};
+use video_concept::shadow::TileShadowBuffer;
+use video_concept::tile::batch::{TileBatchIter, TileBatchWriter};
+use video_concept::tile::codec::{VoxyTileDecoder, VoxyTileEncoder};
+use video_concept::tile::diff::{copy_bgra_padded, diff_bgra_frames};
+use video_concept::tile::rects::DirtyRect;
+use video_concept::tile::{RirCursor, TileDirtyMask, TileGrid, TileScratch};
+use video_concept::types::{FrameId, MediaEpoch, Millis, Pixels, Stride, TileCount, TileIndex};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// OpenGL (glow) рендерер: 3 x R8 (Y, Co, Cg) + частичный tex_sub_image_2d + YCoCg->RGB
+// ─────────────────────────────────────────────────────────────────────────────
+
+const VERT_BODY: &str = r#"
+out vec2 v_uv;
+void main() {
+    // Fullscreen triangle без VBO: (0)->(-1,-1), (1)->(3,-1), (2)->(-1,3)
+    vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+    vec2 uv_gl = (pos + 1.0) * 0.5;
+    v_uv = vec2(uv_gl.x, 1.0 - uv_gl.y);
+    gl_Position = vec4(pos, 0.0, 1.0);
+}
+"#;
+
+const FRAG_BODY: &str = r#"
+in vec2 v_uv;
+out vec4 frag_color;
+
+uniform sampler2D u_tex_y;
+uniform sampler2D u_tex_co;
+uniform sampler2D u_tex_cg;
+uniform vec2 u_uv_max;
+
+void main() {
+    vec2 uv = v_uv * u_uv_max;
+    float y  = texture(u_tex_y,  uv).r;
+    float co = texture(u_tex_co, uv).r - (128.0 / 255.0);
+    float cg = texture(u_tex_cg, uv).r - (128.0 / 255.0);
+
+    float tmp = y - cg;
+    vec3 rgb = clamp(vec3(tmp + co, y + cg, tmp - co), 0.0, 1.0);
+    frag_color = vec4(rgb, 1.0);
+}
+"#;
+
+#[derive(Default, Clone, Copy)]
+struct GpuUploadStats {
+    upload_time: Duration,
+    uploaded_bytes: usize,
+    uploaded_rects: usize,
+    full_upload: bool,
+}
+
+struct YCoCgGlRenderer {
+    program: glow::Program,
+    vao: glow::VertexArray,
+    tex_y: glow::Texture,
+    tex_co: glow::Texture,
+    tex_cg: glow::Texture,
+    loc_uv_max: Option<glow::UniformLocation>,
+    tex_width: u16,
+    tex_height: u16,
+    linear_filter: bool,
+}
+
+impl YCoCgGlRenderer {
+    fn new(gl: &glow::Context) -> Self {
+        let header = if gl.version().is_embedded {
+            "#version 300 es\nprecision highp float;\n"
+        } else {
+            "#version 330 core\n"
+        };
+        let vert_src = format!("{header}{VERT_BODY}");
+        let frag_src = format!("{header}{FRAG_BODY}");
+
+        unsafe {
+            let program = gl.create_program().expect("create GL program");
+            let vs = compile_shader(gl, glow::VERTEX_SHADER, &vert_src);
+            let fs = compile_shader(gl, glow::FRAGMENT_SHADER, &frag_src);
+            gl.attach_shader(program, vs);
+            gl.attach_shader(program, fs);
+            gl.link_program(program);
+            assert!(
+                gl.get_program_link_status(program),
+                "GL link error: {}",
+                gl.get_program_info_log(program)
+            );
+            gl.detach_shader(program, vs);
+            gl.detach_shader(program, fs);
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+
+            gl.use_program(Some(program));
+            if let Some(loc) = gl.get_uniform_location(program, "u_tex_y") {
+                gl.uniform_1_i32(Some(&loc), 0);
+            }
+            if let Some(loc) = gl.get_uniform_location(program, "u_tex_co") {
+                gl.uniform_1_i32(Some(&loc), 1);
+            }
+            if let Some(loc) = gl.get_uniform_location(program, "u_tex_cg") {
+                gl.uniform_1_i32(Some(&loc), 2);
+            }
+            let loc_uv_max = gl.get_uniform_location(program, "u_uv_max");
+            gl.use_program(None);
+
+            let vao = gl.create_vertex_array().expect("create VAO");
+            let tex_y = create_r8_texture(gl);
+            let tex_co = create_r8_texture(gl);
+            let tex_cg = create_r8_texture(gl);
+
+            Self {
+                program,
+                vao,
+                tex_y,
+                tex_co,
+                tex_cg,
+                loc_uv_max,
+                tex_width: 0,
+                tex_height: 0,
+                linear_filter: true,
+            }
+        }
+    }
+
+    fn ensure_size_and_filter(&mut self, gl: &glow::Context, w: u16, h: u16, linear: bool) -> bool {
+        let mut recreated = false;
+        let filter = if linear {
+            glow::LINEAR as i32
+        } else {
+            glow::NEAREST as i32
+        };
+
+        unsafe {
+            if self.tex_width != w || self.tex_height != h {
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                for tex in [self.tex_y, self.tex_co, self.tex_cg] {
+                    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                    gl.tex_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::R8 as i32,
+                        w as i32,
+                        h as i32,
+                        0,
+                        glow::RED,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(None),
+                    );
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter);
+                }
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                self.tex_width = w;
+                self.tex_height = h;
+                self.linear_filter = linear;
+                recreated = true;
+            } else if self.linear_filter != linear {
+                for tex in [self.tex_y, self.tex_co, self.tex_cg] {
+                    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter);
+                }
+                self.linear_filter = linear;
+            }
+        }
+        recreated
+    }
+
+    fn upload(
+        &mut self,
+        gl: &glow::Context,
+        shadow: &TileShadowBuffer,
+        rects: &[DirtyRect],
+        force_full: bool,
+        linear: bool,
+    ) -> GpuUploadStats {
+        let pw = shadow.grid.padded_width.as_u16();
+        let ph = shadow.grid.padded_height.as_u16();
+        let recreated = self.ensure_size_and_filter(gl, pw, ph, linear);
+        let do_full = force_full || recreated;
+
+        if !do_full && rects.is_empty() {
+            return GpuUploadStats::default();
+        }
+
+        let t0 = Instant::now();
+        let stride = shadow.stride_bytes();
+        let y_plane: &[u8] = &shadow.y_plane[..];
+        let co_plane: &[u8] = &shadow.co_plane[..];
+        let cg_plane: &[u8] = &shadow.cg_plane[..];
+        let mut uploaded_bytes = 0usize;
+        let uploaded_rects;
+
+        unsafe {
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+
+            if do_full {
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                for (tex, plane) in [
+                    (self.tex_y, y_plane),
+                    (self.tex_co, co_plane),
+                    (self.tex_cg, cg_plane),
+                ] {
+                    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                    gl.tex_sub_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        0,
+                        0,
+                        pw as i32,
+                        ph as i32,
+                        glow::RED,
+                        glow::UNSIGNED_BYTE,
+                        glow::PixelUnpackData::Slice(Some(plane)),
+                    );
+                }
+                uploaded_bytes = pw as usize * ph as usize * 3;
+                uploaded_rects = 1;
+            } else {
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, stride as i32);
+                for r in rects {
+                    let rx = r.x.as_u16() as usize;
+                    let ry = r.y.as_u16() as usize;
+                    let rw = r.width.as_u16() as usize;
+                    let rh = r.height.as_u16() as usize;
+                    let off = ry * stride + rx;
+
+                    for (tex, plane) in [
+                        (self.tex_y, y_plane),
+                        (self.tex_co, co_plane),
+                        (self.tex_cg, cg_plane),
+                    ] {
+                        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                        gl.tex_sub_image_2d(
+                            glow::TEXTURE_2D,
+                            0,
+                            rx as i32,
+                            ry as i32,
+                            rw as i32,
+                            rh as i32,
+                            glow::RED,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelUnpackData::Slice(Some(&plane[off..])),
+                        );
+                    }
+                    uploaded_bytes += rw * rh * 3;
+                }
+                uploaded_rects = rects.len();
+            }
+
+            // Обязательно возвращаем стандартный pixel store, чтобы не сломать атлас egui_glow.
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        }
+
+        GpuUploadStats {
+            upload_time: t0.elapsed(),
+            uploaded_bytes,
+            uploaded_rects,
+            full_upload: do_full,
+        }
+    }
+
+    fn draw(&self, gl: &glow::Context, src_w: u16, src_h: u16) {
+        if self.tex_width == 0 || self.tex_height == 0 {
+            return;
+        }
+        let uv_max_x = (src_w as f32 / self.tex_width as f32).clamp(0.0, 1.0);
+        let uv_max_y = (src_h as f32 / self.tex_height as f32).clamp(0.0, 1.0);
+
+        unsafe {
+            // Защита от двойного гамма-преобразования, если контекст держит FRAMEBUFFER_SRGB.
+            let was_srgb = gl.is_enabled(glow::FRAMEBUFFER_SRGB);
+            if was_srgb {
+                gl.disable(glow::FRAMEBUFFER_SRGB);
+            }
+            let was_blend = gl.is_enabled(glow::BLEND);
+            if was_blend {
+                gl.disable(glow::BLEND);
+            }
+
+            gl.use_program(Some(self.program));
+            if let Some(loc) = self.loc_uv_max.as_ref() {
+                gl.uniform_2_f32(Some(loc), uv_max_x, uv_max_y);
+            }
+
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.tex_y));
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.tex_co));
+            gl.active_texture(glow::TEXTURE2);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.tex_cg));
+
+            gl.bind_vertex_array(Some(self.vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+            gl.bind_vertex_array(None);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.use_program(None);
+
+            if was_blend {
+                gl.enable(glow::BLEND);
+            }
+            if was_srgb {
+                gl.enable(glow::FRAMEBUFFER_SRGB);
+            }
+        }
+    }
+
+    fn destroy(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_texture(self.tex_y);
+            gl.delete_texture(self.tex_co);
+            gl.delete_texture(self.tex_cg);
+            gl.delete_vertex_array(self.vao);
+            gl.delete_program(self.program);
+        }
+    }
+}
+
+unsafe fn compile_shader(gl: &glow::Context, kind: u32, src: &str) -> glow::Shader {
+    unsafe {
+        let shader = gl.create_shader(kind).expect("create shader");
+        gl.shader_source(shader, src);
+        gl.compile_shader(shader);
+        assert!(
+            gl.get_shader_compile_status(shader),
+            "GL shader compile error: {}",
+            gl.get_shader_info_log(shader)
+        );
+        shader
+    }
+}
+
+unsafe fn create_r8_texture(gl: &glow::Context) -> glow::Texture {
+    unsafe {
+        let tex = gl.create_texture().expect("create texture");
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_S,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_T,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAG_FILTER,
+            glow::LINEAR as i32,
+        );
+        tex
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Общее состояние между CPU-пайплайном и GL PaintCallback (zero-copy плоскостей)
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct SharedGpuFrame {
+    renderer: Option<YCoCgGlRenderer>,
+    shadow: TileShadowBuffer,
+    src_width: u16,
+    src_height: u16,
+    pending_rects: Vec<DirtyRect>,
+    needs_full_upload: bool,
+    linear_filter: bool,
+    last_upload: GpuUploadStats,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Входные картинки и симулятор живых дельт
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct LoadedImage {
+    name: String,
+    width: u16,
+    height: u16,
+    bgra: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SimMode {
+    Paused,
+    CursorTyping,
+    MovingBox,
+    StaticRir,
+}
+
+#[derive(Clone)]
+struct FrameMetrics {
+    frame_number: u64,
+    is_keyframe: bool,
+    diff_dirty: u16,
+    rir_step: u16,
+    rir_idle: bool,
+    stats: FrameEncodeStats,
+    active_codec: VideoCodecId,
+    early_abort: Option<EarlyAbortReason>,
+    hw_bypassed: bool,
+    diff_time: Duration,
+    enc_time: Duration,
+    dec_time: Duration,
+    dirty_rects: Vec<DirtyRect>,
+}
+
+impl Default for FrameMetrics {
+    fn default() -> Self {
+        Self {
+            frame_number: 0,
+            is_keyframe: false,
+            diff_dirty: 0,
+            rir_step: 0,
+            rir_idle: false,
+            stats: FrameEncodeStats::new(),
+            active_codec: VideoCodecId::VoxyTile,
+            early_abort: None,
+            hw_bypassed: false,
+            diff_time: Duration::ZERO,
+            enc_time: Duration::ZERO,
+            dec_time: Duration::ZERO,
+            dirty_rects: Vec::new(),
+        }
+    }
+}
+
+struct PipelineState {
+    width: u16,
+    height: u16,
+    grid: TileGrid,
+    dst_stride: Stride,
+    work_bgra: Vec<u8>,
+    prev_padded: Vec<u8>,
+    curr_padded: Vec<u8>,
+    mask: TileDirtyMask,
+    rir: RirCursor,
+    adaptive: AdaptiveController,
+    enc_scratch: Box<TileScratch>,
+    dec_scratch: Box<TileScratch>,
+    datagram_buf: Vec<u8>,
+    tile_modes: Vec<TileMode>,
+    epoch: MediaEpoch,
+    frame_id: FrameId,
+    has_prev: bool,
+    sim_tick: u64,
+    metrics: FrameMetrics,
+}
+
+impl PipelineState {
+    fn new(w: u16, h: u16, epoch: MediaEpoch, cfg: &VideoEncoderConfig) -> Self {
+        let grid = TileGrid::from_dimensions(Pixels(w), Pixels(h)).expect("valid dimensions");
+        let dst_stride = Stride(grid.padded_width.as_u16() * 4);
+        let padded_len = grid.padded_height.as_usize() * dst_stride.as_usize();
+        let total = grid.total_tiles.as_usize();
+
+        Self {
+            width: w,
+            height: h,
+            grid,
+            dst_stride,
+            work_bgra: vec![0u8; w as usize * h as usize * 4],
+            prev_padded: vec![0u8; padded_len],
+            curr_padded: vec![0u8; padded_len],
+            mask: TileDirtyMask::new(),
+            rir: RirCursor::new(),
+            adaptive: AdaptiveController::new(VideoCodecId::VoxyTile, epoch),
+            enc_scratch: TileScratch::new_boxed(),
+            dec_scratch: TileScratch::new_boxed(),
+            datagram_buf: vec![0u8; cfg.max_datagram_payload()],
+            tile_modes: vec![TileMode::Sub444; total],
+            epoch,
+            frame_id: FrameId::new_masked(0),
+            has_prev: false,
+            sim_tick: 0,
+            metrics: FrameMetrics::default(),
+        }
+    }
+}
+
+struct ViewerApp {
+    images: Vec<LoadedImage>,
+    selected_idx: usize,
+    profile: PowerProfile,
+    hw_available: bool,
+    force_420: bool,
+    enable_rir: bool,
+    sim_mode: SimMode,
+    sim_fps: u32,
+    show_dirty_rects: bool,
+    show_mode_heatmap: bool,
+    pixel_perfect_1to1: bool,
+    linear_filter: bool,
+    last_sim_step: Instant,
+    pipeline: PipelineState,
+    shared_gpu: Arc<Mutex<SharedGpuFrame>>,
+}
+
+impl ViewerApp {
+    fn new(cc: &eframe::CreationContext<'_>, images: Vec<LoadedImage>) -> Self {
+        let gl = cc
+            .gl
+            .as_ref()
+            .expect("Viewer requires eframe::Renderer::Glow");
+        let renderer = YCoCgGlRenderer::new(gl);
+
+        let profile = PowerProfile::MobileBalanced;
+        let cfg = VideoEncoderConfig::default_1080p60(profile);
+        let first = &images[0];
+        let epoch = MediaEpoch::new_masked(1);
+        let pipeline = PipelineState::new(first.width, first.height, epoch, &cfg);
+        let shadow = TileShadowBuffer::new(pipeline.grid, epoch).expect("shadow buffer");
+
+        let shared_gpu = Arc::new(Mutex::new(SharedGpuFrame {
+            renderer: Some(renderer),
+            shadow,
+            src_width: first.width,
+            src_height: first.height,
+            pending_rects: Vec::new(),
+            needs_full_upload: true,
+            linear_filter: true,
+            last_upload: GpuUploadStats::default(),
+        }));
+
+        let mut app = Self {
+            images,
+            selected_idx: 0,
+            profile,
+            hw_available: false, // По умолчанию false, чтобы сразу видеть и Packed420/Raw420 на браузере
+            force_420: false,
+            enable_rir: true,
+            sim_mode: SimMode::Paused,
+            sim_fps: 60,
+            show_dirty_rects: true,
+            show_mode_heatmap: false,
+            pixel_perfect_1to1: false,
+            linear_filter: true,
+            last_sim_step: Instant::now(),
+            pipeline,
+            shared_gpu,
+        };
+        app.encode_and_decode_frame(true);
+        app
+    }
+
+    fn select_image(&mut self, idx: usize) {
+        if idx >= self.images.len() {
+            return;
+        }
+        self.selected_idx = idx;
+        let img = &self.images[idx];
+        let cfg = VideoEncoderConfig::default_1080p60(self.profile);
+
+        if img.width != self.pipeline.width || img.height != self.pipeline.height {
+            let next_epoch = self.pipeline.epoch.next();
+            self.pipeline = PipelineState::new(img.width, img.height, next_epoch, &cfg);
+            let mut gpu = self.shared_gpu.lock().unwrap();
+            gpu.shadow = TileShadowBuffer::new(self.pipeline.grid, next_epoch).unwrap();
+            gpu.src_width = img.width;
+            gpu.src_height = img.height;
+            gpu.needs_full_upload = true;
+            gpu.pending_rects.clear();
+        } else {
+            self.pipeline.adaptive =
+                AdaptiveController::new(VideoCodecId::VoxyTile, self.pipeline.epoch);
+            self.pipeline.has_prev = false;
+        }
+        self.pipeline.sim_tick = 0;
+        self.encode_and_decode_frame(true);
+    }
+
+    fn encode_and_decode_frame(&mut self, force_keyframe: bool) {
+        let cfg = VideoEncoderConfig::default_1080p60(self.profile);
+        let img = &self.images[self.selected_idx];
+        let w = img.width as usize;
+        let h = img.height as usize;
+
+        self.pipeline.work_bgra.copy_from_slice(&img.bgra);
+        apply_sim_overlay(
+            &mut self.pipeline.work_bgra,
+            w,
+            h,
+            self.sim_mode,
+            self.pipeline.sim_tick,
+        );
+
+        copy_bgra_padded(
+            &self.pipeline.work_bgra,
+            Pixels(img.width),
+            Pixels(img.height),
+            Stride(img.width * 4),
+            &mut self.pipeline.curr_padded,
+            self.pipeline.dst_stride,
+            self.pipeline.grid,
+        );
+
+        let is_keyframe = force_keyframe || !self.pipeline.has_prev;
+        let dt = Millis(1000u32.div_ceil(self.sim_fps.max(1)));
+
+        if is_keyframe {
+            self.pipeline.adaptive =
+                AdaptiveController::new(VideoCodecId::VoxyTile, self.pipeline.epoch);
+        }
+
+        // Если поток уже делегирован H264Hw (при hw_available = true), VoxyTile пропускается.
+        if !is_keyframe
+            && self.hw_available
+            && self.pipeline.adaptive.active_codec == VideoCodecId::H264Hw
+        {
+            let t_diff = Instant::now();
+            diff_bgra_frames(
+                &self.pipeline.prev_padded,
+                &self.pipeline.curr_padded,
+                self.pipeline.dst_stride,
+                self.pipeline.grid,
+                &mut self.pipeline.mask,
+            );
+            let diff_time = t_diff.elapsed();
+            let diff_dirty = self.pipeline.mask.dirty_count();
+
+            let mut stats = FrameEncodeStats::new();
+            stats.dirty_tiles = diff_dirty;
+            self.pipeline.adaptive.evaluate(
+                self.pipeline.grid.total_tiles,
+                stats,
+                dt,
+                self.profile,
+                true,
+            );
+
+            self.pipeline.metrics = FrameMetrics {
+                frame_number: self.pipeline.metrics.frame_number + 1,
+                is_keyframe: false,
+                diff_dirty: diff_dirty.as_u16(),
+                rir_step: 0,
+                rir_idle: self.pipeline.rir.is_idle(),
+                stats,
+                active_codec: self.pipeline.adaptive.active_codec,
+                early_abort: None,
+                hw_bypassed: true,
+                diff_time,
+                enc_time: Duration::ZERO,
+                dec_time: Duration::ZERO,
+                dirty_rects: Vec::new(),
+            };
+            std::mem::swap(
+                &mut self.pipeline.prev_padded,
+                &mut self.pipeline.curr_padded,
+            );
+            return;
+        }
+
+        let mut diff_time = Duration::ZERO;
+        let diff_dirty: u16;
+        let rir_step: u16;
+
+        if is_keyframe {
+            self.pipeline.mask.clear();
+            for i in 0..self.pipeline.grid.total_tiles.as_u16() {
+                self.pipeline.mask.set(TileIndex(i));
+            }
+            self.pipeline.rir = RirCursor::new();
+            self.pipeline.rir.on_activity(self.pipeline.grid);
+            diff_dirty = self.pipeline.grid.total_tiles.as_u16();
+            rir_step = 0;
+        } else {
+            let t_diff = Instant::now();
+            diff_bgra_frames(
+                &self.pipeline.prev_padded,
+                &self.pipeline.curr_padded,
+                self.pipeline.dst_stride,
+                self.pipeline.grid,
+                &mut self.pipeline.mask,
+            );
+            diff_time = t_diff.elapsed();
+            diff_dirty = self.pipeline.mask.dirty_count().as_u16();
+
+            if diff_dirty > 0 {
+                self.pipeline.rir.on_activity(self.pipeline.grid);
+            }
+
+            if self.enable_rir {
+                let budget = TileCount(
+                    self.pipeline
+                        .grid
+                        .total_tiles
+                        .as_u16()
+                        .div_ceil(cfg.rir_divisor),
+                );
+                rir_step = self
+                    .pipeline
+                    .rir
+                    .mark_batch(
+                        self.pipeline.grid,
+                        budget,
+                        self.profile.rir_idle_silence(),
+                        &mut self.pipeline.mask,
+                    )
+                    .as_u16();
+            } else {
+                rir_step = 0;
+            }
+        }
+
+        self.pipeline.frame_id = self.pipeline.frame_id.next();
+        let frame_id = self.pipeline.frame_id;
+        let epoch = self.pipeline.epoch;
+        let max_tile_payload = cfg.max_tile_payload();
+        let prefer_packed = self.profile.prefer_packed_over_raw();
+        let planned_dirty = self.pipeline.mask.dirty_count();
+
+        let mut stats = FrameEncodeStats::new();
+        let mut enc_time = Duration::ZERO;
+        let mut dec_time = Duration::ZERO;
+        let mut early_abort: Option<EarlyAbortReason> = None;
+
+        let mut gpu = self.shared_gpu.lock().unwrap();
+        if is_keyframe {
+            gpu.shadow.reset_epoch(epoch);
+        }
+
+        let mut batch = TileBatchWriter::new(&mut self.pipeline.datagram_buf);
+
+        for idx in self.pipeline.mask.iter_dirty() {
+            let coord = self.pipeline.grid.index_to_coord(idx).unwrap();
+            let t_enc = Instant::now();
+            let enc = VoxyTileEncoder::encode_tile(
+                &self.pipeline.curr_padded,
+                self.pipeline.dst_stride,
+                self.pipeline.grid,
+                coord,
+                frame_id,
+                epoch,
+                max_tile_payload,
+                self.force_420,
+                prefer_packed,
+                &mut self.pipeline.enc_scratch,
+            )
+            .expect("MTU fits 32x16 tile");
+            enc_time += t_enc.elapsed();
+
+            stats.record_tile(enc.subheader.mode);
+            self.pipeline.tile_modes[idx.as_usize()] = enc.subheader.mode;
+
+            let payload = &self.pipeline.enc_scratch.compressed[..enc.payload_len];
+            if !batch.try_push(enc.subheader, payload) {
+                flush_batch(
+                    &mut batch,
+                    &mut stats,
+                    &mut gpu.shadow,
+                    &mut self.pipeline.dec_scratch,
+                    &mut dec_time,
+                );
+                assert!(batch.try_push(enc.subheader, payload));
+            }
+
+            if let Some(reason) = self.pipeline.adaptive.check_early_abort(
+                planned_dirty,
+                stats,
+                self.profile,
+                self.hw_available,
+            ) {
+                early_abort = Some(reason);
+                break;
+            }
+        }
+
+        if let Some(reason) = early_abort {
+            self.pipeline.adaptive.abort_to_hw();
+            gpu.shadow.clear_dirty();
+            self.pipeline.metrics = FrameMetrics {
+                frame_number: self.pipeline.metrics.frame_number + 1,
+                is_keyframe,
+                diff_dirty,
+                rir_step,
+                rir_idle: self.pipeline.rir.is_idle(),
+                stats,
+                active_codec: self.pipeline.adaptive.active_codec,
+                early_abort: Some(reason),
+                hw_bypassed: false,
+                diff_time,
+                enc_time,
+                dec_time,
+                dirty_rects: Vec::new(),
+            };
+            std::mem::swap(
+                &mut self.pipeline.prev_padded,
+                &mut self.pipeline.curr_padded,
+            );
+            self.pipeline.has_prev = true;
+            return;
+        }
+
+        flush_batch(
+            &mut batch,
+            &mut stats,
+            &mut gpu.shadow,
+            &mut self.pipeline.dec_scratch,
+            &mut dec_time,
+        );
+
+        let rect_list = gpu.shadow.dirty_rects();
+        let rects_vec: Vec<DirtyRect> = rect_list.as_slice().to_vec();
+        gpu.shadow.clear_dirty();
+
+        if is_keyframe {
+            gpu.needs_full_upload = true;
+            gpu.pending_rects.clear();
+        } else {
+            gpu.pending_rects.extend_from_slice(&rects_vec);
+        }
+        gpu.linear_filter = self.linear_filter;
+
+        self.pipeline.adaptive.evaluate(
+            self.pipeline.grid.total_tiles,
+            stats,
+            dt,
+            self.profile,
+            self.hw_available,
+        );
+
+        self.pipeline.metrics = FrameMetrics {
+            frame_number: self.pipeline.metrics.frame_number + 1,
+            is_keyframe,
+            diff_dirty,
+            rir_step,
+            rir_idle: self.pipeline.rir.is_idle(),
+            stats,
+            active_codec: self.pipeline.adaptive.active_codec,
+            early_abort: None,
+            hw_bypassed: false,
+            diff_time,
+            enc_time,
+            dec_time,
+            dirty_rects: rects_vec,
+        };
+
+        std::mem::swap(
+            &mut self.pipeline.prev_padded,
+            &mut self.pipeline.curr_padded,
+        );
+        self.pipeline.has_prev = true;
+    }
+
+    fn tick_logic(&mut self, ctx: &egui::Context) {
+        if self.sim_mode != SimMode::Paused {
+            let step_interval = Duration::from_secs_f64(1.0 / self.sim_fps.max(1) as f64);
+            if self.last_sim_step.elapsed() >= step_interval {
+                self.last_sim_step = Instant::now();
+                self.pipeline.sim_tick = self.pipeline.sim_tick.wrapping_add(1);
+                self.encode_and_decode_frame(false);
+            }
+            ctx.request_repaint_after(Duration::from_millis(8));
+        }
+    }
+
+    fn draw_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("controls")
+            .resizable(true)
+            .default_size(300.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.heading("VoxyTile GPU Viewer");
+                    ui.label("3 x R8 (Y/Co/Cg) -> GLSL RGB");
+                    ui.separator();
+
+                    // Источник изображения
+                    ui.strong("Frames");
+                    let mut next_idx = None;
+                    for (idx, img) in self.images.iter().enumerate() {
+                        let label = format!("{} ({}x{})", img.name, img.width, img.height);
+                        if ui
+                            .selectable_label(idx == self.selected_idx, label)
+                            .clicked()
+                        {
+                            next_idx = Some(idx);
+                        }
+                    }
+                    if let Some(idx) = next_idx {
+                        self.select_image(idx);
+                    }
+
+                    ui.separator();
+
+                    // Настройки профиля и кодека
+                    ui.strong("Codec & Profile");
+                    let mut reencode = false;
+                    egui::ComboBox::from_label("Profile")
+                        .selected_text(format!("{:?}", self.profile))
+                        .show_ui(ui, |ui| {
+                            reencode |= ui
+                                .selectable_value(
+                                    &mut self.profile,
+                                    PowerProfile::Desktop,
+                                    "Desktop",
+                                )
+                                .changed();
+                            reencode |= ui
+                                .selectable_value(
+                                    &mut self.profile,
+                                    PowerProfile::MobileBalanced,
+                                    "MobileBalanced",
+                                )
+                                .changed();
+                            reencode |= ui
+                                .selectable_value(
+                                    &mut self.profile,
+                                    PowerProfile::MobileEco,
+                                    "MobileEco",
+                                )
+                                .changed();
+                        });
+
+                    reencode |= ui
+                        .checkbox(&mut self.hw_available, "HW codec available (Early Abort)")
+                        .changed();
+                    reencode |= ui
+                        .checkbox(&mut self.force_420, "Force 4:2:0 (compare text sharpness)")
+                        .changed();
+                    ui.checkbox(&mut self.enable_rir, "Enable finite RIR (Idle Silence)");
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Force Keyframe").clicked() {
+                            reencode = true;
+                        }
+                        if ui.button("Step +1").clicked() {
+                            self.pipeline.sim_tick = self.pipeline.sim_tick.wrapping_add(1);
+                            self.encode_and_decode_frame(false);
+                        }
+                    });
+
+                    if reencode {
+                        self.encode_and_decode_frame(true);
+                    }
+
+                    ui.separator();
+
+                    // Симулятор живых дельт
+                    ui.strong("Live Delta Simulator");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.sim_mode, SimMode::Paused, "Paused");
+                        ui.selectable_value(
+                            &mut self.sim_mode,
+                            SimMode::CursorTyping,
+                            "Cursor+Text",
+                        );
+                        ui.selectable_value(&mut self.sim_mode, SimMode::MovingBox, "Moving Box");
+                        ui.selectable_value(&mut self.sim_mode, SimMode::StaticRir, "Static RIR");
+                    });
+                    ui.add(egui::Slider::new(&mut self.sim_fps, 5..=60).text("Sim FPS"));
+
+                    ui.separator();
+
+                    // Оверлеи и масштаб
+                    ui.strong("View & Overlays");
+                    ui.checkbox(&mut self.show_dirty_rects, "Show GPU dirty_rects");
+                    ui.checkbox(&mut self.show_mode_heatmap, "Show TileMode heatmap");
+                    ui.checkbox(&mut self.pixel_perfect_1to1, "1:1 Pixel scale (Scroll)");
+                    if ui
+                        .checkbox(&mut self.linear_filter, "GL_LINEAR (off = NEAREST)")
+                        .changed()
+                    {
+                        self.shared_gpu.lock().unwrap().linear_filter = self.linear_filter;
+                    }
+
+                    if self.show_mode_heatmap {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(egui::Color32::from_rgb(70, 210, 100), "■ 4:4:4");
+                            ui.colored_label(egui::Color32::from_rgb(70, 150, 240), "■ 4:2:0");
+                            ui.colored_label(egui::Color32::from_rgb(245, 165, 45), "■ Packed420");
+                            ui.colored_label(egui::Color32::from_rgb(235, 65, 65), "■ Raw420");
+                        });
+                    }
+
+                    ui.separator();
+
+                    // Телеметрия последнего кадра
+                    let m = &self.pipeline.metrics;
+                    let upload = self.shared_gpu.lock().unwrap().last_upload;
+                    let total_tiles = self.pipeline.grid.total_tiles.as_usize();
+
+                    ui.strong("Telemetry");
+                    ui.monospace(format!(
+                        "Frame #{} ({}) | {}x{}",
+                        m.frame_number,
+                        if m.is_keyframe { "KEY" } else { "DELTA" },
+                        self.pipeline.width,
+                        self.pipeline.height
+                    ));
+                    let codec_line = if let Some(reason) = m.early_abort {
+                        format!("Codec: ABORT -> H264Hw ({reason:?})")
+                    } else if m.hw_bypassed {
+                        "Codec: H264Hw (VoxyTile bypassed)".to_string()
+                    } else {
+                        format!("Codec: {:?}", m.active_codec)
+                    };
+                    ui.monospace(codec_line);
+                    ui.monospace(format!(
+                        "Dirty: {}/{} (diff={}, rir={}{})",
+                        m.stats.dirty_tiles.as_u16(),
+                        total_tiles,
+                        m.diff_dirty,
+                        m.rir_step,
+                        if m.rir_idle { ", IDLE" } else { "" }
+                    ));
+                    ui.monospace(format!(
+                        "4:4:4={} | 4:2:0={}",
+                        m.stats.sub444_tiles.as_u16(),
+                        m.stats.sub420_tiles.as_u16()
+                    ));
+                    ui.monospace(format!(
+                        "P420={}  | Raw420={} | ent={:.1}%",
+                        m.stats.packed420_tiles.as_u16(),
+                        m.stats.raw420_tiles.as_u16(),
+                        m.stats.incompressible_permille().as_u16() as f64 / 10.0
+                    ));
+                    ui.monospace(format!(
+                        "Wire: {:.1} KB ({} dgrams)",
+                        m.stats.wire_bytes as f64 / 1024.0,
+                        m.stats.datagram_count
+                    ));
+                    ui.monospace(format!(
+                        "CPU: diff {:.2} | enc {:.2} | dec {:.2} ms",
+                        m.diff_time.as_secs_f64() * 1000.0,
+                        m.enc_time.as_secs_f64() * 1000.0,
+                        m.dec_time.as_secs_f64() * 1000.0
+                    ));
+                    ui.monospace(format!(
+                        "GPU: upload {:.2} ms ({:.1} KB, {} rects{})",
+                        upload.upload_time.as_secs_f64() * 1000.0,
+                        upload.uploaded_bytes as f64 / 1024.0,
+                        upload.uploaded_rects,
+                        if upload.full_upload { " FULL" } else { "" }
+                    ));
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(18, 18, 22))
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .show(ui, |ui| {
+                let src_w = self.pipeline.width as f32;
+                let src_h = self.pipeline.height as f32;
+
+                if self.pixel_perfect_1to1 {
+                    let ppp = ui.ctx().pixels_per_point();
+                    let logical_size = egui::vec2(src_w / ppp, src_h / ppp);
+                    egui::ScrollArea::both().show(ui, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(logical_size, egui::Sense::hover());
+                        self.paint_video_and_overlays(ui, rect);
+                    });
+                } else {
+                    let avail = ui.available_size();
+                    let scale = (avail.x / src_w).min(avail.y / src_h).max(0.05);
+                    let display = egui::vec2(src_w * scale, src_h * scale);
+                    let (outer, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+                    let rect = egui::Rect::from_center_size(outer.center(), display);
+                    self.paint_video_and_overlays(ui, rect);
+                }
+            });
+    }
+
+    fn paint_video_and_overlays(&self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let shared = Arc::clone(&self.shared_gpu);
+        let cb = egui::PaintCallback {
+            rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
+                let gl = painter.gl();
+                let mut state = shared.lock().unwrap();
+                let linear = state.linear_filter;
+                let force_full = state.needs_full_upload;
+                let pending = std::mem::take(&mut state.pending_rects);
+                state.needs_full_upload = false;
+
+                let (src_w, src_h) = (state.src_width, state.src_height);
+                if let Some(mut renderer) = state.renderer.take() {
+                    if force_full || !pending.is_empty() {
+                        state.last_upload =
+                            renderer.upload(gl, &state.shadow, &pending, force_full, linear);
+                    }
+                    renderer.draw(gl, src_w, src_h);
+                    state.renderer = Some(renderer);
+                }
+            })),
+        };
+        ui.painter().add(cb);
+
+        let sx = rect.width() / self.pipeline.width as f32;
+        let sy = rect.height() / self.pipeline.height as f32;
+        let painter = ui.painter_at(rect);
+
+        // Оверлей 1: Heatmap режимов тайлов (32x16)
+        if self.show_mode_heatmap {
+            let total = self.pipeline.grid.total_tiles.as_u16();
+            for i in 0..total {
+                let idx = TileIndex(i);
+                let Some(coord) = self.pipeline.grid.index_to_coord(idx) else {
+                    continue;
+                };
+                let tx = coord.x.as_u8() as usize;
+                let ty = coord.y.as_u8() as usize;
+                let mode = self.pipeline.tile_modes[idx.as_usize()];
+                let color = match mode {
+                    TileMode::Sub444 => egui::Color32::from_rgba_unmultiplied(60, 210, 90, 48),
+                    TileMode::Sub420 => egui::Color32::from_rgba_unmultiplied(60, 150, 240, 72),
+                    TileMode::Packed420 => egui::Color32::from_rgba_unmultiplied(245, 165, 40, 105),
+                    TileMode::Raw420 => egui::Color32::from_rgba_unmultiplied(240, 55, 55, 115),
+                };
+                let min = egui::pos2(
+                    rect.min.x + (tx * TILE_W) as f32 * sx,
+                    rect.min.y + (ty * TILE_H) as f32 * sy,
+                );
+                let max = egui::pos2(
+                    rect.min.x + ((tx + 1) * TILE_W) as f32 * sx,
+                    rect.min.y + ((ty + 1) * TILE_H) as f32 * sy,
+                );
+                painter.rect_filled(egui::Rect::from_min_max(min, max), 0.0, color);
+            }
+        }
+
+        // Оверлей 2: Рамки GPU dirty_rects
+        if self.show_dirty_rects {
+            let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 70, 70));
+            for r in &self.pipeline.metrics.dirty_rects {
+                let min = egui::pos2(
+                    rect.min.x + r.x.as_u16() as f32 * sx,
+                    rect.min.y + r.y.as_u16() as f32 * sy,
+                );
+                let max = egui::pos2(
+                    rect.min.x + (r.x.as_u16() + r.width.as_u16()) as f32 * sx,
+                    rect.min.y + (r.y.as_u16() + r.height.as_u16()) as f32 * sy,
+                );
+                painter.rect_stroke(
+                    egui::Rect::from_min_max(min, max),
+                    0.0,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+        }
+    }
+}
+
+impl eframe::App for ViewerApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick_logic(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw_ui(ui);
+    }
+
+    fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        if let Some(gl) = gl {
+            if let Some(renderer) = self.shared_gpu.lock().unwrap().renderer.take() {
+                renderer.destroy(gl);
+            }
+        }
+    }
+}
+
+fn flush_batch(
+    batch: &mut TileBatchWriter<'_>,
+    stats: &mut FrameEncodeStats,
+    shadow: &mut TileShadowBuffer,
+    dec_scratch: &mut TileScratch,
+    dec_time: &mut Duration,
+) {
+    if batch.is_empty() {
+        return;
+    }
+
+    stats.datagram_count = stats.datagram_count.saturating_add(1);
+    stats.wire_bytes = stats
+        .wire_bytes
+        .saturating_add((DATAGRAM_HEADER_BYTES + batch.len()) as u32);
+
+    let t_dec = Instant::now();
+    for item in TileBatchIter::new(batch.as_slice()) {
+        let (sub, data) = item.expect("valid batch");
+        VoxyTileDecoder::decode_tile(sub, data, shadow, dec_scratch).unwrap();
+    }
+    *dec_time += t_dec.elapsed();
+    batch.clear();
+}
+
+fn apply_sim_overlay(bgra: &mut [u8], w: usize, h: usize, mode: SimMode, tick: u64) {
+    match mode {
+        SimMode::Paused | SimMode::StaticRir => {}
+        SimMode::CursorTyping => {
+            let line_y = (h / 2).saturating_sub(20);
+            let typed_chars = (tick % 60) as usize;
+            let base_x = (w / 4).min(w.saturating_sub(640));
+
+            for c in 0..typed_chars {
+                let cx = base_x + c * 9;
+                fill_rect(bgra, w, h, cx, line_y, 6, 12, [220, 235, 245, 255]);
+            }
+            if (tick / 15).is_multiple_of(2) {
+                let cursor_x = base_x + typed_chars * 9 + 2;
+                fill_rect(
+                    bgra,
+                    w,
+                    h,
+                    cursor_x,
+                    line_y.saturating_sub(2),
+                    2,
+                    16,
+                    [110, 220, 255, 255],
+                );
+            }
+        }
+        SimMode::MovingBox => {
+            let bw = 220usize.min(w / 3);
+            let bh = 130usize.min(h / 3);
+            let span_x = w.saturating_sub(bw).max(1);
+            let span_y = h.saturating_sub(bh).max(1);
+            let px = (tick as usize * 11) % (span_x * 2);
+            let py = (tick as usize * 7) % (span_y * 2);
+            let bx = px.min(span_x * 2 - px);
+            let by = py.min(span_y * 2 - py);
+            fill_rect(bgra, w, h, bx, by, bw, bh, [52, 46, 40, 255]);
+            fill_rect(bgra, w, h, bx, by, bw, 22, [190, 120, 75, 255]);
+            fill_rect(
+                bgra,
+                w,
+                h,
+                bx + 16,
+                by + 40,
+                bw.saturating_sub(32),
+                10,
+                [220, 220, 225, 255],
+            );
+            fill_rect(
+                bgra,
+                w,
+                h,
+                bx + 16,
+                by + 62,
+                bw.saturating_sub(64),
+                10,
+                [195, 215, 195, 255],
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_rect(
+    bgra: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    rw: usize,
+    rh: usize,
+    color: [u8; 4],
+) {
+    let x1 = (x0 + rw).min(w);
+    let y1 = (y0 + rh).min(h);
+    for y in y0..y1 {
+        let row = y * w * 4;
+        for x in x0..x1 {
+            let off = row + x * 4;
+            bgra[off..off + 4].copy_from_slice(&color);
+        }
+    }
+}
+
+fn load_image_bgra(path: &Path) -> LoadedImage {
+    let img = image::open(path).expect("open image").to_rgba8();
+    let (w, h) = img.dimensions();
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    for px in img.pixels() {
+        bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    }
+    LoadedImage {
+        name: path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image")
+            .to_string(),
+        width: u16::try_from(w).expect("width fits u16"),
+        height: u16::try_from(h).expect("height fits u16"),
+        bgra,
+    }
+}
+
+fn make_synthetic_ui() -> LoadedImage {
+    let (w, h) = (1920usize, 1080usize);
+    let mut bgra = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let off = (y * w + x) * 4;
+            let is_text = (y % 18) < 10 && (x % 9) < 5 && x > 240 && x < 1600;
+            let (b, g, r) = if x < 220 {
+                (38, 34, 32)
+            } else if is_text {
+                (210, 215, 220)
+            } else {
+                (45, 43, 40)
+            };
+            bgra[off..off + 4].copy_from_slice(&[b, g, r, 255]);
+        }
+    }
+    LoadedImage {
+        name: "synthetic_ui_1080p".to_string(),
+        width: w as u16,
+        height: h as u16,
+        bgra,
+    }
+}
+
+fn collect_initial_images() -> Vec<LoadedImage> {
+    let cli_paths: Vec<PathBuf> = env::args().skip(1).map(PathBuf::from).collect();
+    if !cli_paths.is_empty() {
+        return cli_paths.iter().map(|p| load_image_bgra(p)).collect();
+    }
+
+    let mut found = Vec::new();
+    let screens_dir = Path::new("screens");
+    if let Ok(entries) = fs::read_dir(screens_dir) {
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "bmp" | "webp"
+                        )
+                    })
+            })
+            .collect();
+        paths.sort();
+        for p in paths {
+            found.push(load_image_bgra(&p));
+        }
+    }
+
+    if found.is_empty() {
+        found.push(make_synthetic_ui());
+    }
+    found
+}
+
+fn main() -> eframe::Result<()> {
+    let images = collect_initial_images();
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1480.0, 920.0])
+            .with_title("VoxyTile GPU Viewer (PoC 2 — Glow 3xR8 YCoCg)"),
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: true,
+            hardware_acceleration: eframe::egui_glow::HardwareAcceleration::Preferred,
+            shader_version: None,
+        },
+        persist_window: false,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "VoxyTile GPU Viewer",
+        options,
+        Box::new(move |cc| Ok(Box::new(ViewerApp::new(cc, images)))),
+    )
+}
