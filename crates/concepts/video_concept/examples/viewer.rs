@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,6 @@ use video_concept::types::{FrameId, MediaEpoch, Millis, Pixels, Stride, TileCoun
 const VERT_BODY: &str = r#"
 out vec2 v_uv;
 void main() {
-    // Fullscreen triangle без VBO: (0)->(-1,-1), (1)->(3,-1), (2)->(-1,3)
     vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
     vec2 uv_gl = (pos + 1.0) * 0.5;
     v_uv = vec2(uv_gl.x, 1.0 - uv_gl.y);
@@ -42,10 +42,11 @@ out vec4 frag_color;
 uniform sampler2D u_tex_y;
 uniform sampler2D u_tex_co;
 uniform sampler2D u_tex_cg;
+uniform vec2 u_uv_min;
 uniform vec2 u_uv_max;
 
 void main() {
-    vec2 uv = v_uv * u_uv_max;
+    vec2 uv = mix(u_uv_min, u_uv_max, v_uv);
     float y  = texture(u_tex_y,  uv).r;
     float co = texture(u_tex_co, uv).r - (128.0 / 255.0);
     float cg = texture(u_tex_cg, uv).r - (128.0 / 255.0);
@@ -64,12 +65,19 @@ struct GpuUploadStats {
     full_upload: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitOrientation {
+    Horizontal,
+    Vertical,
+}
+
 struct YCoCgGlRenderer {
     program: glow::Program,
     vao: glow::VertexArray,
     tex_y: glow::Texture,
     tex_co: glow::Texture,
     tex_cg: glow::Texture,
+    loc_uv_min: Option<glow::UniformLocation>,
     loc_uv_max: Option<glow::UniformLocation>,
     tex_width: u16,
     tex_height: u16,
@@ -113,6 +121,7 @@ impl YCoCgGlRenderer {
             if let Some(loc) = gl.get_uniform_location(program, "u_tex_cg") {
                 gl.uniform_1_i32(Some(&loc), 2);
             }
+            let loc_uv_min = gl.get_uniform_location(program, "u_uv_min");
             let loc_uv_max = gl.get_uniform_location(program, "u_uv_max");
             gl.use_program(None);
 
@@ -127,6 +136,7 @@ impl YCoCgGlRenderer {
                 tex_y,
                 tex_co,
                 tex_cg,
+                loc_uv_min,
                 loc_uv_max,
                 tex_width: 0,
                 tex_height: 0,
@@ -262,7 +272,6 @@ impl YCoCgGlRenderer {
                 uploaded_rects = rects.len();
             }
 
-            // Обязательно возвращаем стандартный pixel store, чтобы не сломать атлас egui_glow.
             gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
         }
@@ -275,15 +284,26 @@ impl YCoCgGlRenderer {
         }
     }
 
-    fn draw(&self, gl: &glow::Context, src_w: u16, src_h: u16) {
+    fn draw(
+        &self,
+        gl: &glow::Context,
+        src_w: u16,
+        src_h: u16,
+        uv_min: [f32; 2],
+        uv_max: [f32; 2],
+        scissor: Option<(i32, i32, i32, i32)>,
+    ) {
         if self.tex_width == 0 || self.tex_height == 0 {
             return;
         }
-        let uv_max_x = (src_w as f32 / self.tex_width as f32).clamp(0.0, 1.0);
-        let uv_max_y = (src_h as f32 / self.tex_height as f32).clamp(0.0, 1.0);
+        let scale_x = (src_w as f32 / self.tex_width as f32).clamp(0.0, 1.0);
+        let scale_y = (src_h as f32 / self.tex_height as f32).clamp(0.0, 1.0);
+        let min_x = uv_min[0].clamp(0.0, 1.0) * scale_x;
+        let min_y = uv_min[1].clamp(0.0, 1.0) * scale_y;
+        let max_x = uv_max[0].clamp(0.0, 1.0) * scale_x;
+        let max_y = uv_max[1].clamp(0.0, 1.0) * scale_y;
 
         unsafe {
-            // Защита от двойного гамма-преобразования, если контекст держит FRAMEBUFFER_SRGB.
             let was_srgb = gl.is_enabled(glow::FRAMEBUFFER_SRGB);
             if was_srgb {
                 gl.disable(glow::FRAMEBUFFER_SRGB);
@@ -293,9 +313,35 @@ impl YCoCgGlRenderer {
                 gl.disable(glow::BLEND);
             }
 
+            let was_scissor = gl.is_enabled(glow::SCISSOR_TEST);
+            let mut prev_scissor = [0i32; 4];
+            if was_scissor {
+                gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut prev_scissor);
+            }
+
+            let mut applied_scissor = false;
+            if let Some((sx, sy, sw, sh)) = scissor {
+                if sw > 0 && sh > 0 {
+                    gl.enable(glow::SCISSOR_TEST);
+                    gl.scissor(sx, sy, sw, sh);
+                    applied_scissor = true;
+                } else {
+                    if was_blend {
+                        gl.enable(glow::BLEND);
+                    }
+                    if was_srgb {
+                        gl.enable(glow::FRAMEBUFFER_SRGB);
+                    }
+                    return;
+                }
+            }
+
             gl.use_program(Some(self.program));
+            if let Some(loc) = self.loc_uv_min.as_ref() {
+                gl.uniform_2_f32(Some(loc), min_x, min_y);
+            }
             if let Some(loc) = self.loc_uv_max.as_ref() {
-                gl.uniform_2_f32(Some(loc), uv_max_x, uv_max_y);
+                gl.uniform_2_f32(Some(loc), max_x, max_y);
             }
 
             gl.active_texture(glow::TEXTURE0);
@@ -313,6 +359,18 @@ impl YCoCgGlRenderer {
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.use_program(None);
 
+            if applied_scissor {
+                if was_scissor {
+                    gl.scissor(
+                        prev_scissor[0],
+                        prev_scissor[1],
+                        prev_scissor[2],
+                        prev_scissor[3],
+                    );
+                } else {
+                    gl.disable(glow::SCISSOR_TEST);
+                }
+            }
             if was_blend {
                 gl.enable(glow::BLEND);
             }
@@ -375,10 +433,6 @@ unsafe fn create_r8_texture(gl: &glow::Context) -> glow::Texture {
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Общее состояние между CPU-пайплайном и GL PaintCallback (zero-copy плоскостей)
-// ─────────────────────────────────────────────────────────────────────────────
-
 struct SharedGpuFrame {
     renderer: Option<YCoCgGlRenderer>,
     shadow: TileShadowBuffer,
@@ -390,15 +444,21 @@ struct SharedGpuFrame {
     last_upload: GpuUploadStats,
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Входные картинки и симулятор живых дельт
-// ─────────────────────────────────────────────────────────────────────────────
-
 struct LoadedImage {
     name: String,
     width: u16,
     height: u16,
     bgra: Vec<u8>,
+}
+
+fn height_group_label(height: u16) -> String {
+    match height {
+        720 => "720p (720)".to_string(),
+        1080 => "1080p (1080)".to_string(),
+        1440 => "2K (1440)".to_string(),
+        2160 => "4K (2160)".to_string(),
+        other => format!("{other}p"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,6 +467,13 @@ enum SimMode {
     CursorTyping,
     MovingBox,
     StaticRir,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompareMode {
+    Single,
+    SideBySide,
+    SplitWipe,
 }
 
 #[derive(Clone)]
@@ -508,13 +575,22 @@ struct ViewerApp {
     enable_rir: bool,
     sim_mode: SimMode,
     sim_fps: u32,
+    compare_mode: CompareMode,
+    split_orientation: SplitOrientation,
+    wipe_pos: f32,
+    dragging_wipe: bool,
+    zoom: f32,
+    pan_px: egui::Vec2,
+    show_diff_x8: bool,
     show_dirty_rects: bool,
     show_mode_heatmap: bool,
-    pixel_perfect_1to1: bool,
     linear_filter: bool,
     last_sim_step: Instant,
     pipeline: PipelineState,
     shared_gpu: Arc<Mutex<SharedGpuFrame>>,
+    orig_tex: Option<egui::TextureHandle>,
+    diff_tex: Option<egui::TextureHandle>,
+    compare_dirty: bool,
 }
 
 impl ViewerApp {
@@ -547,21 +623,35 @@ impl ViewerApp {
             images,
             selected_idx: 0,
             profile,
-            hw_available: false, // По умолчанию false, чтобы сразу видеть и Packed420/Raw420 на браузере
+            hw_available: false,
             force_420: false,
             enable_rir: true,
             sim_mode: SimMode::Paused,
             sim_fps: 60,
+            compare_mode: CompareMode::Single,
+            split_orientation: SplitOrientation::Horizontal,
+            wipe_pos: 0.5,
+            dragging_wipe: false,
+            zoom: 1.0,
+            pan_px: egui::Vec2::ZERO,
+            show_diff_x8: false,
             show_dirty_rects: true,
             show_mode_heatmap: false,
-            pixel_perfect_1to1: false,
             linear_filter: true,
             last_sim_step: Instant::now(),
             pipeline,
             shared_gpu,
+            orig_tex: None,
+            diff_tex: None,
+            compare_dirty: true,
         };
         app.encode_and_decode_frame(true);
         app
+    }
+
+    fn reset_camera(&mut self) {
+        self.zoom = 1.0;
+        self.pan_px = egui::Vec2::ZERO;
     }
 
     fn select_image(&mut self, idx: usize) {
@@ -581,13 +671,86 @@ impl ViewerApp {
             gpu.src_height = img.height;
             gpu.needs_full_upload = true;
             gpu.pending_rects.clear();
+            self.orig_tex = None;
+            self.diff_tex = None;
         } else {
             self.pipeline.adaptive =
                 AdaptiveController::new(VideoCodecId::VoxyTile, self.pipeline.epoch);
             self.pipeline.has_prev = false;
         }
         self.pipeline.sim_tick = 0;
+        self.reset_camera();
         self.encode_and_decode_frame(true);
+    }
+
+    fn sync_compare_textures(&mut self, ctx: &egui::Context) {
+        let need_orig = self.compare_mode != CompareMode::Single || self.show_diff_x8;
+        let need_diff = self.show_diff_x8;
+        if (!need_orig && !need_diff) || !self.compare_dirty {
+            return;
+        }
+
+        let w = self.pipeline.width as usize;
+        let h = self.pipeline.height as usize;
+        let filter = if self.linear_filter {
+            egui::TextureOptions::LINEAR
+        } else {
+            egui::TextureOptions::NEAREST
+        };
+
+        if need_orig {
+            let mut rgba = vec![0u8; w * h * 4];
+            for i in 0..(w * h) {
+                let s = i * 4;
+                rgba[s] = self.pipeline.work_bgra[s + 2];
+                rgba[s + 1] = self.pipeline.work_bgra[s + 1];
+                rgba[s + 2] = self.pipeline.work_bgra[s];
+                rgba[s + 3] = 255;
+            }
+            let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            if let Some(tex) = &mut self.orig_tex {
+                tex.set(image, filter);
+            } else {
+                self.orig_tex = Some(ctx.load_texture("orig_frame", image, filter));
+            }
+        }
+
+        if need_diff {
+            let gpu = self.shared_gpu.lock().unwrap();
+            let stride = gpu.shadow.stride_bytes();
+            let mut diff_rgba = vec![0u8; w * h * 4];
+            for y in 0..h {
+                let row_off = y * stride;
+                for x in 0..w {
+                    let p = y * w * 4 + x * 4;
+                    let orig_r = self.pipeline.work_bgra[p + 2] as i32;
+                    let orig_g = self.pipeline.work_bgra[p + 1] as i32;
+                    let orig_b = self.pipeline.work_bgra[p] as i32;
+
+                    let y_v = gpu.shadow.y_plane[row_off + x] as i32;
+                    let co_v = gpu.shadow.co_plane[row_off + x] as i32 - 128;
+                    let cg_v = gpu.shadow.cg_plane[row_off + x] as i32 - 128;
+                    let tmp = y_v - cg_v;
+                    let dec_r = (tmp + co_v).clamp(0, 255);
+                    let dec_g = (y_v + cg_v).clamp(0, 255);
+                    let dec_b = (tmp - co_v).clamp(0, 255);
+
+                    diff_rgba[p] = ((orig_r - dec_r).abs() * 8).min(255) as u8;
+                    diff_rgba[p + 1] = ((orig_g - dec_g).abs() * 8).min(255) as u8;
+                    diff_rgba[p + 2] = ((orig_b - dec_b).abs() * 8).min(255) as u8;
+                    diff_rgba[p + 3] = 255;
+                }
+            }
+            drop(gpu);
+            let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &diff_rgba);
+            if let Some(tex) = &mut self.diff_tex {
+                tex.set(image, filter);
+            } else {
+                self.diff_tex = Some(ctx.load_texture("diff_x8_frame", image, filter));
+            }
+        }
+
+        self.compare_dirty = false;
     }
 
     fn encode_and_decode_frame(&mut self, force_keyframe: bool) {
@@ -623,7 +786,6 @@ impl ViewerApp {
                 AdaptiveController::new(VideoCodecId::VoxyTile, self.pipeline.epoch);
         }
 
-        // Если поток уже делегирован H264Hw (при hw_available = true), VoxyTile пропускается.
         if !is_keyframe
             && self.hw_available
             && self.pipeline.adaptive.active_codec == VideoCodecId::H264Hw
@@ -668,6 +830,7 @@ impl ViewerApp {
                 &mut self.pipeline.prev_padded,
                 &mut self.pipeline.curr_padded,
             );
+            self.compare_dirty = true;
             return;
         }
 
@@ -809,6 +972,7 @@ impl ViewerApp {
                 &mut self.pipeline.curr_padded,
             );
             self.pipeline.has_prev = true;
+            self.compare_dirty = true;
             return;
         }
 
@@ -861,6 +1025,7 @@ impl ViewerApp {
             &mut self.pipeline.curr_padded,
         );
         self.pipeline.has_prev = true;
+        self.compare_dirty = true;
     }
 
     fn tick_logic(&mut self, ctx: &egui::Context) {
@@ -875,7 +1040,372 @@ impl ViewerApp {
         }
     }
 
+    fn effective_scale(&self, viewport: egui::Rect, zoom: f32) -> f32 {
+        let src_w = self.pipeline.width as f32;
+        let src_h = self.pipeline.height as f32;
+        let fit = (viewport.width() / src_w)
+            .min(viewport.height() / src_h)
+            .max(0.05);
+        (fit * zoom).clamp(0.05, 32.0)
+    }
+
+    fn compute_src_rect(&self, viewport: egui::Rect, zoom: f32) -> egui::Rect {
+        let src_w = self.pipeline.width as f32;
+        let src_h = self.pipeline.height as f32;
+        let eff = self.effective_scale(viewport, zoom);
+        let view_w = (viewport.width() / eff).min(src_w);
+        let view_h = (viewport.height() / eff).min(src_h);
+
+        let cx = (src_w * 0.5 + self.pan_px.x)
+            .clamp(view_w * 0.5, (src_w - view_w * 0.5).max(view_w * 0.5));
+        let cy = (src_h * 0.5 + self.pan_px.y)
+            .clamp(view_h * 0.5, (src_h - view_h * 0.5).max(view_h * 0.5));
+        egui::Rect::from_center_size(egui::pos2(cx, cy), egui::vec2(view_w, view_h))
+    }
+
+    fn src_to_uv(&self, src_rect: egui::Rect) -> egui::Rect {
+        let w = self.pipeline.width as f32;
+        let h = self.pipeline.height as f32;
+        egui::Rect::from_min_max(
+            egui::pos2(
+                (src_rect.min.x / w).clamp(0.0, 1.0),
+                (src_rect.min.y / h).clamp(0.0, 1.0),
+            ),
+            egui::pos2(
+                (src_rect.max.x / w).clamp(0.0, 1.0),
+                (src_rect.max.y / h).clamp(0.0, 1.0),
+            ),
+        )
+    }
+
+    fn clip_uv(
+        &self,
+        dst_rect: egui::Rect,
+        clip_rect: egui::Rect,
+        src_rect: egui::Rect,
+    ) -> egui::Rect {
+        let uv = self.src_to_uv(src_rect);
+        let tx0 = ((clip_rect.min.x - dst_rect.min.x) / dst_rect.width().max(1.0)).clamp(0.0, 1.0);
+        let tx1 = ((clip_rect.max.x - dst_rect.min.x) / dst_rect.width().max(1.0)).clamp(0.0, 1.0);
+        let ty0 = ((clip_rect.min.y - dst_rect.min.y) / dst_rect.height().max(1.0)).clamp(0.0, 1.0);
+        let ty1 = ((clip_rect.max.y - dst_rect.min.y) / dst_rect.height().max(1.0)).clamp(0.0, 1.0);
+        egui::Rect::from_min_max(
+            egui::pos2(
+                egui::lerp(uv.min.x..=uv.max.x, tx0),
+                egui::lerp(uv.min.y..=uv.max.y, ty0),
+            ),
+            egui::pos2(
+                egui::lerp(uv.min.x..=uv.max.x, tx1),
+                egui::lerp(uv.min.y..=uv.max.y, ty1),
+            ),
+        )
+    }
+
+    fn fit_dst_rect_in_viewport(&self, viewport: egui::Rect, src_rect: egui::Rect) -> egui::Rect {
+        let aspect = src_rect.width() / src_rect.height().max(1.0);
+        let vp_aspect = viewport.width() / viewport.height().max(1.0);
+        let (dw, dh) = if vp_aspect > aspect {
+            (viewport.height() * aspect, viewport.height())
+        } else {
+            (viewport.width(), viewport.width() / aspect.max(0.001))
+        };
+        egui::Rect::from_center_size(viewport.center(), egui::vec2(dw, dh))
+    }
+
+    fn handle_camera_input(&mut self, ui: &egui::Ui, viewport: egui::Rect) {
+        let pointer = ui.input(|i| i.pointer.clone());
+        let mods = ui.input(|i| i.modifiers);
+        let scroll_delta = ui.input(|i| i.smooth_scroll_delta.y);
+        let hover_pos = pointer.hover_pos();
+
+        if hover_pos.is_some_and(|p| viewport.contains(p)) && scroll_delta.abs() > 0.0 {
+            let old_zoom = self.zoom;
+            let old_src = self.compute_src_rect(viewport, old_zoom);
+            let old_dst = self.fit_dst_rect_in_viewport(viewport, old_src);
+            let factor = (1.0 + scroll_delta * 0.0015).clamp(0.6, 1.6);
+            let new_zoom = (old_zoom * factor).clamp(0.25, 24.0);
+
+            if let Some(pos) = hover_pos {
+                let u = ((pos.x - old_dst.min.x) / old_dst.width().max(1.0)).clamp(0.0, 1.0);
+                let v = ((pos.y - old_dst.min.y) / old_dst.height().max(1.0)).clamp(0.0, 1.0);
+                let anchor_x = old_src.min.x + u * old_src.width();
+                let anchor_y = old_src.min.y + v * old_src.height();
+
+                let new_src_probe = self.compute_src_rect(viewport, new_zoom);
+                let src_w = self.pipeline.width as f32;
+                let src_h = self.pipeline.height as f32;
+                let target_cx = anchor_x - (u - 0.5) * new_src_probe.width();
+                let target_cy = anchor_y - (v - 0.5) * new_src_probe.height();
+                self.pan_px = egui::vec2(target_cx - src_w * 0.5, target_cy - src_h * 0.5);
+            }
+            self.zoom = new_zoom;
+        }
+
+        let pan_drag = pointer.button_down(egui::PointerButton::Middle)
+            || (pointer.button_down(egui::PointerButton::Primary)
+                && mods.shift
+                && !self.dragging_wipe);
+        if pan_drag {
+            let src_rect = self.compute_src_rect(viewport, self.zoom);
+            let dst_rect = self.fit_dst_rect_in_viewport(viewport, src_rect);
+            let eff = dst_rect.width() / src_rect.width().max(1.0);
+            let delta = pointer.delta();
+            self.pan_px.x -= delta.x / eff.max(0.05);
+            self.pan_px.y -= delta.y / eff.max(0.05);
+        }
+    }
+
+    fn draw_original_clipped(
+        &self,
+        ui: &mut egui::Ui,
+        dst_rect: egui::Rect,
+        clip_rect: egui::Rect,
+        src_rect: egui::Rect,
+        tag: &str,
+    ) {
+        let painter = ui.painter_at(clip_rect);
+        painter.rect_filled(clip_rect, 0.0, egui::Color32::from_rgb(18, 18, 22));
+        if let Some(tex) = &self.orig_tex {
+            let clipped_uv = self.clip_uv(dst_rect, clip_rect, src_rect);
+            painter.image(tex.id(), clip_rect, clipped_uv, egui::Color32::WHITE);
+        }
+        draw_tag(&painter, clip_rect, tag);
+    }
+
+    fn draw_decoded_clipped(
+        &self,
+        ui: &mut egui::Ui,
+        dst_rect: egui::Rect,
+        clip_rect: egui::Rect,
+        src_rect: egui::Rect,
+        scissor_to_clip: bool,
+        show_rects: bool,
+        show_heat: bool,
+    ) {
+        let uv = self.src_to_uv(src_rect);
+
+        if self.show_diff_x8 {
+            let painter = ui.painter_at(clip_rect);
+            painter.rect_filled(clip_rect, 0.0, egui::Color32::BLACK);
+            if let Some(tex) = &self.diff_tex {
+                let clipped_uv = self.clip_uv(dst_rect, clip_rect, src_rect);
+                painter.image(tex.id(), clip_rect, clipped_uv, egui::Color32::WHITE);
+            }
+            draw_tag(&painter, clip_rect, "Diff x8");
+            return;
+        }
+
+        let scissor = if scissor_to_clip {
+            let ppp = ui.ctx().pixels_per_point();
+            let raw_x = (clip_rect.min.x * ppp).round() as i32;
+            let raw_w = (clip_rect.width() * ppp).round() as i32;
+            let raw_h = (clip_rect.height() * ppp).round() as i32;
+            let screen_h_px = ui.input(|i| {
+                i.raw
+                    .screen_rect
+                    .map(|r| r.height() * ppp)
+                    .unwrap_or(ui.ctx().content_rect().height() * ppp)
+            });
+            let raw_y = (screen_h_px - clip_rect.max.y * ppp).round() as i32;
+
+            let x0 = raw_x.max(0);
+            let y0 = raw_y.max(0);
+            let x1 = (raw_x + raw_w).max(x0);
+            let y1 = (raw_y + raw_h).max(y0);
+            Some((x0, y0, x1 - x0, y1 - y0))
+        } else {
+            None
+        };
+
+        let uv_min = [uv.min.x, uv.min.y];
+        let uv_max = [uv.max.x, uv.max.y];
+        let shared = Arc::clone(&self.shared_gpu);
+        let cb = egui::PaintCallback {
+            rect: dst_rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
+                let gl = painter.gl();
+                let mut state = shared.lock().unwrap();
+                let linear = state.linear_filter;
+                let force_full = state.needs_full_upload;
+                let pending = std::mem::take(&mut state.pending_rects);
+                state.needs_full_upload = false;
+
+                let (src_w, src_h) = (state.src_width, state.src_height);
+                if let Some(mut renderer) = state.renderer.take() {
+                    if force_full || !pending.is_empty() {
+                        state.last_upload =
+                            renderer.upload(gl, &state.shadow, &pending, force_full, linear);
+                    }
+                    renderer.draw(gl, src_w, src_h, uv_min, uv_max, scissor);
+                    state.renderer = Some(renderer);
+                }
+            })),
+        };
+        ui.painter().add(cb);
+
+        let painter = ui.painter_at(clip_rect);
+        self.draw_overlays_for_src_rect(&painter, dst_rect, src_rect, show_rects, show_heat);
+        draw_tag(&painter, clip_rect, "Encoded (YCoCg)");
+    }
+
+    fn draw_split_wipe(&mut self, ui: &mut egui::Ui, viewport: egui::Rect) {
+        let src_rect = self.compute_src_rect(viewport, self.zoom);
+        let dst_rect = self.fit_dst_rect_in_viewport(viewport, src_rect);
+        let t = self.wipe_pos.clamp(0.0, 1.0);
+
+        let (first_clip, second_clip, split_pts, handle_center) = match self.split_orientation {
+            SplitOrientation::Horizontal => {
+                let split_x = dst_rect.min.x + dst_rect.width() * t;
+                let c1 =
+                    egui::Rect::from_min_max(dst_rect.min, egui::pos2(split_x, dst_rect.max.y));
+                let c2 =
+                    egui::Rect::from_min_max(egui::pos2(split_x, dst_rect.min.y), dst_rect.max);
+                (
+                    c1,
+                    c2,
+                    [
+                        egui::pos2(split_x, dst_rect.min.y),
+                        egui::pos2(split_x, dst_rect.max.y),
+                    ],
+                    egui::pos2(split_x, dst_rect.center().y),
+                )
+            }
+            SplitOrientation::Vertical => {
+                let split_y = dst_rect.min.y + dst_rect.height() * t;
+                let c1 =
+                    egui::Rect::from_min_max(dst_rect.min, egui::pos2(dst_rect.max.x, split_y));
+                let c2 =
+                    egui::Rect::from_min_max(egui::pos2(dst_rect.min.x, split_y), dst_rect.max);
+                (
+                    c1,
+                    c2,
+                    [
+                        egui::pos2(dst_rect.min.x, split_y),
+                        egui::pos2(dst_rect.max.x, split_y),
+                    ],
+                    egui::pos2(dst_rect.center().x, split_y),
+                )
+            }
+        };
+
+        if first_clip.width() > 1.0 && first_clip.height() > 1.0 {
+            self.draw_original_clipped(ui, dst_rect, first_clip, src_rect, "Original");
+        }
+        if second_clip.width() > 1.0 && second_clip.height() > 1.0 {
+            self.draw_decoded_clipped(
+                ui,
+                dst_rect,
+                second_clip,
+                src_rect,
+                true,
+                self.show_dirty_rects,
+                self.show_mode_heatmap,
+            );
+        }
+
+        let handle_size = match self.split_orientation {
+            SplitOrientation::Horizontal => egui::vec2(18.0, dst_rect.height()),
+            SplitOrientation::Vertical => egui::vec2(dst_rect.width(), 18.0),
+        };
+        let handle_rect = egui::Rect::from_center_size(handle_center, handle_size);
+        let resp = ui.interact(
+            handle_rect,
+            ui.id().with("wipe_handle"),
+            egui::Sense::drag(),
+        );
+        if resp.drag_started() {
+            self.dragging_wipe = true;
+        }
+        if resp.dragged() {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                self.wipe_pos = match self.split_orientation {
+                    SplitOrientation::Horizontal => {
+                        ((pos.x - dst_rect.min.x) / dst_rect.width().max(1.0)).clamp(0.0, 1.0)
+                    }
+                    SplitOrientation::Vertical => {
+                        ((pos.y - dst_rect.min.y) / dst_rect.height().max(1.0)).clamp(0.0, 1.0)
+                    }
+                };
+            }
+        }
+        if resp.drag_stopped() {
+            self.dragging_wipe = false;
+        }
+
+        let painter = ui.painter_at(dst_rect);
+        painter.line_segment(split_pts, egui::Stroke::new(2.0, egui::Color32::WHITE));
+        painter.circle_filled(handle_center, 10.0, egui::Color32::WHITE);
+    }
+
+    fn draw_overlays_for_src_rect(
+        &self,
+        painter: &egui::Painter,
+        dst_rect: egui::Rect,
+        src_rect: egui::Rect,
+        show_rects: bool,
+        show_heat: bool,
+    ) {
+        let sx = dst_rect.width() / src_rect.width().max(1.0);
+        let sy = dst_rect.height() / src_rect.height().max(1.0);
+        let map_rect = |x0: f32, y0: f32, x1: f32, y1: f32| -> Option<egui::Rect> {
+            let ix0 = x0.max(src_rect.min.x);
+            let iy0 = y0.max(src_rect.min.y);
+            let ix1 = x1.min(src_rect.max.x);
+            let iy1 = y1.min(src_rect.max.y);
+            if ix1 <= ix0 || iy1 <= iy0 {
+                return None;
+            }
+            Some(egui::Rect::from_min_max(
+                egui::pos2(
+                    dst_rect.min.x + (ix0 - src_rect.min.x) * sx,
+                    dst_rect.min.y + (iy0 - src_rect.min.y) * sy,
+                ),
+                egui::pos2(
+                    dst_rect.min.x + (ix1 - src_rect.min.x) * sx,
+                    dst_rect.min.y + (iy1 - src_rect.min.y) * sy,
+                ),
+            ))
+        };
+
+        if show_heat {
+            let total = self.pipeline.grid.total_tiles.as_u16();
+            for i in 0..total {
+                let idx = TileIndex(i);
+                let Some(coord) = self.pipeline.grid.index_to_coord(idx) else {
+                    continue;
+                };
+                let x0 = coord.x.as_u8() as f32 * TILE_W as f32;
+                let y0 = coord.y.as_u8() as f32 * TILE_H as f32;
+                let Some(r) = map_rect(x0, y0, x0 + TILE_W as f32, y0 + TILE_H as f32) else {
+                    continue;
+                };
+                let color = match self.pipeline.tile_modes[idx.as_usize()] {
+                    TileMode::Sub444 => egui::Color32::from_rgba_unmultiplied(60, 210, 90, 48),
+                    TileMode::Sub420 => egui::Color32::from_rgba_unmultiplied(60, 150, 240, 72),
+                    TileMode::Packed420 => egui::Color32::from_rgba_unmultiplied(245, 165, 40, 105),
+                    TileMode::Raw420 => egui::Color32::from_rgba_unmultiplied(240, 55, 55, 115),
+                };
+                painter.rect_filled(r, 0.0, color);
+            }
+        }
+
+        if show_rects {
+            let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 70, 70));
+            for r in &self.pipeline.metrics.dirty_rects {
+                let x0 = r.x.as_u16() as f32;
+                let y0 = r.y.as_u16() as f32;
+                let x1 = x0 + r.width.as_u16() as f32;
+                let y1 = y0 + r.height.as_u16() as f32;
+                if let Some(mapped) = map_rect(x0, y0, x1, y1) {
+                    painter.rect_stroke(mapped, 0.0, stroke, egui::StrokeKind::Inside);
+                }
+            }
+        }
+    }
+
     fn draw_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+
         egui::Panel::left("controls")
             .resizable(true)
             .default_size(300.0)
@@ -885,17 +1415,32 @@ impl ViewerApp {
                     ui.label("3 x R8 (Y/Co/Cg) -> GLSL RGB");
                     ui.separator();
 
-                    // Источник изображения
-                    ui.strong("Frames");
-                    let mut next_idx = None;
+                    // Группировка изображений по высоте кадра (1080p, 2K и т.д.)
+                    ui.strong("Frames (by height)");
+                    let mut groups: BTreeMap<u16, Vec<(usize, &LoadedImage)>> = BTreeMap::new();
                     for (idx, img) in self.images.iter().enumerate() {
-                        let label = format!("{} ({}x{})", img.name, img.width, img.height);
-                        if ui
-                            .selectable_label(idx == self.selected_idx, label)
-                            .clicked()
-                        {
-                            next_idx = Some(idx);
-                        }
+                        groups.entry(img.height).or_default().push((idx, img));
+                    }
+
+                    let mut next_idx = None;
+                    for (height, entries) in groups {
+                        let header_label =
+                            format!("{} [{}]", height_group_label(height), entries.len());
+                        egui::CollapsingHeader::new(header_label)
+                            .id_salt(("frame_group", height))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for (idx, img) in entries {
+                                    let label =
+                                        format!("{} ({}x{})", img.name, img.width, img.height);
+                                    if ui
+                                        .selectable_label(idx == self.selected_idx, label)
+                                        .clicked()
+                                    {
+                                        next_idx = Some(idx);
+                                    }
+                                }
+                            });
                     }
                     if let Some(idx) = next_idx {
                         self.select_image(idx);
@@ -903,7 +1448,6 @@ impl ViewerApp {
 
                     ui.separator();
 
-                    // Настройки профиля и кодека
                     ui.strong("Codec & Profile");
                     let mut reencode = false;
                     egui::ComboBox::from_label("Profile")
@@ -956,7 +1500,6 @@ impl ViewerApp {
 
                     ui.separator();
 
-                    // Симулятор живых дельт
                     ui.strong("Live Delta Simulator");
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut self.sim_mode, SimMode::Paused, "Paused");
@@ -972,16 +1515,65 @@ impl ViewerApp {
 
                     ui.separator();
 
-                    // Оверлеи и масштаб
+                    ui.strong("Compare & Camera");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.compare_mode, CompareMode::Single, "Single");
+                        ui.selectable_value(
+                            &mut self.compare_mode,
+                            CompareMode::SideBySide,
+                            "Side-by-Side",
+                        );
+                        ui.selectable_value(
+                            &mut self.compare_mode,
+                            CompareMode::SplitWipe,
+                            "Split Wipe",
+                        );
+                    });
+                    if self.compare_mode != CompareMode::Single {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(
+                                &mut self.split_orientation,
+                                SplitOrientation::Horizontal,
+                                "Horizontal",
+                            );
+                            ui.selectable_value(
+                                &mut self.split_orientation,
+                                SplitOrientation::Vertical,
+                                "Vertical",
+                            );
+                        });
+                    }
+                    if self.compare_mode == CompareMode::SplitWipe {
+                        ui.add(egui::Slider::new(&mut self.wipe_pos, 0.0..=1.0).text("Wipe"));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.monospace(format!("Zoom: {:.1}x", self.zoom));
+                        if ui.button("1:1").clicked() {
+                            self.zoom = 1.0 / ctx.pixels_per_point().max(1.0);
+                        }
+                        if ui.button("Reset").clicked() {
+                            self.reset_camera();
+                        }
+                    });
+                    ui.small("Wheel: zoom | Middle/Shift+Drag: pan");
+
+                    ui.separator();
+
                     ui.strong("View & Overlays");
+                    if ui
+                        .checkbox(&mut self.show_diff_x8, "Diff x8 (|orig - dec|)")
+                        .changed()
+                    {
+                        self.compare_dirty = true;
+                    }
                     ui.checkbox(&mut self.show_dirty_rects, "Show GPU dirty_rects");
                     ui.checkbox(&mut self.show_mode_heatmap, "Show TileMode heatmap");
-                    ui.checkbox(&mut self.pixel_perfect_1to1, "1:1 Pixel scale (Scroll)");
                     if ui
                         .checkbox(&mut self.linear_filter, "GL_LINEAR (off = NEAREST)")
                         .changed()
                     {
                         self.shared_gpu.lock().unwrap().linear_filter = self.linear_filter;
+                        self.compare_dirty = true;
                     }
 
                     if self.show_mode_heatmap {
@@ -995,7 +1587,6 @@ impl ViewerApp {
 
                     ui.separator();
 
-                    // Телеметрия последнего кадра
                     let m = &self.pipeline.metrics;
                     let upload = self.shared_gpu.lock().unwrap().last_upload;
                     let total_tiles = self.pipeline.grid.total_tiles.as_usize();
@@ -1056,6 +1647,8 @@ impl ViewerApp {
                 });
             });
 
+        self.sync_compare_textures(&ctx);
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -1063,106 +1656,97 @@ impl ViewerApp {
                     .inner_margin(egui::Margin::ZERO),
             )
             .show(ui, |ui| {
-                let src_w = self.pipeline.width as f32;
-                let src_h = self.pipeline.height as f32;
+                let avail = ui.available_size();
+                if avail.x <= 4.0 || avail.y <= 4.0 {
+                    return;
+                }
 
-                if self.pixel_perfect_1to1 {
-                    let ppp = ui.ctx().pixels_per_point();
-                    let logical_size = egui::vec2(src_w / ppp, src_h / ppp);
-                    egui::ScrollArea::both().show(ui, |ui| {
-                        let (rect, _) = ui.allocate_exact_size(logical_size, egui::Sense::hover());
-                        self.paint_video_and_overlays(ui, rect);
-                    });
-                } else {
-                    let avail = ui.available_size();
-                    let scale = (avail.x / src_w).min(avail.y / src_h).max(0.05);
-                    let display = egui::vec2(src_w * scale, src_h * scale);
-                    let (outer, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
-                    let rect = egui::Rect::from_center_size(outer.center(), display);
-                    self.paint_video_and_overlays(ui, rect);
+                match self.compare_mode {
+                    CompareMode::Single => {
+                        let (pane_rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+                        self.handle_camera_input(ui, pane_rect);
+                        let src_rect = self.compute_src_rect(pane_rect, self.zoom);
+                        let dst_rect = self.fit_dst_rect_in_viewport(pane_rect, src_rect);
+                        self.draw_decoded_clipped(
+                            ui,
+                            dst_rect,
+                            dst_rect,
+                            src_rect,
+                            false,
+                            self.show_dirty_rects,
+                            self.show_mode_heatmap,
+                        );
+                    }
+                    CompareMode::SideBySide => {
+                        let gap = 4.0;
+                        let (left_vp, right_vp) = match self.split_orientation {
+                            SplitOrientation::Horizontal => {
+                                let half_w = ((avail.x - gap) * 0.5).max(1.0);
+                                let l = egui::Rect::from_min_size(
+                                    ui.min_rect().min,
+                                    egui::vec2(half_w, avail.y),
+                                );
+                                let r = egui::Rect::from_min_size(
+                                    egui::pos2(l.max.x + gap, l.min.y),
+                                    egui::vec2(half_w, avail.y),
+                                );
+                                (l, r)
+                            }
+                            SplitOrientation::Vertical => {
+                                let half_h = ((avail.y - gap) * 0.5).max(1.0);
+                                let t = egui::Rect::from_min_size(
+                                    ui.min_rect().min,
+                                    egui::vec2(avail.x, half_h),
+                                );
+                                let b = egui::Rect::from_min_size(
+                                    egui::pos2(t.min.x, t.max.y + gap),
+                                    egui::vec2(avail.x, half_h),
+                                );
+                                (t, b)
+                            }
+                        };
+                        let union_vp = left_vp.union(right_vp);
+                        let _ = ui.allocate_exact_size(avail, egui::Sense::hover());
+                        self.handle_camera_input(ui, union_vp);
+
+                        let src_rect = self.compute_src_rect(union_vp, self.zoom);
+                        let left_dst = self.fit_dst_rect_in_viewport(left_vp, src_rect);
+                        let right_dst = self.fit_dst_rect_in_viewport(right_vp, src_rect);
+                        self.draw_original_clipped(ui, left_dst, left_dst, src_rect, "Original");
+                        self.draw_decoded_clipped(
+                            ui,
+                            right_dst,
+                            right_dst,
+                            src_rect,
+                            false,
+                            self.show_dirty_rects,
+                            self.show_mode_heatmap,
+                        );
+                    }
+                    CompareMode::SplitWipe => {
+                        let (pane_rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
+                        self.handle_camera_input(ui, pane_rect);
+                        self.draw_split_wipe(ui, pane_rect);
+                    }
                 }
             });
     }
+}
 
-    fn paint_video_and_overlays(&self, ui: &mut egui::Ui, rect: egui::Rect) {
-        let shared = Arc::clone(&self.shared_gpu);
-        let cb = egui::PaintCallback {
-            rect,
-            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
-                let gl = painter.gl();
-                let mut state = shared.lock().unwrap();
-                let linear = state.linear_filter;
-                let force_full = state.needs_full_upload;
-                let pending = std::mem::take(&mut state.pending_rects);
-                state.needs_full_upload = false;
-
-                let (src_w, src_h) = (state.src_width, state.src_height);
-                if let Some(mut renderer) = state.renderer.take() {
-                    if force_full || !pending.is_empty() {
-                        state.last_upload =
-                            renderer.upload(gl, &state.shadow, &pending, force_full, linear);
-                    }
-                    renderer.draw(gl, src_w, src_h);
-                    state.renderer = Some(renderer);
-                }
-            })),
-        };
-        ui.painter().add(cb);
-
-        let sx = rect.width() / self.pipeline.width as f32;
-        let sy = rect.height() / self.pipeline.height as f32;
-        let painter = ui.painter_at(rect);
-
-        // Оверлей 1: Heatmap режимов тайлов (32x16)
-        if self.show_mode_heatmap {
-            let total = self.pipeline.grid.total_tiles.as_u16();
-            for i in 0..total {
-                let idx = TileIndex(i);
-                let Some(coord) = self.pipeline.grid.index_to_coord(idx) else {
-                    continue;
-                };
-                let tx = coord.x.as_u8() as usize;
-                let ty = coord.y.as_u8() as usize;
-                let mode = self.pipeline.tile_modes[idx.as_usize()];
-                let color = match mode {
-                    TileMode::Sub444 => egui::Color32::from_rgba_unmultiplied(60, 210, 90, 48),
-                    TileMode::Sub420 => egui::Color32::from_rgba_unmultiplied(60, 150, 240, 72),
-                    TileMode::Packed420 => egui::Color32::from_rgba_unmultiplied(245, 165, 40, 105),
-                    TileMode::Raw420 => egui::Color32::from_rgba_unmultiplied(240, 55, 55, 115),
-                };
-                let min = egui::pos2(
-                    rect.min.x + (tx * TILE_W) as f32 * sx,
-                    rect.min.y + (ty * TILE_H) as f32 * sy,
-                );
-                let max = egui::pos2(
-                    rect.min.x + ((tx + 1) * TILE_W) as f32 * sx,
-                    rect.min.y + ((ty + 1) * TILE_H) as f32 * sy,
-                );
-                painter.rect_filled(egui::Rect::from_min_max(min, max), 0.0, color);
-            }
-        }
-
-        // Оверлей 2: Рамки GPU dirty_rects
-        if self.show_dirty_rects {
-            let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 70, 70));
-            for r in &self.pipeline.metrics.dirty_rects {
-                let min = egui::pos2(
-                    rect.min.x + r.x.as_u16() as f32 * sx,
-                    rect.min.y + r.y.as_u16() as f32 * sy,
-                );
-                let max = egui::pos2(
-                    rect.min.x + (r.x.as_u16() + r.width.as_u16()) as f32 * sx,
-                    rect.min.y + (r.y.as_u16() + r.height.as_u16()) as f32 * sy,
-                );
-                painter.rect_stroke(
-                    egui::Rect::from_min_max(min, max),
-                    0.0,
-                    stroke,
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-    }
+fn draw_tag(painter: &egui::Painter, rect: egui::Rect, text: &str) {
+    let badge = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(130.0, 22.0));
+    painter.rect_filled(
+        badge,
+        4.0,
+        egui::Color32::from_rgba_unmultiplied(15, 15, 20, 190),
+    );
+    painter.text(
+        badge.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::monospace(12.0),
+        egui::Color32::WHITE,
+    );
 }
 
 impl eframe::App for ViewerApp {
