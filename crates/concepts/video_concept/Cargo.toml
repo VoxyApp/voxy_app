@@ -1,0 +1,100 @@
+[package]
+name = "video_concept"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+authors.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Подключение lib_crypto для impl Random for Ssrc при переносе в основной workspace
+crypto = []
+# Опциональное распараллеливание обработки тайлов (включается после проверки бенчмарком)
+parallel = ["dep:rayon"]
+alloc-profiling = ["lib_utils/alloc-profiling", "voxy_dock/alloc-profiling"]
+
+[dependencies]
+# -- My Libs
+grapple_utils = { workspace = true }
+
+# -- Internal App Libs
+lib_protocol = { workspace = true, features = [
+    "envelope",
+    "commands",
+    "handler",
+] }
+lib_crypto = { workspace = true }
+lib_utils = { workspace = true, features = ["state"] }
+
+voxy_dock = { workspace = true, default-features = false }
+voxy_common = { workspace = true, default-features = false }
+
+# -- Tracing
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# -- JSON
+serde = { workspace = true }
+
+# -- UI
+egui = { workspace = true }
+eframe = { workspace = true }
+
+# -- Other
+derive_more = { workspace = true }
+serde_repr = { workspace = true }
+
+# video
+rayon = { version = "1", optional = true }
+lz4_flex = { version = "0.14.2", default-features = false, features = [
+    "alloc",
+    "safe-encode",
+    "safe-decode",
+    "checked-decode",
+] }
+
+#Other
+crossfire = { workspace = true }
+rustc-hash = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tokio_with_wasm = { workspace = true, features = [
+    "sync",
+    "time",
+    "rt",
+    "macros",
+] }
+console_error_panic_hook = "0.1"
+tracing-wasm = "0.2"
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    # Базовые DOM-типы
+    "Window",
+    "Document",
+    "HtmlCanvasElement",
+    "Navigator",
+    "Location",
+    "UrlSearchParams",
+    "DomException",
+    "DomStringList",
+    "Event",
+    "EventTarget",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+criterion = { workspace = true }
+image = "0.25"

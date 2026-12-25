@@ -23,6 +23,8 @@ members = [
     # -- Framework
     "crates/libs/service_framework",
 
+    # -- Concepts
+    "crates/concepts/video_concept",
 
     # -- Apps
     "crates/apps/app",

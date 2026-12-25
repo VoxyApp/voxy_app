@@ -1,0 +1,233 @@
+use crate::consts::{
+    FRAME_ID_MASK, MEDIA_EPOCH_MASK, PERMILLE_MAX, TILE_H_SHIFT, TILE_W_SHIFT, TILE_X_MAX,
+    TILE_Y_MAX,
+};
+use crate::utils;
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pixels(pub u16);
+
+impl Pixels {
+    pub const fn as_u16(self) -> u16 {
+        self.0
+    }
+
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+
+    pub const fn padded_to_tile_w(self) -> Self {
+        Self(utils::align_up_tile_w(self.0))
+    }
+
+    pub const fn padded_to_tile_h(self) -> Self {
+        Self(utils::align_up_tile_h(self.0))
+    }
+
+    pub const fn tile_count_x(self) -> TileCount {
+        TileCount(self.padded_to_tile_w().0 >> TILE_W_SHIFT)
+    }
+
+    pub const fn tile_count_y(self) -> TileCount {
+        TileCount(self.padded_to_tile_h().0 >> TILE_H_SHIFT)
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Stride(pub u16);
+
+impl Stride {
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TileCount(pub u16);
+
+impl TileCount {
+    pub const fn as_u16(self) -> u16 {
+        self.0
+    }
+
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TileX(u8);
+
+impl TileX {
+    pub const fn try_new(raw: u8) -> Option<Self> {
+        if raw <= TILE_X_MAX {
+            Some(Self(raw))
+        } else {
+            None
+        }
+    }
+
+    pub const fn new_masked(raw: u8) -> Self {
+        Self(raw & TILE_X_MAX)
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self.0
+    }
+
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TileY(u8);
+
+impl TileY {
+    pub const fn try_new(raw: u8) -> Option<Self> {
+        if raw <= TILE_Y_MAX {
+            Some(Self(raw))
+        } else {
+            None
+        }
+    }
+
+    pub const fn new_masked(raw: u8) -> Self {
+        Self(raw)
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self.0
+    }
+
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TileCoord {
+    pub x: TileX,
+    pub y: TileY,
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameId(u16);
+
+impl FrameId {
+    pub const fn new_masked(raw: u16) -> Self {
+        Self(raw & FRAME_ID_MASK)
+    }
+
+    pub const fn next(self) -> Self {
+        Self((self.0 + 1) & FRAME_ID_MASK)
+    }
+
+    pub const fn as_u16(self) -> u16 {
+        self.0
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorkerCount(pub u8);
+
+impl WorkerCount {
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TileIndex(pub u16);
+
+impl TileIndex {
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SlotIdx(pub u8);
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ByteLen(pub u32);
+
+impl ByteLen {
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MediaEpoch(u8);
+
+impl MediaEpoch {
+    pub const fn new_masked(raw: u8) -> Self {
+        Self(raw & MEDIA_EPOCH_MASK)
+    }
+
+    pub const fn next(self) -> Self {
+        Self((self.0 + 1) & MEDIA_EPOCH_MASK)
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self.0
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Permille(u16);
+
+impl Permille {
+    pub const fn try_new(raw: u16) -> Option<Self> {
+        if raw <= PERMILLE_MAX {
+            Some(Self(raw))
+        } else {
+            None
+        }
+    }
+
+    pub const fn new_clamped(raw: u16) -> Self {
+        if raw > PERMILLE_MAX {
+            Self(PERMILLE_MAX)
+        } else {
+            Self(raw)
+        }
+    }
+
+    pub const fn as_u16(self) -> u16 {
+        self.0
+    }
+}
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Millis(pub u32);
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Micros(pub u64);
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BitrateKbps(pub u32);
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MaxDatagramSize(pub u16);
+
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FramesPerSec(pub u8);
