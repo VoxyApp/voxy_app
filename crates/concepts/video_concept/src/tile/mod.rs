@@ -100,6 +100,38 @@ impl TileDirtyMask {
         }
     }
 
+    #[inline]
+    pub fn mutate_bits(&mut self, f: impl FnOnce(&mut [u64; TILE_MASK_WORDS_4K])) {
+        f(&mut self.bits);
+        let mut count = 0u32;
+        for word in self.bits {
+            count += word.count_ones();
+        }
+        self.dirty_count = TileCount(count as u16);
+    }
+
+    #[inline(always)]
+    pub const fn clear_bit(&mut self, idx: TileIndex) {
+        let i = idx.as_usize();
+        debug_assert!(i < MAX_TILES_4K);
+        let word = i >> 6;
+        let bit = 1u64 << (i & 63);
+        if (self.bits[word] & bit) != 0 {
+            self.bits[word] &= !bit;
+            self.dirty_count.0 -= 1;
+        }
+    }
+
+    #[inline]
+    pub fn union_with(&mut self, other: &TileDirtyMask) {
+        let mut count = 0u32;
+        for i in 0..TILE_MASK_WORDS_4K {
+            self.bits[i] |= other.bits[i];
+            count += self.bits[i].count_ones();
+        }
+        self.dirty_count = TileCount(count as u16);
+    }
+
     #[inline(always)]
     pub fn clear(&mut self) {
         self.bits = [0u64; TILE_MASK_WORDS_4K];

@@ -743,6 +743,7 @@ impl ViewerApp {
             enable_rir: self.enable_rir,
             enable_copy_rect: self.enable_copy_rect,
             force_keyframe,
+            max_frame_wire_bytes: None,
         };
 
         let mut gpu = self.shared_gpu.lock().unwrap();

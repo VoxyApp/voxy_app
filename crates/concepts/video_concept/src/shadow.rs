@@ -139,6 +139,23 @@ impl TileShadowBuffer {
         })
     }
 
+    /// Записывает до `out.len()` индексов тайлов, ещё не полученных в текущей эпохе.
+    pub fn collect_missing_tiles(&self, out: &mut [TileIndex]) -> usize {
+        let total = self.grid.total_tiles.as_u16();
+        let mut written = 0usize;
+        for i in 0..total {
+            if written >= out.len() {
+                break;
+            }
+            let idx = TileIndex(i);
+            if !self.filled_mask.is_set(idx) {
+                out[written] = idx;
+                written += 1;
+            }
+        }
+        written
+    }
+
     /// Принимает тайл, если он ещё не приходил в этой эпохе, либо `(new - last) & 0x07FF < 1024`
     /// (0 разрешает дубликат), либо тайл не обновлялся >= 8 с.
     #[inline]

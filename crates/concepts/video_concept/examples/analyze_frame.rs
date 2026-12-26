@@ -178,6 +178,7 @@ impl StreamSession {
             enable_rir: opts.enable_rir,
             enable_copy_rect: true,
             force_keyframe: opts.independent_keyframes,
+            max_frame_wire_bytes: None,
         };
 
         let rep = self
