@@ -1,4 +1,5 @@
 use crate::scroll::{MoveRect, apply_move};
+use crate::strip::StripRect;
 use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -273,6 +274,48 @@ impl TileShadowBuffer {
                         self.tile_updated_ms[i] = now_ms;
                     }
                 }
+            }
+        }
+        Some(())
+    }
+
+    /// Записывает полосу (плоскости Y, Co, Cg подряд). Тайлы новее `frame_id` не трогает.
+    pub fn blit_strip(
+        &mut self,
+        rect: StripRect,
+        planes: &[u8],
+        frame_id: FrameId,
+        now_ms: u64,
+    ) -> Option<()> {
+        let stride = self.stride_bytes();
+        let area = rect.w * rect.h;
+        if planes.len() != area * 3
+            || rect.x + rect.w > stride
+            || (rect.y + rect.h) * stride > self.y_plane.len()
+        {
+            return None;
+        }
+        let tiles_x = self.grid.tiles_x.as_usize();
+        for ty in rect.y / TILE_H..=(rect.y + rect.h - 1) / TILE_H {
+            for tx in rect.x / TILE_W..=(rect.x + rect.w - 1) / TILE_W {
+                let i = ty * tiles_x + tx;
+                let idx = TileIndex(i as u16);
+                if !self.should_accept_tile(idx, frame_id, now_ms) {
+                    continue;
+                }
+                let x0 = (tx * TILE_W).max(rect.x);
+                let x1 = ((tx + 1) * TILE_W).min(rect.x + rect.w);
+                for y in (ty * TILE_H).max(rect.y)..((ty + 1) * TILE_H).min(rect.y + rect.h) {
+                    let from = (y - rect.y) * rect.w + (x0 - rect.x);
+                    let to = y * stride + x0;
+                    let n = x1 - x0;
+                    self.y_plane[to..to + n].copy_from_slice(&planes[from..from + n]);
+                    self.co_plane[to..to + n].copy_from_slice(&planes[area + from..][..n]);
+                    self.cg_plane[to..to + n].copy_from_slice(&planes[2 * area + from..][..n]);
+                }
+                self.dirty_mask.set(idx);
+                self.tile_frame_ids[i] = frame_id.as_u16();
+                self.tile_updated_ms[i] = now_ms;
             }
         }
         Some(())

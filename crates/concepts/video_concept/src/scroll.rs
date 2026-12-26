@@ -81,21 +81,39 @@ pub fn apply_move(buf: &mut [u8], stride: usize, bpp: usize, m: MoveRect) -> Opt
     Some(())
 }
 
+/// 4 независимые дорожки: нет длинной цепочки зависимостей по умножению.
 fn row_hash(row: &[u8]) -> u64 {
-    row.as_chunks::<8>()
-        .0
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325, |h, c| {
-            (h ^ u64::from_le_bytes(*c))
-                .wrapping_mul(0x0000_0100_0000_01b3)
-                .rotate_left(23)
-        })
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    const SEED: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut lanes = [SEED, SEED ^ 1, SEED ^ 2, SEED ^ 3];
+    let mix = |h: u64, c: &[u8; 8]| {
+        (h ^ u64::from_le_bytes(*c))
+            .wrapping_mul(PRIME)
+            .rotate_left(23)
+    };
+    let (words, _) = row.as_chunks::<8>();
+    let (quads, tail) = words.as_chunks::<4>();
+    for quad in quads {
+        for (lane, word) in lanes.iter_mut().zip(quad) {
+            *lane = mix(*lane, word);
+        }
+    }
+    for (lane, word) in lanes.iter_mut().zip(tail) {
+        *lane = mix(*lane, word);
+    }
+    lanes[0] ^ lanes[1].rotate_left(17) ^ lanes[2].rotate_left(31) ^ lanes[3].rotate_left(47)
 }
+
+/// Голосов за один dy, после которых дальше можно не хешировать.
+/// Выборку "каждая N-я строка" не используем: она резонирует с высотой строки текста.
+const ENOUGH_VOTES: u16 = 48;
 
 #[derive(Debug)]
 pub struct ScrollDetector {
     table: Box<[(u64, u16)]>,
     votes: Box<[u16]>,
+    /// dy прошлого кадра по полосам, 0 = нет подсказки.
+    hints: [i16; MAX_MOVES],
 }
 
 impl Default for ScrollDetector {
@@ -103,11 +121,21 @@ impl Default for ScrollDetector {
         Self {
             table: vec![(0, EMPTY); SLOTS].into_boxed_slice(),
             votes: vec![0; 2 * MAX_ROWS].into_boxed_slice(),
+            hints: [0; MAX_MOVES],
         }
     }
 }
 
 impl ScrollDetector {
+    /// Был ли сдвиг в прошлом вызове: тогда `detect` стоит запускать без предварительного diff.
+    pub fn has_hint(&self) -> bool {
+        self.hints.iter().any(|&dy| dy != 0)
+    }
+
+    pub fn clear_hints(&mut self) {
+        self.hints = [0; MAX_MOVES];
+    }
+
     fn slot(&self, hash: u64) -> usize {
         let mut i = (hash >> 32) as usize % SLOTS;
         // Строк не больше MAX_ROWS < SLOTS, свободный слот всегда есть.
@@ -153,12 +181,46 @@ impl ScrollDetector {
         w: usize,
         rows: usize,
     ) -> Option<MoveRect> {
+        let strip = x / STRIP_W;
+        let hint = std::mem::take(self.hints.get_mut(strip)?);
         let row = |y: usize| -> Range<usize> { y * stride + x * 4..y * stride + (x + w) * 4 };
-        let changed = (0..rows).filter(|&y| prev[row(y)] != curr[row(y)]).count();
-        if changed < usize::from(MIN_VOTES) {
+        // Достаточно убедиться, что изменений не меньше порога.
+        let enough = (0..rows)
+            .filter(|&y| prev[row(y)] != curr[row(y)])
+            .take(usize::from(MIN_VOTES))
+            .count()
+            == usize::from(MIN_VOTES);
+        if !enough {
             return None;
         }
 
+        // Быстрый путь: скролл обычно продолжается с той же скоростью.
+        let mut found = None;
+        if hint != 0 {
+            found = verify(prev, curr, row, rows, isize::from(hint));
+        }
+        if found.is_none() {
+            let dy = self.vote(prev, curr, row, rows)?;
+            found = verify(prev, curr, row, rows, dy);
+        }
+        let (dy, start, len) = found?;
+        self.hints[strip] = dy as i16;
+        Some(MoveRect {
+            x: x as u16,
+            y: start as u16,
+            w: w as u16,
+            h: len as u16,
+            dy: dy as i16,
+        })
+    }
+
+    fn vote(
+        &mut self,
+        prev: &[u8],
+        curr: &[u8],
+        row: impl Fn(usize) -> Range<usize>,
+        rows: usize,
+    ) -> Option<isize> {
         self.table.fill((0, EMPTY));
         self.votes.fill(0);
         for y in 0..rows {
@@ -177,36 +239,67 @@ impl ScrollDetector {
                 continue;
             }
             let (_, py) = self.table[self.slot(row_hash(&curr[row(y)]))];
-            if py != EMPTY && py != DUP {
-                self.votes[y + MAX_ROWS - usize::from(py)] += 1;
+            if py == EMPTY || py == DUP {
+                continue;
+            }
+            let i = y + MAX_ROWS - usize::from(py);
+            self.votes[i] += 1;
+            if i != MAX_ROWS && self.votes[i] >= ENOUGH_VOTES {
+                return Some(i as isize - MAX_ROWS as isize);
             }
         }
-
         let (best, &n) = self.votes.iter().enumerate().max_by_key(|(_, n)| **n)?;
         let dy = best as isize - MAX_ROWS as isize;
-        if n < MIN_VOTES || dy == 0 {
-            return None;
-        }
+        (n >= MIN_VOTES && dy != 0).then_some(dy)
+    }
+}
 
-        // Точная проверка: самый длинный непрерывный участок совпадений.
-        let (mut start, mut len, mut run) = (0, 0, 0);
-        for y in 0..rows {
-            let same = y
-                .checked_add_signed(-dy)
-                .filter(|&s| s < rows)
-                .is_some_and(|s| curr[row(y)] == prev[row(s)]);
-            run = if same { run + 1 } else { 0 };
-            if run > len {
-                (len, start) = (run, y + 1 - run);
+/// Самый длинный участок точного совпадения при сдвиге dy: (dy, начало, длина).
+/// Отклоняется, если реально изменившихся строк в нём мало (пустой фон).
+fn verify(
+    prev: &[u8],
+    curr: &[u8],
+    row: impl Fn(usize) -> Range<usize>,
+    rows: usize,
+    dy: isize,
+) -> Option<(isize, usize, usize)> {
+    let need = usize::from(MIN_VOTES);
+    let (mut start, mut len) = (0, 0);
+    let (mut run, mut run_gain) = (0, 0);
+    for y in 0..rows {
+        let same = y
+            .checked_add_signed(-dy)
+            .filter(|&s| s < rows)
+            .is_some_and(|s| curr[row(y)] == prev[row(s)]);
+        if !same {
+            (run, run_gain) = (0, 0);
+            continue;
+        }
+        run += 1;
+        if run_gain < need {
+            run_gain += usize::from(curr[row(y)] != prev[row(y)]);
+        }
+        if run_gain >= need && run > len {
+            (start, len) = (y + 1 - run, run);
+        }
+    }
+    (len >= MIN_RUN).then_some((dy, start, len))
+}
+
+/// Помечает тайлы, которых касается прямоугольник назначения.
+pub fn mark_tiles(m: MoveRect, tiles_x: usize, bits: &mut [u64; TILE_MASK_WORDS_4K]) {
+    let (x, y) = (usize::from(m.x), usize::from(m.y));
+    let (w, h) = (usize::from(m.w), usize::from(m.h));
+    if w == 0 || h == 0 {
+        return;
+    }
+    for ty in y / TILE_H..=(y + h - 1) / TILE_H {
+        for tx in x / TILE_W..=(x + w - 1) / TILE_W {
+            let i = ty * tiles_x + tx;
+            if let Some(word) = bits.get_mut(i / 64) {
+                *word |= 1 << (i % 64);
             }
         }
-        (len >= MIN_RUN).then_some(MoveRect {
-            x: x as u16,
-            y: start as u16,
-            w: w as u16,
-            h: len as u16,
-            dy: dy as i16,
-        })
     }
 }
 
@@ -316,7 +409,11 @@ impl CopySequence {
                 CopyAction::Apply
             }
             0 | 0x8000.. => CopyAction::Ignore,
-            _ => CopyAction::Resync,
+            // Разрыв: принимаем новый seq, иначе приём встанет навсегда.
+            _ => {
+                self.last = seq;
+                CopyAction::Resync
+            }
         }
     }
 }

@@ -184,6 +184,12 @@ impl MediaEpoch {
     pub const fn as_u8(self) -> u8 {
         self.0
     }
+
+    /// Новее ли `self`, чем `other`, с учётом переполнения: вперёд не более половины круга.
+    pub const fn is_newer_than(self, other: Self) -> bool {
+        let ahead = self.0.wrapping_sub(other.0) & MEDIA_EPOCH_MASK;
+        ahead != 0 && ahead <= MEDIA_EPOCH_MASK / 2
+    }
 }
 
 #[repr(transparent)]

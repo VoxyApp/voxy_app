@@ -13,7 +13,9 @@ use video_concept::control::{
 use video_concept::format::{TileMode, VideoCodecId};
 use video_concept::shadow::TileShadowBuffer;
 use video_concept::tile::rects::DirtyRect;
-use video_concept::tile::session::{EncodeOptions, TileDecoderSession, TileEncoderSession};
+use video_concept::tile::session::{
+    EncodeOptions, TileDecoderSession, TileEncoderSession, wire_budget_for_dt,
+};
 use video_concept::types::{MediaEpoch, Millis, TileIndex};
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -488,6 +490,7 @@ struct FrameMetrics {
     dec_time: Duration,
     dirty_rects: Vec<DirtyRect>,
     copy_moves: usize,
+    pending: u16,
 }
 
 impl Default for FrameMetrics {
@@ -507,6 +510,7 @@ impl Default for FrameMetrics {
             dec_time: Duration::ZERO,
             dirty_rects: Vec::new(),
             copy_moves: 0,
+            pending: 0,
         }
     }
 }
@@ -540,6 +544,9 @@ struct ViewerApp {
     force_420: bool,
     enable_rir: bool,
     enable_copy_rect: bool,
+    limit_bitrate: bool,
+    bitrate_kbps: u32,
+    motion_y_bits: u8,
     sim_mode: SimMode,
     sim_fps: u32,
     compare_mode: CompareMode,
@@ -595,6 +602,9 @@ impl ViewerApp {
             force_420: false,
             enable_rir: true,
             enable_copy_rect: true,
+            limit_bitrate: false,
+            bitrate_kbps: 20_000,
+            motion_y_bits: 5,
             sim_mode: SimMode::Paused,
             sim_fps: 60,
             compare_mode: CompareMode::Single,
@@ -746,7 +756,9 @@ impl ViewerApp {
             enable_rir: self.enable_rir,
             enable_copy_rect: self.enable_copy_rect,
             force_keyframe,
-            max_frame_wire_bytes: None,
+            max_frame_wire_bytes: self
+                .limit_bitrate
+                .then(|| wire_budget_for_dt(self.bitrate_kbps, dt)),
         };
 
         let mut gpu = self.shared_gpu.lock().unwrap();
@@ -757,6 +769,7 @@ impl ViewerApp {
         }
 
         let mut dec_time = Duration::ZERO;
+        self.pipeline.enc.set_motion_quality(self.motion_y_bits);
         let rep = self
             .pipeline
             .enc
@@ -775,6 +788,15 @@ impl ViewerApp {
                 |_| {},
             )
             .expect("MTU fits 32x16 tile");
+
+        if rep.skipped {
+            // Канал занят: на экране остаётся прошлый целый кадр.
+            return;
+        }
+
+        if let Some(refresh) = self.pipeline.dec.take_refresh() {
+            self.pipeline.enc.request_retransmit_mask(&refresh);
+        }
 
         let dirty_rects = if rep.early_abort.is_some() || rep.hw_bypassed {
             gpu.shadow.clear_dirty();
@@ -808,16 +830,21 @@ impl ViewerApp {
             dec_time,
             dirty_rects,
             copy_moves: rep.copy_moves,
+            pending: rep.pending_remaining,
         };
         self.compare_dirty = true;
     }
 
     fn tick_logic(&mut self, ctx: &egui::Context) {
-        if self.sim_mode != SimMode::Paused {
+        let running = self.sim_mode != SimMode::Paused;
+        // На паузе тоже досылаем очередь и повторы.
+        if running || self.pipeline.enc.has_backlog() {
             let step_interval = Duration::from_secs_f64(1.0 / self.sim_fps.max(1) as f64);
             if self.last_sim_step.elapsed() >= step_interval {
                 self.last_sim_step = Instant::now();
-                self.pipeline.sim_tick = self.pipeline.sim_tick.wrapping_add(1);
+                if running {
+                    self.pipeline.sim_tick = self.pipeline.sim_tick.wrapping_add(1);
+                }
                 self.encode_and_decode_frame(false);
             }
             ctx.request_repaint_after(Duration::from_millis(8));
@@ -1276,6 +1303,16 @@ impl ViewerApp {
                         .changed();
                     ui.checkbox(&mut self.enable_rir, "Enable finite RIR (Idle Silence)");
                     ui.checkbox(&mut self.enable_copy_rect, "CopyRect (vertical scroll)");
+                    ui.checkbox(&mut self.limit_bitrate, "Limit bitrate (pacing)");
+                    ui.add(
+                        egui::Slider::new(&mut self.motion_y_bits, 4..=8)
+                            .text("photo bits in motion (8 = lossless)"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.bitrate_kbps, 1000..=50_000)
+                            .logarithmic(true)
+                            .text("kbps"),
+                    );
 
                     ui.horizontal(|ui| {
                         if ui.button("Force Keyframe").clicked() {
@@ -1413,7 +1450,10 @@ impl ViewerApp {
                         m.rir_step,
                         if m.rir_idle { ", IDLE" } else { "" }
                     ));
-                    ui.monospace(format!("CopyRect moves: {}", m.copy_moves));
+                    ui.monospace(format!(
+                        "CopyRect moves: {} | pending: {}",
+                        m.copy_moves, m.pending
+                    ));
                     ui.monospace(format!(
                         "4:4:4={} | 4:2:0={}",
                         m.stats.sub444_tiles.as_u16(),

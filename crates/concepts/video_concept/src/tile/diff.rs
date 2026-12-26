@@ -1,4 +1,5 @@
 use crate::consts::{TILE_H, TILE_W};
+use crate::scroll::MoveRect;
 use crate::tile::{TileDirtyMask, TileGrid};
 use crate::types::{Pixels, Stride, TileIndex};
 
@@ -63,6 +64,66 @@ pub fn diff_bgra_frames(
     grid: TileGrid,
     mask: &mut TileDirtyMask,
 ) {
+    diff_bgra_moved(prev, curr, stride, grid, &[], mask);
+}
+
+/// Строки столбца тайлов `tx`, уже проверенные детектором: (от, до, неясно).
+/// «Неясно» = сдвиг задел только часть столбца: сравнивать с несдвинутым prev нельзя.
+fn moved_rows(moves: &[MoveRect], tx: usize, padded_w: usize) -> (usize, usize, bool) {
+    let left = tx * TILE_W;
+    for m in moves {
+        let (from, to) = (usize::from(m.x), usize::from(m.x) + usize::from(m.w));
+        if from >= left + TILE_W || to <= left {
+            continue;
+        }
+        // Правый край кадра: за ним только невидимое выравнивание.
+        let covers = from <= left && (left + TILE_W <= to || to + TILE_W > padded_w);
+        if !covers {
+            return (0, 0, true);
+        }
+        return (usize::from(m.y), usize::from(m.y) + usize::from(m.h), false);
+    }
+    (0, 0, false)
+}
+
+/// Диапазон изменившихся у приёмника строк тайла (внутри тайла), если тайл целиком понятен.
+pub fn changed_rows(
+    prev: &[u8],
+    curr: &[u8],
+    stride: usize,
+    padded_w: usize,
+    moves: &[MoveRect],
+    tx: usize,
+    ty: usize,
+) -> Option<(usize, usize)> {
+    let (skip_from, skip_to, unsure) = moved_rows(moves, tx, padded_w);
+    if unsure {
+        return None;
+    }
+    let changed = |r: &usize| {
+        let y = ty * TILE_H + r;
+        let at = y * stride + tx * TILE_W * 4;
+        !(skip_from..skip_to).contains(&y)
+            && prev.get(at..at + TILE_W * 4) != curr.get(at..at + TILE_W * 4)
+    };
+    let first = (0..TILE_H).find(changed)?;
+    let last = (0..TILE_H).rev().find(changed)?;
+    Some((first, last + 1))
+}
+
+/// Остаток после компенсации сдвигов: строки внутри `MoveRect` не сравниваются.
+///
+/// `moves` должны быть получены `ScrollDetector::detect` для этой же пары кадров: он уже
+/// проверил `curr[y] == prev[y - dy]` побайтно. Для непроверенных rects (например, от ОС)
+/// эта функция не годится.
+pub fn diff_bgra_moved(
+    prev: &[u8],
+    curr: &[u8],
+    stride: Stride,
+    grid: TileGrid,
+    moves: &[MoveRect],
+    mask: &mut TileDirtyMask,
+) {
     mask.clear();
 
     let s = stride.as_usize();
@@ -80,7 +141,13 @@ pub fn diff_bgra_frames(
             let col_off = tx * TILE_ROW_BGRA_BYTES;
             let mut dirty = false;
 
+            let (skip_from, skip_to, unsure) = moved_rows(moves, tx, grid.padded_width.as_usize());
+            dirty |= unsure;
+
             for r in 0..TILE_H {
+                if (skip_from..skip_to).contains(&(ty * TILE_H + r)) {
+                    continue;
+                }
                 let off = tile_row_base + r * s + col_off;
                 let a: &[u8; TILE_ROW_BGRA_BYTES] =
                     prev[off..off + TILE_ROW_BGRA_BYTES].try_into().unwrap();
