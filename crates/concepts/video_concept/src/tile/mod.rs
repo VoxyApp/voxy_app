@@ -2,6 +2,7 @@ pub mod batch;
 pub mod codec;
 pub mod diff;
 pub mod rects;
+pub mod session;
 pub mod ycocg;
 
 use lz4_flex::block::CompressTable;

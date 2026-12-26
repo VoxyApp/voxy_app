@@ -3,17 +3,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use image::{ImageBuffer, Rgba};
-use video_concept::consts::DATAGRAM_HEADER_BYTES;
-use video_concept::control::{
-    AdaptiveController, EarlyAbortReason, FrameEncodeStats, PowerProfile, VideoEncoderConfig,
-};
-use video_concept::format::VideoCodecId;
+
+use video_concept::control::{PowerProfile, VideoEncoderConfig};
 use video_concept::shadow::TileShadowBuffer;
-use video_concept::tile::batch::{TileBatchIter, TileBatchWriter};
-use video_concept::tile::codec::{VoxyTileDecoder, VoxyTileEncoder};
-use video_concept::tile::diff::{copy_bgra_padded, diff_bgra_frames};
-use video_concept::tile::{RirCursor, TileDirtyMask, TileGrid, TileScratch};
-use video_concept::types::{FrameId, MediaEpoch, Millis, Pixels, Stride, TileCount, TileIndex};
+use video_concept::tile::session::{EncodeOptions, TileDecoderSession, TileEncoderSession};
+use video_concept::types::{MediaEpoch, Millis};
 
 struct RunOptions {
     profile: PowerProfile,
@@ -133,54 +127,28 @@ impl SequenceTotals {
 }
 
 struct StreamSession {
-    width: u16,
-    height: u16,
-    grid: TileGrid,
-    dst_stride: Stride,
-    prev_padded: Vec<u8>,
-    curr_padded: Vec<u8>,
-    out_bgra: Vec<u8>,
-    mask: TileDirtyMask,
-    rir: RirCursor,
-    adaptive: AdaptiveController,
+    enc: TileEncoderSession,
+    dec: TileDecoderSession,
     shadow: TileShadowBuffer,
-    enc_scratch: Box<TileScratch>,
-    dec_scratch: Box<TileScratch>,
-    datagram_buf: Vec<u8>,
-    epoch: MediaEpoch,
-    frame_id: FrameId,
-    has_prev: bool,
+    out_bgra: Vec<u8>,
 }
 
 impl StreamSession {
     fn new(w: u16, h: u16, epoch: MediaEpoch, cfg: &VideoEncoderConfig) -> Self {
-        let grid = TileGrid::from_dimensions(Pixels(w), Pixels(h)).expect("valid dimensions");
-        let dst_stride = Stride(grid.padded_width.as_u16() * 4);
-        let buf_len = grid.padded_height.as_usize() * dst_stride.as_usize();
+        let enc = TileEncoderSession::new(w, h, epoch, cfg).expect("valid dimensions");
+        let buf_len = enc.grid().padded_height.as_usize() * enc.dst_stride().as_usize();
+        let shadow = TileShadowBuffer::new(enc.grid(), epoch).expect("valid shadow buffer");
 
         Self {
-            width: w,
-            height: h,
-            grid,
-            dst_stride,
-            prev_padded: vec![0u8; buf_len],
-            curr_padded: vec![0u8; buf_len],
+            enc,
+            dec: TileDecoderSession::new(),
+            shadow,
             out_bgra: vec![0u8; buf_len],
-            mask: TileDirtyMask::new(),
-            rir: RirCursor::new(),
-            adaptive: AdaptiveController::new(VideoCodecId::VoxyTile, epoch),
-            shadow: TileShadowBuffer::new(grid, epoch).expect("valid shadow buffer"),
-            enc_scratch: TileScratch::new_boxed(),
-            dec_scratch: TileScratch::new_boxed(),
-            datagram_buf: vec![0u8; cfg.max_datagram_payload()],
-            epoch,
-            frame_id: FrameId::new_masked(0),
-            has_prev: false,
         }
     }
 
     fn matches_resolution(&self, w: u16, h: u16) -> bool {
-        self.width == w && self.height == h
+        self.enc.matches_resolution(w, h)
     }
 
     fn process_frame(
@@ -192,49 +160,45 @@ impl StreamSession {
         opts: &RunOptions,
         totals: &mut SequenceTotals,
     ) {
-        let w = self.width;
-        let h = self.height;
-        let src_stride = Stride(w * 4);
+        let w = self.enc.width();
+        let h = self.enc.height();
+        let total_tiles = self.enc.grid().total_tiles.as_usize();
         let dt = Millis(1000u32.div_ceil(opts.fps.max(1)));
 
-        copy_bgra_padded(
-            bgra,
-            Pixels(w),
-            Pixels(h),
-            src_stride,
-            &mut self.curr_padded,
-            self.dst_stride,
-            self.grid,
-        );
+        if opts.independent_keyframes {
+            self.dec.reset_epoch(&mut self.shadow, self.enc.epoch());
+        }
 
-        let is_keyframe = !self.has_prev || opts.independent_keyframes;
-        let total_tiles = self.grid.total_tiles.as_usize();
+        let mut sizes = Vec::new();
+        let mut dec_time = Duration::ZERO;
+        let enc_opts = EncodeOptions {
+            dt,
+            hw_available: opts.hw_available,
+            force_420: false,
+            enable_rir: opts.enable_rir,
+            enable_copy_rect: true,
+            force_keyframe: opts.independent_keyframes,
+        };
 
-        // Если поток уже переведён на аппаратный кодек, VoxyTile и RIR не запускаются —
-        // считаем только diff для гистерезиса возврата.
-        if !is_keyframe && self.adaptive.active_codec == VideoCodecId::H264Hw {
-            let t_diff = Instant::now();
-            diff_bgra_frames(
-                &self.prev_padded,
-                &self.curr_padded,
-                self.dst_stride,
-                self.grid,
-                &mut self.mask,
-            );
-            let diff_time = t_diff.elapsed();
-            let diff_dirty = self.mask.dirty_count();
+        let rep = self
+            .enc
+            .encode_frame(
+                bgra,
+                cfg,
+                enc_opts,
+                |dgram| {
+                    let t_dec = Instant::now();
+                    self.dec
+                        .decode_datagram(dgram, &mut self.shadow)
+                        .expect("valid datagram");
+                    dec_time += t_dec.elapsed();
+                },
+                |sz| sizes.push(sz),
+            )
+            .expect("MTU fits 32x16 tile");
 
-            let mut stats = FrameEncodeStats::new();
-            stats.dirty_tiles = diff_dirty;
-            let switched = self.adaptive.evaluate(
-                self.grid.total_tiles,
-                stats,
-                dt,
-                cfg.power_profile,
-                opts.hw_available,
-            );
-
-            let codec_note = match switched {
+        if rep.hw_bypassed {
+            let codec_note = match rep.switched_to {
                 Some(next) => format!("SWITCH -> {next:?}"),
                 None => "H264Hw (VoxyTile bypassed)".to_string(),
             };
@@ -244,191 +208,44 @@ impl StreamSession {
             );
             println!(
                 "  diff_dirty: {:4}/{:4} ({:5.1}%) | diff: {:.2} ms | voxy_wire: 0.0 KB (delegated to H264Hw)",
-                diff_dirty.as_usize(),
+                rep.diff_dirty,
                 total_tiles,
-                diff_dirty.as_usize() as f64 * 100.0 / total_tiles as f64,
-                diff_time.as_secs_f64() * 1000.0,
+                rep.diff_dirty as f64 * 100.0 / total_tiles as f64,
+                rep.diff_time.as_secs_f64() * 1000.0,
             );
-
-            totals.record_hw_bypass(diff_time);
-            std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
+            totals.record_hw_bypass(rep.diff_time);
             return;
         }
 
-        let mut diff_time = Duration::ZERO;
-        let diff_dirty: u16;
-        let rir_step: u16;
+        let kind = if rep.is_keyframe { "KEY" } else { "DELTA" };
 
-        if is_keyframe {
-            self.shadow.reset_epoch(self.epoch);
-            self.mask.clear();
-            for i in 0..self.grid.total_tiles.as_u16() {
-                self.mask.set(TileIndex(i));
-            }
-            self.rir = RirCursor::new();
-            self.rir.on_activity(self.grid);
-            diff_dirty = self.grid.total_tiles.as_u16();
-            rir_step = 0;
-        } else {
-            let t_diff = Instant::now();
-            diff_bgra_frames(
-                &self.prev_padded,
-                &self.curr_padded,
-                self.dst_stride,
-                self.grid,
-                &mut self.mask,
-            );
-            diff_time = t_diff.elapsed();
-            diff_dirty = self.mask.dirty_count().as_u16();
-
-            if diff_dirty > 0 {
-                self.rir.on_activity(self.grid);
-            }
-
-            if opts.enable_rir {
-                let budget = TileCount(self.grid.total_tiles.as_u16().div_ceil(cfg.rir_divisor));
-                rir_step = self
-                    .rir
-                    .mark_batch(
-                        self.grid,
-                        budget,
-                        cfg.power_profile.rir_idle_silence(),
-                        &mut self.mask,
-                    )
-                    .as_u16();
-            } else {
-                rir_step = 0;
-            }
-        }
-
-        self.frame_id = self.frame_id.next();
-        let frame_id = self.frame_id;
-        let epoch = self.epoch;
-        let max_tile_payload = cfg.max_tile_payload();
-        let prefer_packed = cfg.power_profile.prefer_packed_over_raw();
-
-        let planned_dirty = self.mask.dirty_count();
-        let encoded_planned = planned_dirty.as_usize();
-        let mut sizes = Vec::with_capacity(encoded_planned);
-        let mut payload_bytes = 0usize;
-        let mut stats = FrameEncodeStats::new();
-        let mut enc_time = Duration::ZERO;
-        let mut dec_time = Duration::ZERO;
-        let mut aborted: Option<EarlyAbortReason> = None;
-
-        let mut batch = TileBatchWriter::new(&mut self.datagram_buf);
-
-        for idx in self.mask.iter_dirty() {
-            let coord = self.grid.index_to_coord(idx).unwrap();
-
-            let t_enc = Instant::now();
-            let enc = VoxyTileEncoder::encode_tile(
-                &self.curr_padded,
-                self.dst_stride,
-                self.grid,
-                coord,
-                frame_id,
-                epoch,
-                max_tile_payload,
-                false,
-                prefer_packed,
-                &mut self.enc_scratch,
-            )
-            .expect("MTU fits 32x16 tile");
-            enc_time += t_enc.elapsed();
-
-            stats.record_tile(enc.subheader.mode);
-            sizes.push(enc.payload_len);
-            payload_bytes += enc.payload_len;
-
-            let payload = &self.enc_scratch.compressed[..enc.payload_len];
-            if !batch.try_push(enc.subheader, payload) {
-                flush_batch(
-                    &mut batch,
-                    &mut stats,
-                    &mut self.shadow,
-                    &mut self.dec_scratch,
-                    &mut dec_time,
-                );
-                assert!(batch.try_push(enc.subheader, payload));
-            }
-
-            if let Some(reason) = self.adaptive.check_early_abort(
-                planned_dirty,
-                stats,
-                cfg.power_profile,
-                opts.hw_available,
-            ) {
-                aborted = Some(reason);
-                break;
-            }
-        }
-
-        let kind = if is_keyframe { "KEY" } else { "DELTA" };
-
-        if let Some(reason) = aborted {
-            self.adaptive.abort_to_hw();
+        if let Some(reason) = rep.early_abort {
             self.shadow.clear_dirty();
-            let processed = stats.dirty_tiles.as_usize();
-            let skipped = encoded_planned.saturating_sub(processed);
-            let dropped_kb = (stats.wire_bytes as usize + batch.len()) as f64 / 1024.0;
-
+            let processed = rep.stats.dirty_tiles.as_usize();
             println!(
                 "=== [#{frame_idx:02} {kind}] {name} ({w}x{h}, profile={:?}, codec=ABORT -> H264Hw [{reason:?}]) ===",
                 cfg.power_profile,
             );
             println!(
-                "  early abort at {processed}/{encoded_planned} tiles (skipped {skipped}, {:.1}% saved) | enc_before_abort: {:.2} ms",
-                if encoded_planned == 0 {
-                    0.0
-                } else {
-                    skipped as f64 * 100.0 / encoded_planned as f64
-                },
-                enc_time.as_secs_f64() * 1000.0,
+                "  early abort at {processed} tiles | enc_before_abort: {:.2} ms",
+                rep.enc_time.as_secs_f64() * 1000.0,
             );
-            println!(
-                "  modes_so_far: 4:4:4={} | 4:2:0={} | P420={} | Raw420={} | dropped_local: {:.1} KB (0.0 KB sent -> H264Hw)",
-                stats.sub444_tiles.as_usize(),
-                stats.sub420_tiles.as_usize(),
-                stats.packed420_tiles.as_usize(),
-                stats.raw420_tiles.as_usize(),
-                dropped_kb,
-            );
-
-            totals.record_aborted(diff_time, enc_time);
-            std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
-            self.has_prev = true;
+            totals.record_aborted(rep.diff_time, rep.enc_time);
             return;
         }
-
-        flush_batch(
-            &mut batch,
-            &mut stats,
-            &mut self.shadow,
-            &mut self.dec_scratch,
-            &mut dec_time,
-        );
 
         let dirty_rects = self.shadow.dirty_rects();
         self.shadow.clear_dirty();
 
-        let switched = self.adaptive.evaluate(
-            self.grid.total_tiles,
-            stats,
-            dt,
-            cfg.power_profile,
-            opts.hw_available,
-        );
-
-        // Проверяем качество всего реконструированного кадра в TileShadowBuffer.
         self.shadow
-            .to_bgra8(&mut self.out_bgra, self.dst_stride.as_usize());
+            .to_bgra8(&mut self.out_bgra, self.enc.dst_stride().as_usize());
 
         let mut sum_sq: u64 = 0;
         let mut max_err: u8 = 0;
+        let dst_stride = self.enc.dst_stride().as_usize();
         for y in 0..h as usize {
             let src_row = y * w as usize * 4;
-            let dec_row = y * self.dst_stride.as_usize();
+            let dec_row = y * dst_stride;
             for x in 0..w as usize {
                 let src_off = src_row + x * 4;
                 let dec_off = dec_row + x * 4;
@@ -462,23 +279,24 @@ impl StreamSession {
             )
         };
 
+        let encoded = rep.stats.dirty_tiles.as_usize();
         let pct_of_dirty = |c: usize| {
-            if encoded_planned == 0 {
+            if encoded == 0 {
                 0.0
             } else {
-                c as f64 * 100.0 / encoded_planned as f64
+                c as f64 * 100.0 / encoded as f64
             }
         };
-        let c444 = stats.sub444_tiles.as_usize();
-        let c420 = stats.sub420_tiles.as_usize();
-        let cp420 = stats.packed420_tiles.as_usize();
-        let craw = stats.raw420_tiles.as_usize();
+        let c444 = rep.stats.sub444_tiles.as_usize();
+        let c420 = rep.stats.sub420_tiles.as_usize();
+        let cp420 = rep.stats.packed420_tiles.as_usize();
+        let craw = rep.stats.raw420_tiles.as_usize();
 
-        let codec_note = match switched {
+        let codec_note = match rep.switched_to {
             Some(next) => format!("SWITCH -> {next:?}"),
             None => format!(
                 "{:?}{}",
-                self.adaptive.active_codec,
+                rep.active_codec,
                 if opts.hw_available { "" } else { " [no-hw]" }
             ),
         };
@@ -488,11 +306,14 @@ impl StreamSession {
             cfg.power_profile,
         );
         println!(
-            "  dirty: {:4}/{:4} ({:5.1}%) [diff={diff_dirty}, rir_step={rir_step}{}] | dirty_rects: {}",
-            encoded_planned,
+            "  dirty: {:4}/{:4} ({:5.1}%) [diff={}, rir_step={}{}, moves={}] | dirty_rects: {}",
+            encoded,
             total_tiles,
-            encoded_planned as f64 * 100.0 / total_tiles as f64,
-            if self.rir.is_idle() { ", rir=IDLE" } else { "" },
+            encoded as f64 * 100.0 / total_tiles as f64,
+            rep.diff_dirty,
+            rep.rir_step,
+            if rep.rir_idle { ", rir=IDLE" } else { "" },
+            rep.copy_moves,
             dirty_rects.len(),
         );
         println!(
@@ -508,15 +329,15 @@ impl StreamSession {
         );
         println!(
             "  size (B): p50={p50}, p95={p95}, p99={p99}, max={max_sz} | entropy={:.1}%",
-            stats.incompressible_permille().as_u16() as f64 / 10.0,
+            rep.stats.incompressible_permille().as_u16() as f64 / 10.0,
         );
         println!(
             "  payload: {:.1} KB | wire: {:.1} KB ({} datagrams) | diff: {:.2} ms | enc: {:.2} ms | dec: {:.2} ms",
-            payload_bytes as f64 / 1024.0,
-            stats.wire_bytes as f64 / 1024.0,
-            stats.datagram_count,
-            diff_time.as_secs_f64() * 1000.0,
-            enc_time.as_secs_f64() * 1000.0,
+            rep.payload_bytes as f64 / 1024.0,
+            rep.stats.wire_bytes as f64 / 1024.0,
+            rep.stats.datagram_count,
+            rep.diff_time.as_secs_f64() * 1000.0,
+            rep.enc_time.as_secs_f64() * 1000.0,
             dec_time.as_secs_f64() * 1000.0,
         );
         println!("  quality: PSNR={psnr:.2} dB, max_channel_err={max_err}");
@@ -530,7 +351,7 @@ impl StreamSession {
             let diff_path = format!("diff_{frame_idx:02}_{stem}.png");
 
             let decoded_img = ImageBuffer::<Rgba<u8>, _>::from_fn(w as u32, h as u32, |x, y| {
-                let off = (y as usize) * self.dst_stride.as_usize() + (x as usize) * 4;
+                let off = (y as usize) * dst_stride + (x as usize) * 4;
                 Rgba([
                     self.out_bgra[off + 2],
                     self.out_bgra[off + 1],
@@ -542,7 +363,7 @@ impl StreamSession {
 
             let diff_img = ImageBuffer::<Rgba<u8>, _>::from_fn(w as u32, h as u32, |x, y| {
                 let src_off = (y as usize * w as usize + x as usize) * 4;
-                let dec_off = y as usize * self.dst_stride.as_usize() + x as usize * 4;
+                let dec_off = y as usize * dst_stride + x as usize * 4;
 
                 let db = bgra[src_off].abs_diff(self.out_bgra[dec_off]);
                 let dg = bgra[src_off + 1].abs_diff(self.out_bgra[dec_off + 1]);
@@ -560,44 +381,16 @@ impl StreamSession {
         }
 
         totals.record_voxy(
-            encoded_planned,
-            payload_bytes,
-            stats.wire_bytes,
-            stats.datagram_count,
-            diff_time,
-            enc_time,
+            encoded,
+            rep.payload_bytes,
+            rep.stats.wire_bytes,
+            rep.stats.datagram_count,
+            rep.diff_time,
+            rep.enc_time,
             dec_time,
             psnr,
         );
-
-        std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
-        self.has_prev = true;
     }
-}
-
-fn flush_batch(
-    batch: &mut TileBatchWriter<'_>,
-    stats: &mut FrameEncodeStats,
-    shadow: &mut TileShadowBuffer,
-    dec_scratch: &mut TileScratch,
-    dec_time: &mut Duration,
-) {
-    if batch.is_empty() {
-        return;
-    }
-
-    stats.datagram_count = stats.datagram_count.saturating_add(1);
-    stats.wire_bytes = stats
-        .wire_bytes
-        .saturating_add((DATAGRAM_HEADER_BYTES + batch.len()) as u32);
-
-    let t_dec = Instant::now();
-    for item in TileBatchIter::new(batch.as_slice()) {
-        let (sub, data) = item.expect("valid batch");
-        VoxyTileDecoder::decode_tile(sub, data, shadow, dec_scratch).unwrap();
-    }
-    *dec_time += t_dec.elapsed();
-    batch.clear();
 }
 
 fn load_bgra(path: &str) -> (Vec<u8>, u16, u16) {

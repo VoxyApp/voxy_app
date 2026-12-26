@@ -1,25 +1,20 @@
 use std::collections::BTreeMap;
-use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use std::{env, fs};
 
-use eframe::egui;
 use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
-use video_concept::consts::{DATAGRAM_HEADER_BYTES, TILE_H, TILE_W};
+use video_concept::consts::{TILE_H, TILE_W};
 use video_concept::control::{
-    AdaptiveController, EarlyAbortReason, FrameEncodeStats, PowerProfile, VideoEncoderConfig,
+    EarlyAbortReason, FrameEncodeStats, PowerProfile, VideoEncoderConfig,
 };
 use video_concept::format::{TileMode, VideoCodecId};
 use video_concept::shadow::TileShadowBuffer;
-use video_concept::tile::batch::{TileBatchIter, TileBatchWriter};
-use video_concept::tile::codec::{VoxyTileDecoder, VoxyTileEncoder};
-use video_concept::tile::diff::{copy_bgra_padded, diff_bgra_frames};
 use video_concept::tile::rects::DirtyRect;
-use video_concept::tile::{RirCursor, TileDirtyMask, TileGrid, TileScratch};
-use video_concept::types::{FrameId, MediaEpoch, Millis, Pixels, Stride, TileCount, TileIndex};
+use video_concept::tile::session::{EncodeOptions, TileDecoderSession, TileEncoderSession};
+use video_concept::types::{MediaEpoch, Millis, TileIndex};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // OpenGL (glow) рендерер: 3 x R8 (Y, Co, Cg) + частичный tex_sub_image_2d + YCoCg->RGB
@@ -467,6 +462,7 @@ enum SimMode {
     CursorTyping,
     MovingBox,
     StaticRir,
+    Scroll,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -491,6 +487,7 @@ struct FrameMetrics {
     enc_time: Duration,
     dec_time: Duration,
     dirty_rects: Vec<DirtyRect>,
+    copy_moves: usize,
 }
 
 impl Default for FrameMetrics {
@@ -509,57 +506,26 @@ impl Default for FrameMetrics {
             enc_time: Duration::ZERO,
             dec_time: Duration::ZERO,
             dirty_rects: Vec::new(),
+            copy_moves: 0,
         }
     }
 }
 
 struct PipelineState {
-    width: u16,
-    height: u16,
-    grid: TileGrid,
-    dst_stride: Stride,
+    enc: TileEncoderSession,
+    dec: TileDecoderSession,
     work_bgra: Vec<u8>,
-    prev_padded: Vec<u8>,
-    curr_padded: Vec<u8>,
-    mask: TileDirtyMask,
-    rir: RirCursor,
-    adaptive: AdaptiveController,
-    enc_scratch: Box<TileScratch>,
-    dec_scratch: Box<TileScratch>,
-    datagram_buf: Vec<u8>,
-    tile_modes: Vec<TileMode>,
-    epoch: MediaEpoch,
-    frame_id: FrameId,
-    has_prev: bool,
     sim_tick: u64,
     metrics: FrameMetrics,
 }
 
 impl PipelineState {
     fn new(w: u16, h: u16, epoch: MediaEpoch, cfg: &VideoEncoderConfig) -> Self {
-        let grid = TileGrid::from_dimensions(Pixels(w), Pixels(h)).expect("valid dimensions");
-        let dst_stride = Stride(grid.padded_width.as_u16() * 4);
-        let padded_len = grid.padded_height.as_usize() * dst_stride.as_usize();
-        let total = grid.total_tiles.as_usize();
-
+        let enc = TileEncoderSession::new(w, h, epoch, cfg).expect("valid dimensions");
         Self {
-            width: w,
-            height: h,
-            grid,
-            dst_stride,
+            enc,
+            dec: TileDecoderSession::new(),
             work_bgra: vec![0u8; w as usize * h as usize * 4],
-            prev_padded: vec![0u8; padded_len],
-            curr_padded: vec![0u8; padded_len],
-            mask: TileDirtyMask::new(),
-            rir: RirCursor::new(),
-            adaptive: AdaptiveController::new(VideoCodecId::VoxyTile, epoch),
-            enc_scratch: TileScratch::new_boxed(),
-            dec_scratch: TileScratch::new_boxed(),
-            datagram_buf: vec![0u8; cfg.max_datagram_payload()],
-            tile_modes: vec![TileMode::Sub444; total],
-            epoch,
-            frame_id: FrameId::new_masked(0),
-            has_prev: false,
             sim_tick: 0,
             metrics: FrameMetrics::default(),
         }
@@ -573,6 +539,7 @@ struct ViewerApp {
     hw_available: bool,
     force_420: bool,
     enable_rir: bool,
+    enable_copy_rect: bool,
     sim_mode: SimMode,
     sim_fps: u32,
     compare_mode: CompareMode,
@@ -606,7 +573,7 @@ impl ViewerApp {
         let first = &images[0];
         let epoch = MediaEpoch::new_masked(1);
         let pipeline = PipelineState::new(first.width, first.height, epoch, &cfg);
-        let shadow = TileShadowBuffer::new(pipeline.grid, epoch).expect("shadow buffer");
+        let shadow = TileShadowBuffer::new(pipeline.enc.grid(), epoch).expect("shadow buffer");
 
         let shared_gpu = Arc::new(Mutex::new(SharedGpuFrame {
             renderer: Some(renderer),
@@ -615,7 +582,7 @@ impl ViewerApp {
             src_height: first.height,
             pending_rects: Vec::new(),
             needs_full_upload: true,
-            linear_filter: true,
+            linear_filter: false,
             last_upload: GpuUploadStats::default(),
         }));
 
@@ -626,6 +593,7 @@ impl ViewerApp {
             hw_available: false,
             force_420: false,
             enable_rir: true,
+            enable_copy_rect: true,
             sim_mode: SimMode::Paused,
             sim_fps: 60,
             compare_mode: CompareMode::Single,
@@ -637,7 +605,7 @@ impl ViewerApp {
             show_diff_x8: false,
             show_dirty_rects: true,
             show_mode_heatmap: false,
-            linear_filter: true,
+            linear_filter: false,
             last_sim_step: Instant::now(),
             pipeline,
             shared_gpu,
@@ -662,11 +630,11 @@ impl ViewerApp {
         let img = &self.images[idx];
         let cfg = VideoEncoderConfig::default_1080p60(self.profile);
 
-        if img.width != self.pipeline.width || img.height != self.pipeline.height {
-            let next_epoch = self.pipeline.epoch.next();
+        if img.width != self.pipeline.enc.width() || img.height != self.pipeline.enc.height() {
+            let next_epoch = self.pipeline.enc.epoch().next();
             self.pipeline = PipelineState::new(img.width, img.height, next_epoch, &cfg);
             let mut gpu = self.shared_gpu.lock().unwrap();
-            gpu.shadow = TileShadowBuffer::new(self.pipeline.grid, next_epoch).unwrap();
+            gpu.shadow = TileShadowBuffer::new(self.pipeline.enc.grid(), next_epoch).unwrap();
             gpu.src_width = img.width;
             gpu.src_height = img.height;
             gpu.needs_full_upload = true;
@@ -674,9 +642,8 @@ impl ViewerApp {
             self.orig_tex = None;
             self.diff_tex = None;
         } else {
-            self.pipeline.adaptive =
-                AdaptiveController::new(VideoCodecId::VoxyTile, self.pipeline.epoch);
-            self.pipeline.has_prev = false;
+            let epoch = self.pipeline.enc.epoch();
+            self.pipeline.enc.reset_stream(epoch);
         }
         self.pipeline.sim_tick = 0;
         self.reset_camera();
@@ -690,8 +657,8 @@ impl ViewerApp {
             return;
         }
 
-        let w = self.pipeline.width as usize;
-        let h = self.pipeline.height as usize;
+        let w = self.pipeline.enc.width() as usize;
+        let h = self.pipeline.enc.height() as usize;
         let filter = if self.linear_filter {
             egui::TextureOptions::LINEAR
         } else {
@@ -768,263 +735,76 @@ impl ViewerApp {
             self.pipeline.sim_tick,
         );
 
-        copy_bgra_padded(
-            &self.pipeline.work_bgra,
-            Pixels(img.width),
-            Pixels(img.height),
-            Stride(img.width * 4),
-            &mut self.pipeline.curr_padded,
-            self.pipeline.dst_stride,
-            self.pipeline.grid,
-        );
-
-        let is_keyframe = force_keyframe || !self.pipeline.has_prev;
         let dt = Millis(1000u32.div_ceil(self.sim_fps.max(1)));
-
-        if is_keyframe {
-            self.pipeline.adaptive =
-                AdaptiveController::new(VideoCodecId::VoxyTile, self.pipeline.epoch);
-        }
-
-        if !is_keyframe
-            && self.hw_available
-            && self.pipeline.adaptive.active_codec == VideoCodecId::H264Hw
-        {
-            let t_diff = Instant::now();
-            diff_bgra_frames(
-                &self.pipeline.prev_padded,
-                &self.pipeline.curr_padded,
-                self.pipeline.dst_stride,
-                self.pipeline.grid,
-                &mut self.pipeline.mask,
-            );
-            let diff_time = t_diff.elapsed();
-            let diff_dirty = self.pipeline.mask.dirty_count();
-
-            let mut stats = FrameEncodeStats::new();
-            stats.dirty_tiles = diff_dirty;
-            self.pipeline.adaptive.evaluate(
-                self.pipeline.grid.total_tiles,
-                stats,
-                dt,
-                self.profile,
-                true,
-            );
-
-            self.pipeline.metrics = FrameMetrics {
-                frame_number: self.pipeline.metrics.frame_number + 1,
-                is_keyframe: false,
-                diff_dirty: diff_dirty.as_u16(),
-                rir_step: 0,
-                rir_idle: self.pipeline.rir.is_idle(),
-                stats,
-                active_codec: self.pipeline.adaptive.active_codec,
-                early_abort: None,
-                hw_bypassed: true,
-                diff_time,
-                enc_time: Duration::ZERO,
-                dec_time: Duration::ZERO,
-                dirty_rects: Vec::new(),
-            };
-            std::mem::swap(
-                &mut self.pipeline.prev_padded,
-                &mut self.pipeline.curr_padded,
-            );
-            self.compare_dirty = true;
-            return;
-        }
-
-        let mut diff_time = Duration::ZERO;
-        let diff_dirty: u16;
-        let rir_step: u16;
-
-        if is_keyframe {
-            self.pipeline.mask.clear();
-            for i in 0..self.pipeline.grid.total_tiles.as_u16() {
-                self.pipeline.mask.set(TileIndex(i));
-            }
-            self.pipeline.rir = RirCursor::new();
-            self.pipeline.rir.on_activity(self.pipeline.grid);
-            diff_dirty = self.pipeline.grid.total_tiles.as_u16();
-            rir_step = 0;
-        } else {
-            let t_diff = Instant::now();
-            diff_bgra_frames(
-                &self.pipeline.prev_padded,
-                &self.pipeline.curr_padded,
-                self.pipeline.dst_stride,
-                self.pipeline.grid,
-                &mut self.pipeline.mask,
-            );
-            diff_time = t_diff.elapsed();
-            diff_dirty = self.pipeline.mask.dirty_count().as_u16();
-
-            if diff_dirty > 0 {
-                self.pipeline.rir.on_activity(self.pipeline.grid);
-            }
-
-            if self.enable_rir {
-                let budget = TileCount(
-                    self.pipeline
-                        .grid
-                        .total_tiles
-                        .as_u16()
-                        .div_ceil(cfg.rir_divisor),
-                );
-                rir_step = self
-                    .pipeline
-                    .rir
-                    .mark_batch(
-                        self.pipeline.grid,
-                        budget,
-                        self.profile.rir_idle_silence(),
-                        &mut self.pipeline.mask,
-                    )
-                    .as_u16();
-            } else {
-                rir_step = 0;
-            }
-        }
-
-        self.pipeline.frame_id = self.pipeline.frame_id.next();
-        let frame_id = self.pipeline.frame_id;
-        let epoch = self.pipeline.epoch;
-        let max_tile_payload = cfg.max_tile_payload();
-        let prefer_packed = self.profile.prefer_packed_over_raw();
-        let planned_dirty = self.pipeline.mask.dirty_count();
-
-        let mut stats = FrameEncodeStats::new();
-        let mut enc_time = Duration::ZERO;
-        let mut dec_time = Duration::ZERO;
-        let mut early_abort: Option<EarlyAbortReason> = None;
+        let opts = EncodeOptions {
+            dt,
+            hw_available: self.hw_available,
+            force_420: self.force_420,
+            enable_rir: self.enable_rir,
+            enable_copy_rect: self.enable_copy_rect,
+            force_keyframe,
+        };
 
         let mut gpu = self.shared_gpu.lock().unwrap();
-        if is_keyframe {
-            gpu.shadow.reset_epoch(epoch);
+        if force_keyframe {
+            self.pipeline
+                .dec
+                .reset_epoch(&mut gpu.shadow, self.pipeline.enc.epoch());
         }
 
-        let mut batch = TileBatchWriter::new(&mut self.pipeline.datagram_buf);
-
-        for idx in self.pipeline.mask.iter_dirty() {
-            let coord = self.pipeline.grid.index_to_coord(idx).unwrap();
-            let t_enc = Instant::now();
-            let enc = VoxyTileEncoder::encode_tile(
-                &self.pipeline.curr_padded,
-                self.pipeline.dst_stride,
-                self.pipeline.grid,
-                coord,
-                frame_id,
-                epoch,
-                max_tile_payload,
-                self.force_420,
-                prefer_packed,
-                &mut self.pipeline.enc_scratch,
+        let mut dec_time = Duration::ZERO;
+        let rep = self
+            .pipeline
+            .enc
+            .encode_frame(
+                &self.pipeline.work_bgra,
+                &cfg,
+                opts,
+                |dgram| {
+                    let t_dec = Instant::now();
+                    self.pipeline
+                        .dec
+                        .decode_datagram(dgram, &mut gpu.shadow)
+                        .expect("valid datagram");
+                    dec_time += t_dec.elapsed();
+                },
+                |_| {},
             )
             .expect("MTU fits 32x16 tile");
-            enc_time += t_enc.elapsed();
 
-            stats.record_tile(enc.subheader.mode);
-            self.pipeline.tile_modes[idx.as_usize()] = enc.subheader.mode;
-
-            let payload = &self.pipeline.enc_scratch.compressed[..enc.payload_len];
-            if !batch.try_push(enc.subheader, payload) {
-                flush_batch(
-                    &mut batch,
-                    &mut stats,
-                    &mut gpu.shadow,
-                    &mut self.pipeline.dec_scratch,
-                    &mut dec_time,
-                );
-                assert!(batch.try_push(enc.subheader, payload));
-            }
-
-            if let Some(reason) = self.pipeline.adaptive.check_early_abort(
-                planned_dirty,
-                stats,
-                self.profile,
-                self.hw_available,
-            ) {
-                early_abort = Some(reason);
-                break;
-            }
-        }
-
-        if let Some(reason) = early_abort {
-            self.pipeline.adaptive.abort_to_hw();
+        let dirty_rects = if rep.early_abort.is_some() || rep.hw_bypassed {
             gpu.shadow.clear_dirty();
-            self.pipeline.metrics = FrameMetrics {
-                frame_number: self.pipeline.metrics.frame_number + 1,
-                is_keyframe,
-                diff_dirty,
-                rir_step,
-                rir_idle: self.pipeline.rir.is_idle(),
-                stats,
-                active_codec: self.pipeline.adaptive.active_codec,
-                early_abort: Some(reason),
-                hw_bypassed: false,
-                diff_time,
-                enc_time,
-                dec_time,
-                dirty_rects: Vec::new(),
-            };
-            std::mem::swap(
-                &mut self.pipeline.prev_padded,
-                &mut self.pipeline.curr_padded,
-            );
-            self.pipeline.has_prev = true;
-            self.compare_dirty = true;
-            return;
-        }
-
-        flush_batch(
-            &mut batch,
-            &mut stats,
-            &mut gpu.shadow,
-            &mut self.pipeline.dec_scratch,
-            &mut dec_time,
-        );
-
-        let rect_list = gpu.shadow.dirty_rects();
-        let rects_vec: Vec<DirtyRect> = rect_list.as_slice().to_vec();
-        gpu.shadow.clear_dirty();
-
-        if is_keyframe {
-            gpu.needs_full_upload = true;
-            gpu.pending_rects.clear();
+            Vec::new()
         } else {
-            gpu.pending_rects.extend_from_slice(&rects_vec);
-        }
-        gpu.linear_filter = self.linear_filter;
-
-        self.pipeline.adaptive.evaluate(
-            self.pipeline.grid.total_tiles,
-            stats,
-            dt,
-            self.profile,
-            self.hw_available,
-        );
+            let rects: Vec<DirtyRect> = gpu.shadow.dirty_rects().as_slice().to_vec();
+            gpu.shadow.clear_dirty();
+            if rep.is_keyframe {
+                gpu.needs_full_upload = true;
+                gpu.pending_rects.clear();
+            } else {
+                gpu.pending_rects.extend_from_slice(&rects);
+            }
+            gpu.linear_filter = self.linear_filter;
+            rects
+        };
+        drop(gpu);
 
         self.pipeline.metrics = FrameMetrics {
             frame_number: self.pipeline.metrics.frame_number + 1,
-            is_keyframe,
-            diff_dirty,
-            rir_step,
-            rir_idle: self.pipeline.rir.is_idle(),
-            stats,
-            active_codec: self.pipeline.adaptive.active_codec,
-            early_abort: None,
-            hw_bypassed: false,
-            diff_time,
-            enc_time,
+            is_keyframe: rep.is_keyframe,
+            diff_dirty: rep.diff_dirty,
+            rir_step: rep.rir_step,
+            rir_idle: rep.rir_idle,
+            stats: rep.stats,
+            active_codec: rep.active_codec,
+            early_abort: rep.early_abort,
+            hw_bypassed: rep.hw_bypassed,
+            diff_time: rep.diff_time,
+            enc_time: rep.enc_time,
             dec_time,
-            dirty_rects: rects_vec,
+            dirty_rects,
+            copy_moves: rep.copy_moves,
         };
-
-        std::mem::swap(
-            &mut self.pipeline.prev_padded,
-            &mut self.pipeline.curr_padded,
-        );
-        self.pipeline.has_prev = true;
         self.compare_dirty = true;
     }
 
@@ -1041,8 +821,8 @@ impl ViewerApp {
     }
 
     fn effective_scale(&self, viewport: egui::Rect, zoom: f32) -> f32 {
-        let src_w = self.pipeline.width as f32;
-        let src_h = self.pipeline.height as f32;
+        let src_w = self.pipeline.enc.width() as f32;
+        let src_h = self.pipeline.enc.height() as f32;
         let fit = (viewport.width() / src_w)
             .min(viewport.height() / src_h)
             .max(0.05);
@@ -1050,8 +830,8 @@ impl ViewerApp {
     }
 
     fn compute_src_rect(&self, viewport: egui::Rect, zoom: f32) -> egui::Rect {
-        let src_w = self.pipeline.width as f32;
-        let src_h = self.pipeline.height as f32;
+        let src_w = self.pipeline.enc.width() as f32;
+        let src_h = self.pipeline.enc.height() as f32;
         let eff = self.effective_scale(viewport, zoom);
         let view_w = (viewport.width() / eff).min(src_w);
         let view_h = (viewport.height() / eff).min(src_h);
@@ -1064,8 +844,8 @@ impl ViewerApp {
     }
 
     fn src_to_uv(&self, src_rect: egui::Rect) -> egui::Rect {
-        let w = self.pipeline.width as f32;
-        let h = self.pipeline.height as f32;
+        let w = self.pipeline.enc.width() as f32;
+        let h = self.pipeline.enc.height() as f32;
         egui::Rect::from_min_max(
             egui::pos2(
                 (src_rect.min.x / w).clamp(0.0, 1.0),
@@ -1123,7 +903,11 @@ impl ViewerApp {
             let old_src = self.compute_src_rect(viewport, old_zoom);
             let old_dst = self.fit_dst_rect_in_viewport(viewport, old_src);
             let factor = (1.0 + scroll_delta * 0.0015).clamp(0.6, 1.6);
-            let new_zoom = (old_zoom * factor).clamp(0.25, 24.0);
+
+            let new_zoom = (old_zoom * factor).clamp(1.0, 24.0);
+            if (new_zoom - old_zoom).abs() < f32::EPSILON {
+                return;
+            }
 
             if let Some(pos) = hover_pos {
                 let u = ((pos.x - old_dst.min.x) / old_dst.width().max(1.0)).clamp(0.0, 1.0);
@@ -1132,13 +916,17 @@ impl ViewerApp {
                 let anchor_y = old_src.min.y + v * old_src.height();
 
                 let new_src_probe = self.compute_src_rect(viewport, new_zoom);
-                let src_w = self.pipeline.width as f32;
-                let src_h = self.pipeline.height as f32;
+                let src_w = self.pipeline.enc.width() as f32;
+                let src_h = self.pipeline.enc.height() as f32;
                 let target_cx = anchor_x - (u - 0.5) * new_src_probe.width();
                 let target_cy = anchor_y - (v - 0.5) * new_src_probe.height();
                 self.pan_px = egui::vec2(target_cx - src_w * 0.5, target_cy - src_h * 0.5);
             }
             self.zoom = new_zoom;
+
+            if self.zoom <= 1.0 {
+                self.pan_px = egui::Vec2::ZERO;
+            }
         }
 
         let pan_drag = pointer.button_down(egui::PointerButton::Middle)
@@ -1368,10 +1156,10 @@ impl ViewerApp {
         };
 
         if show_heat {
-            let total = self.pipeline.grid.total_tiles.as_u16();
+            let total = self.pipeline.enc.grid().total_tiles.as_u16();
             for i in 0..total {
                 let idx = TileIndex(i);
-                let Some(coord) = self.pipeline.grid.index_to_coord(idx) else {
+                let Some(coord) = self.pipeline.enc.grid().index_to_coord(idx) else {
                     continue;
                 };
                 let x0 = coord.x.as_u8() as f32 * TILE_W as f32;
@@ -1379,7 +1167,7 @@ impl ViewerApp {
                 let Some(r) = map_rect(x0, y0, x0 + TILE_W as f32, y0 + TILE_H as f32) else {
                     continue;
                 };
-                let color = match self.pipeline.tile_modes[idx.as_usize()] {
+                let color = match self.pipeline.enc.tile_modes()[idx.as_usize()] {
                     TileMode::Sub444 => egui::Color32::from_rgba_unmultiplied(60, 210, 90, 48),
                     TileMode::Sub420 => egui::Color32::from_rgba_unmultiplied(60, 150, 240, 72),
                     TileMode::Packed420 => egui::Color32::from_rgba_unmultiplied(245, 165, 40, 105),
@@ -1483,6 +1271,7 @@ impl ViewerApp {
                         .checkbox(&mut self.force_420, "Force 4:2:0 (compare text sharpness)")
                         .changed();
                     ui.checkbox(&mut self.enable_rir, "Enable finite RIR (Idle Silence)");
+                    ui.checkbox(&mut self.enable_copy_rect, "CopyRect (vertical scroll)");
 
                     ui.horizontal(|ui| {
                         if ui.button("Force Keyframe").clicked() {
@@ -1510,6 +1299,7 @@ impl ViewerApp {
                         );
                         ui.selectable_value(&mut self.sim_mode, SimMode::MovingBox, "Moving Box");
                         ui.selectable_value(&mut self.sim_mode, SimMode::StaticRir, "Static RIR");
+                        ui.selectable_value(&mut self.sim_mode, SimMode::Scroll, "Scroll");
                     });
                     ui.add(egui::Slider::new(&mut self.sim_fps, 5..=60).text("Sim FPS"));
 
@@ -1549,7 +1339,7 @@ impl ViewerApp {
                     ui.horizontal(|ui| {
                         ui.monospace(format!("Zoom: {:.1}x", self.zoom));
                         if ui.button("1:1").clicked() {
-                            self.zoom = 1.0 / ctx.pixels_per_point().max(1.0);
+                            self.zoom = (1.0 / ctx.pixels_per_point().max(1.0)).max(1.0);
                         }
                         if ui.button("Reset").clicked() {
                             self.reset_camera();
@@ -1589,15 +1379,15 @@ impl ViewerApp {
 
                     let m = &self.pipeline.metrics;
                     let upload = self.shared_gpu.lock().unwrap().last_upload;
-                    let total_tiles = self.pipeline.grid.total_tiles.as_usize();
+                    let total_tiles = self.pipeline.enc.grid().total_tiles.as_usize();
 
                     ui.strong("Telemetry");
                     ui.monospace(format!(
                         "Frame #{} ({}) | {}x{}",
                         m.frame_number,
                         if m.is_keyframe { "KEY" } else { "DELTA" },
-                        self.pipeline.width,
-                        self.pipeline.height
+                        self.pipeline.enc.width(),
+                        self.pipeline.enc.height()
                     ));
                     let codec_line = if let Some(reason) = m.early_abort {
                         format!("Codec: ABORT -> H264Hw ({reason:?})")
@@ -1615,6 +1405,7 @@ impl ViewerApp {
                         m.rir_step,
                         if m.rir_idle { ", IDLE" } else { "" }
                     ));
+                    ui.monospace(format!("CopyRect moves: {}", m.copy_moves));
                     ui.monospace(format!(
                         "4:4:4={} | 4:2:0={}",
                         m.stats.sub444_tiles.as_u16(),
@@ -1767,34 +1558,14 @@ impl eframe::App for ViewerApp {
     }
 }
 
-fn flush_batch(
-    batch: &mut TileBatchWriter<'_>,
-    stats: &mut FrameEncodeStats,
-    shadow: &mut TileShadowBuffer,
-    dec_scratch: &mut TileScratch,
-    dec_time: &mut Duration,
-) {
-    if batch.is_empty() {
-        return;
-    }
-
-    stats.datagram_count = stats.datagram_count.saturating_add(1);
-    stats.wire_bytes = stats
-        .wire_bytes
-        .saturating_add((DATAGRAM_HEADER_BYTES + batch.len()) as u32);
-
-    let t_dec = Instant::now();
-    for item in TileBatchIter::new(batch.as_slice()) {
-        let (sub, data) = item.expect("valid batch");
-        VoxyTileDecoder::decode_tile(sub, data, shadow, dec_scratch).unwrap();
-    }
-    *dec_time += t_dec.elapsed();
-    batch.clear();
-}
-
 fn apply_sim_overlay(bgra: &mut [u8], w: usize, h: usize, mode: SimMode, tick: u64) {
     match mode {
         SimMode::Paused | SimMode::StaticRir => {}
+        SimMode::Scroll => {
+            // Контент уезжает вверх на 8 px за тик и появляется снизу.
+            let shift = (tick % h as u64) as usize * 8 % h;
+            bgra[..w * h * 4].rotate_left(shift * w * 4);
+        }
         SimMode::CursorTyping => {
             let line_y = (h / 2).saturating_sub(20);
             let typed_chars = (tick % 60) as usize;

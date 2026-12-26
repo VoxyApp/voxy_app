@@ -1,3 +1,4 @@
+use crate::scroll::{MoveRect, apply_move};
 use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -190,6 +191,33 @@ impl TileShadowBuffer {
                 dst[out + 3] = 255;
             }
         }
+    }
+
+    /// Применяет сдвиги до тайлов того же кадра и помечает область для загрузки в GPU.
+    /// `None`, если прямоугольник выходит за буфер (вход из сети недоверенный).
+    pub fn apply_moves(&mut self, moves: &[MoveRect]) -> Option<()> {
+        let stride = self.stride_bytes();
+        let tiles_x = self.grid.tiles_x.as_usize();
+        let total = self.grid.total_tiles.as_u16();
+        for &m in moves {
+            for plane in [&mut self.y_plane, &mut self.co_plane, &mut self.cg_plane] {
+                apply_move(plane, stride, 1, m)?;
+            }
+            if m.w == 0 || m.h == 0 {
+                continue;
+            }
+            let (x, y) = (usize::from(m.x), usize::from(m.y));
+            let (w, h) = (usize::from(m.w), usize::from(m.h));
+            for ty in y / TILE_H..=(y + h - 1) / TILE_H {
+                for tx in x / TILE_W..=(x + w - 1) / TILE_W {
+                    let i = ty * tiles_x + tx;
+                    if i < usize::from(total) {
+                        self.dirty_mask.set(TileIndex(i as u16));
+                    }
+                }
+            }
+        }
+        Some(())
     }
 
     /// Возвращает <= MAX_DIRTY_RECTS пиксельных прямоугольников для загрузки в GPU (0 аллокаций).
