@@ -353,7 +353,24 @@ impl TileEncoderSession {
 
         let mut send_mask = plan.send_mask.clone();
         let mut strip_mask = TileDirtyMask::new();
-        if !plan.moves.as_slice().is_empty() {
+        let mut strip_half = false;
+
+        // Большой кадр (включая быстрый скролл с CopyRect) на узком канале:
+        // шлём грубый первый проход в половинном разрешении, точную картинку дошлют повторы.
+        let use_coarse_half = opts.enable_rir
+            && self.motion_y_bits < 8
+            && opts.max_frame_wire_bytes.is_some_and(|limit| {
+                usize::from(plan.diff_dirty) * 256 > (limit as usize).saturating_mul(2)
+            });
+
+        if use_coarse_half {
+            strip_half = true;
+            for idx in send_mask.iter_dirty() {
+                strip_mask.set(idx);
+                self.pending.clear_bit(idx);
+            }
+            send_mask.clear();
+        } else if !plan.moves.as_slice().is_empty() {
             for idx in plan.diff_mask.iter_dirty() {
                 if !plan.older_pending.is_set(idx) && self.strip_rows(&plan, idx).is_some() {
                     strip_mask.set(idx);
@@ -365,8 +382,12 @@ impl TileEncoderSession {
 
         let mut batch = TileBatchWriter::new(&mut self.datagram_buf[header_prefix_len..dgram_cap]);
 
-        // Сначала обязательные тайлы, затем повторы: они могут и подождать.
-        let order = send_mask.iter_dirty().chain(plan.repeat_mask.iter_dirty());
+        // Сначала обязательные тайлы, затем повторы (если не ушли в half-res догонку).
+        let repeat_iter = (!use_coarse_half)
+            .then(|| plan.repeat_mask.iter_dirty())
+            .into_iter()
+            .flatten();
+        let order = send_mask.iter_dirty().chain(repeat_iter);
         for idx in order {
             let Some(coord) = self.grid.index_to_coord(idx) else {
                 continue;
@@ -483,6 +504,7 @@ impl TileEncoderSession {
             payload_bytes += self.send_strips(
                 &plan,
                 &strip_mask,
+                strip_half,
                 &moves_record[..moves_len],
                 frame_id,
                 dgram_cap,
@@ -560,6 +582,7 @@ impl TileEncoderSession {
         &mut self,
         plan: &SendPlan,
         strip_mask: &TileDirtyMask,
+        half: bool,
         moves_record: &[u8],
         frame_id: FrameId,
         dgram_cap: usize,
@@ -587,24 +610,31 @@ impl TileEncoderSession {
             on_datagram(buf);
         };
 
+        let rows_for = |this: &Self, idx: TileIndex| -> Option<(usize, usize)> {
+            if !strip_mask.is_set(idx) {
+                return None;
+            }
+            if half {
+                let ty = idx.as_usize() / tiles_x;
+                let visible = usize::from(this.height)
+                    .saturating_sub(ty * TILE_H)
+                    .min(TILE_H);
+                (visible > 0).then_some((0, visible))
+            } else {
+                this.strip_rows(plan, idx)
+            }
+        };
+
         for ty in 0..self.grid.tiles_y.as_usize() {
             let mut tx = 0;
             while tx < tiles_x {
                 let idx = |tx: usize| TileIndex((ty * tiles_x + tx) as u16);
-                let rows = strip_mask
-                    .is_set(idx(tx))
-                    .then(|| self.strip_rows(plan, idx(tx)))
-                    .flatten();
-                let Some((r0, r1)) = rows else {
+                let Some((r0, r1)) = rows_for(self, idx(tx)) else {
                     tx += 1;
                     continue;
                 };
-                // Соседние тайлы с тем же диапазоном строк склеиваются в одну полосу.
                 let mut end = tx + 1;
-                while end < tiles_x
-                    && strip_mask.is_set(idx(end))
-                    && self.strip_rows(plan, idx(end)) == Some((r0, r1))
-                {
+                while end < tiles_x && rows_for(self, idx(end)) == Some((r0, r1)) {
                     end += 1;
                 }
                 let mut x = tx * TILE_W;
@@ -615,6 +645,7 @@ impl TileEncoderSession {
                         y: ty * TILE_H + r0,
                         w: right - x,
                         h: r1 - r0,
+                        half,
                     };
                     let room = dgram_cap.saturating_sub(at + STRIP_HEADER_BYTES);
                     let max_len = dgram_cap.saturating_sub(prefix + STRIP_HEADER_BYTES);
@@ -943,7 +974,8 @@ impl TileDecoderSession {
         while !rest.is_empty() {
             let (rect, data, tail) =
                 StripRect::parse(rest).ok_or(SessionDecodeError::InvalidStrip)?;
-            let raw = &mut self.strip_raw[..rect.w * rect.h * 3];
+            let (ew, eh) = rect.encoded_dims();
+            let raw = &mut self.strip_raw[..ew * eh * 3];
             let len = lz4_flex::block::decompress_into(data, raw)
                 .map_err(|_| SessionDecodeError::InvalidStrip)?;
             if len != raw.len() {
@@ -1108,6 +1140,83 @@ mod tests {
             px[3] = 255;
         }
         bgra
+    }
+
+    #[test]
+    fn big_change_uses_half_res_strips_and_refines() {
+        let (w, h) = (320u16, 240u16);
+        let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+        let epoch = MediaEpoch::new_masked(1);
+        let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).unwrap();
+        enc.set_motion_quality(5);
+        let mut dec = TileDecoderSession::new();
+        let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).unwrap();
+
+        let frame_a = make_solid_frame(w as usize, h as usize, [30, 40, 50]);
+        let frame_b = make_frame(w as usize, h as usize, 13);
+
+        let opts = EncodeOptions {
+            dt: Millis(16),
+            hw_available: false,
+            force_420: false,
+            enable_rir: true,
+            enable_copy_rect: false,
+            force_keyframe: false,
+            max_frame_wire_bytes: Some(12 * 1024),
+        };
+
+        // 1. Базовый кадр A
+        enc.encode_frame(
+            &frame_a,
+            &cfg,
+            opts,
+            |d| {
+                dec.decode_datagram_at(d, &mut shadow, 0).unwrap();
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        // 2. Резкая смена всего экрана на B -> уходит в half-res полосы
+        let rep = enc
+            .encode_frame(
+                &frame_b,
+                &cfg,
+                opts,
+                |d| {
+                    dec.decode_datagram_at(d, &mut shadow, 16).unwrap();
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert!(!rep.skipped);
+        assert!(shadow.is_full_for_switch());
+
+        // 3. Дальше экран B статичен -> повторы досылают точную картинку
+        for tick in 2..120u64 {
+            enc.encode_frame(
+                &frame_b,
+                &cfg,
+                opts,
+                |d| {
+                    dec.decode_datagram_at(d, &mut shadow, tick * 16).unwrap();
+                },
+                |_| {},
+            )
+            .unwrap();
+        }
+        let mut decoded =
+            vec![0u8; enc.grid().padded_height.as_usize() * enc.dst_stride().as_usize()];
+        shadow.to_bgra8(&mut decoded, enc.dst_stride().as_usize());
+        let wrong = (0..(w as usize * h as usize))
+            .filter(|&i| {
+                let y = i / w as usize;
+                let x = i % w as usize;
+                let off = y * enc.dst_stride().as_usize() + x * 4;
+                decoded[off].abs_diff(frame_b[i * 4]) > 2
+            })
+            .count();
+        assert_eq!(wrong, 0, "half-res frame was not refined after stop");
     }
 
     #[test]

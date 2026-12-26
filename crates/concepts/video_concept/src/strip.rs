@@ -14,6 +14,8 @@ pub const STRIP_MARKER: u8 = 0xFF;
 pub const STRIP_HEADER_BYTES: usize = 9;
 pub const STRIP_MAX_W: usize = 512;
 pub const STRIP_RAW_MAX: usize = STRIP_MAX_W * TILE_H * 3;
+pub const STRIP_HALF_FLAG: u8 = 0x80;
+
 const MIN_CHUNK_W: usize = 8;
 /// Кусок дороже этого (бит на пиксель) считаем картинкой: текст и UI дешевле.
 const PHOTO_BPP: usize = 7;
@@ -52,14 +54,24 @@ pub struct StripRect {
     pub y: usize,
     pub w: usize,
     pub h: usize,
+    pub half: bool,
 }
 
 impl StripRect {
+    #[inline]
+    pub const fn encoded_dims(self) -> (usize, usize) {
+        if self.half {
+            (self.w.div_ceil(2), self.h.div_ceil(2))
+        } else {
+            (self.w, self.h)
+        }
+    }
+
     pub fn write_header(self, len: usize, out: &mut [u8]) {
         out[0..2].copy_from_slice(&(self.x as u16).to_le_bytes());
         out[2..4].copy_from_slice(&(self.y as u16).to_le_bytes());
         out[4..6].copy_from_slice(&(self.w as u16).to_le_bytes());
-        out[6] = self.h as u8;
+        out[6] = (self.h as u8) | if self.half { STRIP_HALF_FLAG } else { 0 };
         out[7..9].copy_from_slice(&(len as u16).to_le_bytes());
     }
 
@@ -67,11 +79,13 @@ impl StripRect {
     pub fn parse(buf: &[u8]) -> Option<(Self, &[u8], &[u8])> {
         let (head, rest) = buf.split_first_chunk::<STRIP_HEADER_BYTES>()?;
         let word = |i: usize| usize::from(u16::from_le_bytes([head[i], head[i + 1]]));
+        let half = (head[6] & STRIP_HALF_FLAG) != 0;
         let rect = Self {
             x: word(0),
             y: word(2),
             w: word(4),
-            h: usize::from(head[6]),
+            h: usize::from(head[6] & !STRIP_HALF_FLAG),
+            half,
         };
         if rect.w == 0 || rect.w > STRIP_MAX_W || rect.h == 0 || rect.h > TILE_H {
             return None;
@@ -118,26 +132,59 @@ impl StripEncoder {
     ) -> Option<(StripRect, &[u8])> {
         let mut w = rect.w.min(STRIP_MAX_W);
         loop {
-            let area = w * rect.h;
+            let chunk = StripRect { w, ..rect };
+            let (ew, eh) = chunk.encoded_dims();
+            let area = ew * eh;
             let (y_plane, rest) = self.raw[..area * 3].split_at_mut(area);
             let (co_plane, cg_plane) = rest.split_at_mut(area);
-            for row in 0..rect.h {
-                let at = (rect.y + row) * stride + rect.x * 4;
-                let line = bgra.get(at..at + w * 4)?;
-                for (col, px) in line.as_chunks::<4>().0.iter().enumerate() {
-                    let i = row * w + col;
-                    (y_plane[i], co_plane[i], cg_plane[i]) = bgr_to_ycocg(px[0], px[1], px[2]);
+
+            if rect.half {
+                for ey in 0..eh {
+                    let y0 = rect.y + ey * 2;
+                    let y1 = rect.y + (ey * 2 + 1).min(rect.h - 1);
+                    let row0 =
+                        bgra.get(y0 * stride + rect.x * 4..y0 * stride + (rect.x + w) * 4)?;
+                    let row1 =
+                        bgra.get(y1 * stride + rect.x * 4..y1 * stride + (rect.x + w) * 4)?;
+                    for ex in 0..ew {
+                        let x0 = ex * 2 * 4;
+                        let x1 = (ex * 2 + 1).min(w - 1) * 4;
+                        let avg = |c: usize| -> u8 {
+                            ((u16::from(row0[x0 + c])
+                                + u16::from(row0[x1 + c])
+                                + u16::from(row1[x0 + c])
+                                + u16::from(row1[x1 + c])
+                                + 2)
+                                >> 2) as u8
+                        };
+                        let i = ey * ew + ex;
+                        (y_plane[i], co_plane[i], cg_plane[i]) =
+                            bgr_to_ycocg(avg(0), avg(1), avg(2));
+                    }
+                }
+                if photo_y_bits < 8 {
+                    coarsen(&mut self.raw[..area * 3], ew, photo_y_bits);
+                }
+            } else {
+                for row in 0..rect.h {
+                    let at = (rect.y + row) * stride + rect.x * 4;
+                    let line = bgra.get(at..at + w * 4)?;
+                    for (col, px) in line.as_chunks::<4>().0.iter().enumerate() {
+                        let i = row * w + col;
+                        (y_plane[i], co_plane[i], cg_plane[i]) = bgr_to_ycocg(px[0], px[1], px[2]);
+                    }
                 }
             }
-            let len = lz4_flex::block::compress_into_with_table(
+
+            let mut len = lz4_flex::block::compress_into_with_table(
                 &self.raw[..area * 3],
                 &mut self.out,
                 &mut self.table,
             )
             .ok()?;
-            let mut len = len;
-            if photo_y_bits < 8 && len * 8 > area * PHOTO_BPP {
-                coarsen(&mut self.raw[..area * 3], w, photo_y_bits);
+
+            if !rect.half && photo_y_bits < 8 && len * 8 > area * PHOTO_BPP {
+                coarsen(&mut self.raw[..area * 3], ew, photo_y_bits);
                 len = lz4_flex::block::compress_into_with_table(
                     &self.raw[..area * 3],
                     &mut self.out,
@@ -145,13 +192,13 @@ impl StripEncoder {
                 )
                 .ok()?;
             }
+
             if len <= max_len {
-                return Some((StripRect { w, ..rect }, &self.out[..len]));
+                return Some((chunk, &self.out[..len]));
             }
             if w <= MIN_CHUNK_W {
                 return None;
             }
-            // Ширину оцениваем по фактическому сжатию: меньше холостых попыток.
             w = (w * max_len / len * 9 / 10).clamp(MIN_CHUNK_W, w - 1);
         }
     }

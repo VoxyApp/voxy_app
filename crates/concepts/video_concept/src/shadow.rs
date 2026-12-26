@@ -288,7 +288,8 @@ impl TileShadowBuffer {
         now_ms: u64,
     ) -> Option<()> {
         let stride = self.stride_bytes();
-        let area = rect.w * rect.h;
+        let (ew, eh) = rect.encoded_dims();
+        let area = ew * eh;
         if planes.len() != area * 3
             || rect.x + rect.w > stride
             || (rect.y + rect.h) * stride > self.y_plane.len()
@@ -305,15 +306,33 @@ impl TileShadowBuffer {
                 }
                 let x0 = (tx * TILE_W).max(rect.x);
                 let x1 = ((tx + 1) * TILE_W).min(rect.x + rect.w);
-                for y in (ty * TILE_H).max(rect.y)..((ty + 1) * TILE_H).min(rect.y + rect.h) {
-                    let from = (y - rect.y) * rect.w + (x0 - rect.x);
-                    let to = y * stride + x0;
-                    let n = x1 - x0;
-                    self.y_plane[to..to + n].copy_from_slice(&planes[from..from + n]);
-                    self.co_plane[to..to + n].copy_from_slice(&planes[area + from..][..n]);
-                    self.cg_plane[to..to + n].copy_from_slice(&planes[2 * area + from..][..n]);
+                let y0 = (ty * TILE_H).max(rect.y);
+                let y1 = ((ty + 1) * TILE_H).min(rect.y + rect.h);
+
+                if rect.half {
+                    for y in y0..y1 {
+                        let sy = (y - rect.y) >> 1;
+                        let dst_row = y * stride;
+                        for x in x0..x1 {
+                            let from = sy * ew + ((x - rect.x) >> 1);
+                            let to = dst_row + x;
+                            self.y_plane[to] = planes[from];
+                            self.co_plane[to] = planes[area + from];
+                            self.cg_plane[to] = planes[2 * area + from];
+                        }
+                    }
+                } else {
+                    for y in y0..y1 {
+                        let from = (y - rect.y) * rect.w + (x0 - rect.x);
+                        let to = y * stride + x0;
+                        let n = x1 - x0;
+                        self.y_plane[to..to + n].copy_from_slice(&planes[from..from + n]);
+                        self.co_plane[to..to + n].copy_from_slice(&planes[area + from..][..n]);
+                        self.cg_plane[to..to + n].copy_from_slice(&planes[2 * area + from..][..n]);
+                    }
                 }
                 self.dirty_mask.set(idx);
+                self.filled_mask.set(idx);
                 self.tile_frame_ids[i] = frame_id.as_u16();
                 self.tile_updated_ms[i] = now_ms;
             }
