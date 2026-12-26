@@ -558,6 +558,7 @@ struct ViewerApp {
     orig_tex: Option<egui::TextureHandle>,
     diff_tex: Option<egui::TextureHandle>,
     compare_dirty: bool,
+    scroll_speed: u16,
 }
 
 impl ViewerApp {
@@ -612,6 +613,7 @@ impl ViewerApp {
             orig_tex: None,
             diff_tex: None,
             compare_dirty: true,
+            scroll_speed: 8,
         };
         app.encode_and_decode_frame(true);
         app
@@ -733,6 +735,7 @@ impl ViewerApp {
             h,
             self.sim_mode,
             self.pipeline.sim_tick,
+            self.scroll_speed,
         );
 
         let dt = Millis(1000u32.div_ceil(self.sim_fps.max(1)));
@@ -1303,6 +1306,10 @@ impl ViewerApp {
                         ui.selectable_value(&mut self.sim_mode, SimMode::Scroll, "Scroll");
                     });
                     ui.add(egui::Slider::new(&mut self.sim_fps, 5..=60).text("Sim FPS"));
+                    ui.add_enabled(
+                        self.sim_mode == SimMode::Scroll,
+                        egui::Slider::new(&mut self.scroll_speed, 1..=64).text("Scroll px/tick"),
+                    );
 
                     ui.separator();
 
@@ -1559,12 +1566,20 @@ impl eframe::App for ViewerApp {
     }
 }
 
-fn apply_sim_overlay(bgra: &mut [u8], w: usize, h: usize, mode: SimMode, tick: u64) {
+fn apply_sim_overlay(
+    bgra: &mut [u8],
+    w: usize,
+    h: usize,
+    mode: SimMode,
+    tick: u64,
+    scroll_speed: u16,
+) {
     match mode {
         SimMode::Paused | SimMode::StaticRir => {}
         SimMode::Scroll => {
-            // Контент уезжает вверх на 8 px за тик и появляется снизу.
-            let shift = (tick % h as u64) as usize * 8 % h;
+            // Контент уезжает вверх на `scroll_speed` px за тик и появляется снизу.
+            let step = u64::from(scroll_speed.max(1));
+            let shift = ((tick.saturating_mul(step)) % h as u64) as usize;
             bgra[..w * h * 4].rotate_left(shift * w * 4);
         }
         SimMode::CursorTyping => {
