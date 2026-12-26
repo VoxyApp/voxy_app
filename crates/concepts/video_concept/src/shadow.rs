@@ -9,8 +9,9 @@ use crate::format::{PixelFormat, VideoCodecId};
 use crate::pool::VideoFrame;
 use crate::tile::rects::{DirtyRectList, coalesce_dirty_rects};
 use crate::tile::{TileDirtyMask, TileGrid};
-use crate::types::{MediaEpoch, TileCount, TileIndex};
+use crate::types::{FrameId, MediaEpoch, TileCount, TileIndex};
 
+pub const TILE_STALE_TIMEOUT_MS: u64 = 8_000;
 const MAILBOX_SLOTS: usize = 3;
 const IDX_MASK: u8 = 0b11;
 const DIRTY_BIT: u8 = 0b100;
@@ -109,6 +110,9 @@ pub struct TileShadowBuffer {
     /// Уникальные тайлы, полученные в текущей эпохе (для переключения H264Hw -> VoxyTile).
     filled_mask: TileDirtyMask,
     active_epoch: MediaEpoch,
+
+    tile_frame_ids: Box<[u16]>,
+    tile_updated_ms: Box<[u64]>,
 }
 
 impl TileShadowBuffer {
@@ -119,6 +123,8 @@ impl TileShadowBuffer {
             .checked_mul(grid.padded_height.as_usize())?;
         let _ = PixelFormat::YCoCgR444.padded_frame_bytes(grid.padded_width, grid.padded_height)?;
 
+        let total = grid.total_tiles.as_usize();
+
         Some(Self {
             grid,
             y_plane: vec![0u8; plane_len].into_boxed_slice(),
@@ -127,7 +133,28 @@ impl TileShadowBuffer {
             dirty_mask: TileDirtyMask::new(),
             filled_mask: TileDirtyMask::new(),
             active_epoch: epoch,
+
+            tile_frame_ids: vec![0u16; total].into_boxed_slice(),
+            tile_updated_ms: vec![0u64; total].into_boxed_slice(),
         })
+    }
+
+    /// Принимает тайл, если он ещё не приходил в этой эпохе, либо `(new - last) & 0x07FF < 1024`
+    /// (0 разрешает дубликат), либо тайл не обновлялся >= 8 с.
+    #[inline]
+    pub fn should_accept_tile(&self, idx: TileIndex, frame_id: FrameId, now_ms: u64) -> bool {
+        let i = idx.as_usize();
+        if i >= self.tile_frame_ids.len() {
+            return false;
+        }
+        if !self.filled_mask.is_set(idx) {
+            return true;
+        }
+        if now_ms.saturating_sub(self.tile_updated_ms[i]) >= TILE_STALE_TIMEOUT_MS {
+            return true;
+        }
+        let diff = frame_id.as_u16().wrapping_sub(self.tile_frame_ids[i]) & 0x07FF;
+        diff < 1024
     }
 
     #[inline(always)]
@@ -136,9 +163,14 @@ impl TileShadowBuffer {
     }
 
     #[inline(always)]
-    pub fn mark_updated(&mut self, idx: TileIndex) {
+    pub fn mark_updated(&mut self, idx: TileIndex, frame_id: FrameId, now_ms: u64) {
+        let i = idx.as_usize();
         self.dirty_mask.set(idx);
         self.filled_mask.set(idx);
+        if i < self.tile_frame_ids.len() {
+            self.tile_frame_ids[i] = frame_id.as_u16();
+            self.tile_updated_ms[i] = now_ms;
+        }
     }
 
     #[inline(always)]
@@ -151,6 +183,8 @@ impl TileShadowBuffer {
         self.active_epoch = epoch;
         self.dirty_mask.clear();
         self.filled_mask.clear();
+        self.tile_frame_ids.fill(0);
+        self.tile_updated_ms.fill(0);
     }
 
     #[inline(always)]
@@ -195,7 +229,12 @@ impl TileShadowBuffer {
 
     /// Применяет сдвиги до тайлов того же кадра и помечает область для загрузки в GPU.
     /// `None`, если прямоугольник выходит за буфер (вход из сети недоверенный).
-    pub fn apply_moves(&mut self, moves: &[MoveRect]) -> Option<()> {
+    pub fn apply_moves(
+        &mut self,
+        moves: &[MoveRect],
+        frame_id: FrameId,
+        now_ms: u64,
+    ) -> Option<()> {
         let stride = self.stride_bytes();
         let tiles_x = self.grid.tiles_x.as_usize();
         let total = self.grid.total_tiles.as_u16();
@@ -213,6 +252,8 @@ impl TileShadowBuffer {
                     let i = ty * tiles_x + tx;
                     if i < usize::from(total) {
                         self.dirty_mask.set(TileIndex(i as u16));
+                        self.tile_frame_ids[i] = frame_id.as_u16();
+                        self.tile_updated_ms[i] = now_ms;
                     }
                 }
             }

@@ -336,6 +336,7 @@ fn white_noise_fits_mtu_and_adaptive_entropy_switches_to_hw() {
             &enc_scratch.compressed[..enc.payload_len],
             &mut shadow,
             &mut dec_scratch,
+            0,
         )
         .unwrap();
     }
@@ -364,7 +365,8 @@ fn white_noise_fits_mtu_and_adaptive_entropy_switches_to_hw() {
             stale,
             &[0u8; TILE_RAW_420_BYTES],
             &mut shadow,
-            &mut dec_scratch
+            &mut dec_scratch,
+            0,
         ),
         Err(TileDecodeError::EpochMismatch { .. })
     ));

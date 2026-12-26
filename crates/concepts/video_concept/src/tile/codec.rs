@@ -137,6 +137,7 @@ impl VoxyTileDecoder {
         payload: &[u8],
         shadow: &mut TileShadowBuffer,
         scratch: &mut TileScratch,
+        now_ms: u64,
     ) -> Result<(), TileDecodeError> {
         let expected_epoch = shadow.active_epoch();
         if subheader.epoch != expected_epoch {
@@ -149,6 +150,10 @@ impl VoxyTileDecoder {
         let Some(tile_idx) = shadow.grid.coord_to_index(subheader.coord) else {
             return Err(TileDecodeError::OutOfBounds(subheader.coord));
         };
+
+        if !shadow.should_accept_tile(tile_idx, subheader.frame_id, now_ms) {
+            return Ok(());
+        }
 
         let origin =
             shadow.tile_origin_offset(subheader.coord.x.as_usize(), subheader.coord.y.as_usize());
@@ -237,7 +242,7 @@ impl VoxyTileDecoder {
             }
         }
 
-        shadow.mark_updated(tile_idx);
+        shadow.mark_updated(tile_idx, subheader.frame_id, now_ms);
         Ok(())
     }
 }

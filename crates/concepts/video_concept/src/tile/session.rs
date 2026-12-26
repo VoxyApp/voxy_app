@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use crate::consts::DATAGRAM_HEADER_BYTES;
 use crate::control::{AdaptiveController, EarlyAbortReason, FrameEncodeStats, VideoEncoderConfig};
 use crate::format::{TileMode, VideoCodecId};
@@ -15,6 +13,10 @@ use crate::tile::{
     RirCursor, TileDecodeError, TileDirtyMask, TileEncodeError, TileGrid, TileScratch,
 };
 use crate::types::{FrameId, MediaEpoch, Millis, Pixels, Stride, TileCount, TileIndex};
+use lib_utils::time::{Duration, Instant};
+
+const HW_PROBE_INTERVAL_MS: u32 = 250;
+const HW_PROBE_MAX_TILES: usize = 128;
 
 #[derive(Debug, Clone, Copy)]
 pub struct EncodeOptions {
@@ -72,6 +74,8 @@ pub struct TileEncoderSession {
     tile_modes: Vec<TileMode>,
     frame_id: FrameId,
     has_prev: bool,
+    need_full_frame: bool,
+    hw_probe_accum_ms: u32,
 }
 
 impl TileEncoderSession {
@@ -106,6 +110,8 @@ impl TileEncoderSession {
             tile_modes: vec![TileMode::Sub444; total],
             frame_id: FrameId::new_masked(0),
             has_prev: false,
+            need_full_frame: true,
+            hw_probe_accum_ms: 0,
         })
     }
 
@@ -144,6 +150,8 @@ impl TileEncoderSession {
     pub fn reset_stream(&mut self, epoch: MediaEpoch) {
         self.adaptive = AdaptiveController::new(VideoCodecId::VoxyTile, epoch);
         self.has_prev = false;
+        self.need_full_frame = true;
+        self.hw_probe_accum_ms = 0;
         self.copy_seq = 0;
         self.rir = RirCursor::new();
     }
@@ -172,14 +180,12 @@ impl TileEncoderSession {
             self.grid,
         );
 
-        let is_keyframe = opts.force_keyframe || !self.has_prev;
-        if is_keyframe {
-            self.adaptive = AdaptiveController::new(VideoCodecId::VoxyTile, self.adaptive.epoch);
-            self.copy_seq = 0;
-        }
-
-        // Режим H264Hw: VoxyTile не запускается, считаем только diff.
-        if !is_keyframe && opts.hw_available && self.adaptive.active_codec == VideoCodecId::H264Hw {
+        // Режим H264Hw: VoxyTile не отправляется, считаем diff и периодически пробуем энтропию.
+        if !opts.force_keyframe
+            && self.has_prev
+            && opts.hw_available
+            && self.adaptive.active_codec == VideoCodecId::H264Hw
+        {
             let t_diff = Instant::now();
             diff_bgra_frames(
                 &self.prev_padded,
@@ -193,6 +199,39 @@ impl TileEncoderSession {
 
             let mut stats = FrameEncodeStats::new();
             stats.dirty_tiles = diff_dirty;
+
+            self.hw_probe_accum_ms = self.hw_probe_accum_ms.saturating_add(opts.dt.0);
+            if self.hw_probe_accum_ms >= HW_PROBE_INTERVAL_MS && diff_dirty.as_u16() > 0 {
+                self.hw_probe_accum_ms = 0;
+                let max_tile_payload = cfg.max_tile_payload();
+                let prefer_packed = cfg.power_profile.prefer_packed_over_raw();
+                let mut probe_stats = FrameEncodeStats::new();
+                for idx in self.mask.iter_dirty().take(HW_PROBE_MAX_TILES) {
+                    let Some(coord) = self.grid.index_to_coord(idx) else {
+                        continue;
+                    };
+                    if let Ok(enc) = VoxyTileEncoder::encode_tile(
+                        &self.curr_padded,
+                        self.dst_stride,
+                        self.grid,
+                        coord,
+                        self.frame_id,
+                        self.adaptive.epoch,
+                        max_tile_payload,
+                        opts.force_420,
+                        prefer_packed,
+                        &mut self.enc_scratch,
+                    ) {
+                        probe_stats.record_tile(enc.subheader.mode);
+                    }
+                }
+                stats.sub444_tiles = probe_stats.sub444_tiles;
+                stats.sub420_tiles = probe_stats.sub420_tiles;
+                stats.packed420_tiles = probe_stats.packed420_tiles;
+                stats.raw420_tiles = probe_stats.raw420_tiles;
+                stats.dirty_tiles = probe_stats.dirty_tiles;
+            }
+
             let switched_to = self.adaptive.evaluate(
                 self.grid.total_tiles,
                 stats,
@@ -200,6 +239,10 @@ impl TileEncoderSession {
                 cfg.power_profile,
                 true,
             );
+
+            if switched_to == Some(VideoCodecId::VoxyTile) {
+                self.need_full_frame = true;
+            }
 
             std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
             return Ok(FrameReport {
@@ -221,10 +264,21 @@ impl TileEncoderSession {
             });
         }
 
+        let is_keyframe = opts.force_keyframe || !self.has_prev || self.need_full_frame;
+        if opts.force_keyframe {
+            self.adaptive.active_codec = VideoCodecId::VoxyTile;
+            self.adaptive.epoch = self.adaptive.epoch.next();
+        }
+        if is_keyframe {
+            self.need_full_frame = false;
+            self.copy_seq = 0;
+        }
+
         let mut diff_time = Duration::ZERO;
         let mut diff_dirty: u16;
         let mut moves = MoveList::default();
         let rir_step: u16;
+        let diff_mask: TileDirtyMask;
 
         if is_keyframe {
             self.mask.clear();
@@ -235,6 +289,7 @@ impl TileEncoderSession {
             self.rir.on_activity(self.grid);
             diff_dirty = self.grid.total_tiles.as_u16();
             rir_step = 0;
+            diff_mask = self.mask.clone();
         } else {
             let t_diff = Instant::now();
             diff_bgra_frames(
@@ -271,6 +326,9 @@ impl TileEncoderSession {
                 }
             }
             diff_time = t_diff.elapsed();
+
+            // Запоминаем чистую маску diff до добавления RIR-тайлов.
+            diff_mask = self.mask.clone();
 
             if diff_dirty > 0 || !moves.as_slice().is_empty() {
                 self.rir.on_activity(self.grid);
@@ -313,9 +371,10 @@ impl TileEncoderSession {
             .max_tile_payload()
             .min(dgram_cap.saturating_sub(header_prefix_len + 6));
         let prefer_packed = cfg.power_profile.prefer_packed_over_raw();
-        let planned_dirty = self.mask.dirty_count();
+        let planned_diff_dirty = TileCount(diff_dirty);
 
         let mut stats = FrameEncodeStats::new();
+        let mut diff_stats = FrameEncodeStats::new();
         let mut payload_bytes = 0usize;
         let mut enc_time = Duration::ZERO;
         let mut early_abort: Option<EarlyAbortReason> = None;
@@ -348,6 +407,9 @@ impl TileEncoderSession {
             enc_time += t_enc.elapsed();
 
             stats.record_tile(enc.subheader.mode);
+            if diff_mask.is_set(idx) {
+                diff_stats.record_tile(enc.subheader.mode);
+            }
             self.tile_modes[idx.as_usize()] = enc.subheader.mode;
             payload_bytes += enc.payload_len;
             on_tile_size(enc.payload_len);
@@ -356,10 +418,12 @@ impl TileEncoderSession {
             if !batch.try_push(enc.subheader, payload) {
                 let batch_len = batch.len();
                 drop(batch);
+                let dgram_wire = (DATAGRAM_HEADER_BYTES + header_prefix_len + batch_len) as u32;
                 stats.datagram_count = stats.datagram_count.saturating_add(1);
-                stats.wire_bytes = stats
-                    .wire_bytes
-                    .saturating_add((DATAGRAM_HEADER_BYTES + header_prefix_len + batch_len) as u32);
+                stats.wire_bytes = stats.wire_bytes.saturating_add(dgram_wire);
+                if diff_dirty > 0 {
+                    diff_stats.wire_bytes = stats.wire_bytes;
+                }
                 on_datagram(&self.datagram_buf[..header_prefix_len + batch_len]);
 
                 batch = TileBatchWriter::new(&mut self.datagram_buf[header_prefix_len..dgram_cap]);
@@ -368,8 +432,8 @@ impl TileEncoderSession {
             }
 
             if let Some(reason) = self.adaptive.check_early_abort(
-                planned_dirty,
-                stats,
+                planned_diff_dirty,
+                diff_stats,
                 cfg.power_profile,
                 opts.hw_available,
             ) {
@@ -380,6 +444,7 @@ impl TileEncoderSession {
 
         if let Some(reason) = early_abort {
             self.adaptive.abort_to_hw();
+            self.need_full_frame = true;
             std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
             self.has_prev = true;
             return Ok(FrameReport {
@@ -404,20 +469,27 @@ impl TileEncoderSession {
         let batch_len = batch.len();
         drop(batch);
         if batch_len > 0 || moves_len > 0 {
+            let dgram_wire = (DATAGRAM_HEADER_BYTES + header_prefix_len + batch_len) as u32;
             stats.datagram_count = stats.datagram_count.saturating_add(1);
-            stats.wire_bytes = stats
-                .wire_bytes
-                .saturating_add((DATAGRAM_HEADER_BYTES + header_prefix_len + batch_len) as u32);
+            stats.wire_bytes = stats.wire_bytes.saturating_add(dgram_wire);
+            if diff_dirty > 0 {
+                diff_stats.wire_bytes = stats.wire_bytes;
+            }
             on_datagram(&self.datagram_buf[..header_prefix_len + batch_len]);
         }
 
+        let eval_dt = if is_keyframe { Millis(0) } else { opts.dt };
         let switched_to = self.adaptive.evaluate(
             self.grid.total_tiles,
-            stats,
-            opts.dt,
+            diff_stats,
+            eval_dt,
             cfg.power_profile,
             opts.hw_available,
         );
+
+        if switched_to == Some(VideoCodecId::H264Hw) {
+            self.need_full_frame = true;
+        }
 
         std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
         self.has_prev = true;
@@ -445,6 +517,7 @@ impl TileEncoderSession {
 pub struct TileDecoderSession {
     dec_scratch: Box<TileScratch>,
     copy_rx: CopySequence,
+    started_at: Instant,
 }
 
 impl Default for TileDecoderSession {
@@ -458,6 +531,7 @@ impl TileDecoderSession {
         Self {
             dec_scratch: TileScratch::new_boxed(),
             copy_rx: CopySequence::new(),
+            started_at: Instant::now(),
         }
     }
 
@@ -466,11 +540,23 @@ impl TileDecoderSession {
         self.copy_rx = CopySequence::new();
     }
 
-    /// Декодирует одну датаграмму сессии `[moves_len][moves?][tile_batch]` в `shadow`.
+    /// Декодирует одну датаграмму сессии `[moves_len][moves?][tile_batch]` в `shadow`
+    /// с монотонным временем от старта сессии (совместимо с `wasm32`).
     pub fn decode_datagram(
         &mut self,
         datagram: &[u8],
         shadow: &mut TileShadowBuffer,
+    ) -> Result<usize, SessionDecodeError> {
+        let now_ms = self.started_at.elapsed().as_millis() as u64;
+        self.decode_datagram_at(datagram, shadow, now_ms)
+    }
+
+    /// Детерминированный вариант с явным `now_ms` (для тестов и ручного контроля времени).
+    pub fn decode_datagram_at(
+        &mut self,
+        datagram: &[u8],
+        shadow: &mut TileShadowBuffer,
+        now_ms: u64,
     ) -> Result<usize, SessionDecodeError> {
         let (&moves_len_u8, rest) = datagram
             .split_first()
@@ -480,8 +566,15 @@ impl TileDecoderSession {
             .split_at_checked(moves_len)
             .ok_or(SessionDecodeError::InvalidMovesRecord)?;
 
+        // Если в батче пришёл тайл новой эпохи, сбрасываем shadow до применения moves.
+        if let Some(Ok((first_sub, _))) = TileBatchIter::new(batch_bytes).next() {
+            if first_sub.epoch != shadow.active_epoch() {
+                self.reset_epoch(shadow, first_sub.epoch);
+            }
+        }
+
         if moves_len > 0 {
-            let (seq, _frame_id, moves, used) =
+            let (seq, frame_id_raw, moves, used) =
                 decode_moves(moves_bytes).ok_or(SessionDecodeError::InvalidMovesRecord)?;
             if used != moves_len {
                 return Err(SessionDecodeError::InvalidMovesRecord);
@@ -489,7 +582,7 @@ impl TileDecoderSession {
             match self.copy_rx.accept(seq) {
                 CopyAction::Apply => {
                     shadow
-                        .apply_moves(moves.as_slice())
+                        .apply_moves(moves.as_slice(), FrameId::new_masked(frame_id_raw), now_ms)
                         .ok_or(SessionDecodeError::MovesOutOfBounds)?;
                 }
                 CopyAction::Ignore => {}
@@ -500,7 +593,7 @@ impl TileDecoderSession {
         let mut decoded_tiles = 0usize;
         for item in TileBatchIter::new(batch_bytes) {
             let (sub, payload) = item.map_err(SessionDecodeError::Batch)?;
-            VoxyTileDecoder::decode_tile(sub, payload, shadow, &mut self.dec_scratch)
+            VoxyTileDecoder::decode_tile(sub, payload, shadow, &mut self.dec_scratch, now_ms)
                 .map_err(SessionDecodeError::Tile)?;
             decoded_tiles += 1;
         }
@@ -512,8 +605,8 @@ impl TileDecoderSession {
 mod tests {
     use super::*;
     use crate::control::PowerProfile;
+    use crate::shadow::TILE_STALE_TIMEOUT_MS;
 
-    /// Простой детерминированный симулятор сети: потери, дубликаты и перестановки.
     struct SimChannel {
         rng: u64,
         loss_pct: u8,
@@ -581,6 +674,17 @@ mod tests {
         bgra
     }
 
+    fn make_solid_frame(w: usize, h: usize, bgr: [u8; 3]) -> Vec<u8> {
+        let mut bgra = vec![0u8; w * h * 4];
+        for px in bgra.chunks_exact_mut(4) {
+            px[0] = bgr[0];
+            px[1] = bgr[1];
+            px[2] = bgr[2];
+            px[3] = 255;
+        }
+        bgra
+    }
+
     #[test]
     fn roundtrip_scroll_over_reordered_channel() {
         let (w, h) = (640u16, 480u16);
@@ -603,7 +707,7 @@ mod tests {
         enc.encode_frame(&f0, &cfg, opts, |d| ch.send(d), |_| {})
             .unwrap();
         for pkt in ch.drain() {
-            dec.decode_datagram(&pkt, &mut shadow).unwrap();
+            dec.decode_datagram_at(&pkt, &mut shadow, 0).unwrap();
         }
         assert!(shadow.is_full_for_switch());
 
@@ -623,7 +727,150 @@ mod tests {
         assert!(rep.copy_moves > 0);
 
         for pkt in ch.drain() {
-            dec.decode_datagram(&pkt, &mut shadow).unwrap();
+            dec.decode_datagram_at(&pkt, &mut shadow, 16).unwrap();
+        }
+    }
+
+    #[test]
+    fn codec_switch_returns_with_full_frame() {
+        let (w, h) = (320u16, 240u16);
+        let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::MobileEco);
+        let epoch = MediaEpoch::new_masked(1);
+        let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).unwrap();
+        let mut dec = TileDecoderSession::new();
+        let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).unwrap();
+
+        let frame_a = make_solid_frame(w as usize, h as usize, [40, 80, 120]);
+        let frame_noise = make_frame(w as usize, h as usize, 7);
+        let frame_b = make_solid_frame(w as usize, h as usize, [200, 150, 50]);
+
+        let base_opts = EncodeOptions {
+            dt: Millis(250),
+            hw_available: true,
+            force_420: false,
+            enable_rir: false,
+            enable_copy_rect: false,
+            force_keyframe: false,
+        };
+
+        // 1. Экран A в VoxyTile
+        enc.encode_frame(
+            &frame_a,
+            &cfg,
+            base_opts,
+            |d| {
+                dec.decode_datagram_at(d, &mut shadow, 0).unwrap();
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(enc.active_codec(), VideoCodecId::VoxyTile);
+
+        // 2. Шумный кадр -> уход в H264Hw
+        enc.encode_frame(&frame_noise, &cfg, base_opts, |_| {}, |_| {})
+            .unwrap();
+        assert_eq!(enc.active_codec(), VideoCodecId::H264Hw);
+
+        // 3. Экран меняется на B и замирает -> возврат в VoxyTile
+        let mut returned = false;
+        for step in 0..30 {
+            let rep = enc
+                .encode_frame(
+                    &frame_b,
+                    &cfg,
+                    base_opts,
+                    |d| {
+                        dec.decode_datagram_at(d, &mut shadow, 1000 + step * 250)
+                            .unwrap();
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            if rep.active_codec == VideoCodecId::VoxyTile && !rep.hw_bypassed {
+                assert!(rep.is_keyframe);
+                returned = true;
+                break;
+            }
+        }
+        assert!(returned);
+        assert!(shadow.is_full_for_switch());
+
+        let mut decoded =
+            vec![0u8; enc.grid().padded_height.as_usize() * enc.dst_stride().as_usize()];
+        shadow.to_bgra8(&mut decoded, enc.dst_stride().as_usize());
+        assert!(decoded[0].abs_diff(frame_b[0]) <= 2);
+        assert!(decoded[1].abs_diff(frame_b[1]) <= 2);
+        assert!(decoded[2].abs_diff(frame_b[2]) <= 2);
+    }
+
+    #[test]
+    fn frame_id_rejects_stale_and_handles_wrap() {
+        let grid = TileGrid::from_dimensions(Pixels(64), Pixels(32)).unwrap();
+        let mut shadow = TileShadowBuffer::new(grid, MediaEpoch::new_masked(1)).unwrap();
+        let idx = TileIndex(0);
+
+        // Кадр 6 пришёл раньше кадра 5 -> 5 отклоняется.
+        assert!(shadow.should_accept_tile(idx, FrameId::new_masked(6), 100));
+        shadow.mark_updated(idx, FrameId::new_masked(6), 100);
+        assert!(!shadow.should_accept_tile(idx, FrameId::new_masked(5), 110));
+        assert!(shadow.should_accept_tile(idx, FrameId::new_masked(6), 110)); // дубликат ок
+
+        // Переход 2047 -> 0 (11 бит).
+        shadow.mark_updated(idx, FrameId::new_masked(2047), 200);
+        assert!(shadow.should_accept_tile(idx, FrameId::new_masked(0), 210));
+
+        // Долгая тишина >= 8 с разрешает любой frame_id.
+        assert!(shadow.should_accept_tile(
+            idx,
+            FrameId::new_masked(1500),
+            200 + TILE_STALE_TIMEOUT_MS
+        ));
+    }
+
+    #[test]
+    fn rir_does_not_trigger_hw_switch() {
+        let (w, h) = (320u16, 240u16);
+        let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::MobileEco);
+        let epoch = MediaEpoch::new_masked(1);
+        let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).unwrap();
+
+        let noise = make_frame(w as usize, h as usize, 0);
+        // Первый кадр без HW (загрузили картинку)
+        enc.encode_frame(
+            &noise,
+            &cfg,
+            EncodeOptions {
+                dt: Millis(16),
+                hw_available: false,
+                force_420: false,
+                enable_rir: true,
+                enable_copy_rect: false,
+                force_keyframe: true,
+            },
+            |_| {},
+            |_| {},
+        )
+        .unwrap();
+
+        // Статичный кадр с включённым RIR и hw_available = true не должен уводить в H264Hw.
+        for _ in 0..10 {
+            let rep = enc
+                .encode_frame(
+                    &noise,
+                    &cfg,
+                    EncodeOptions {
+                        dt: Millis(16),
+                        hw_available: true,
+                        force_420: false,
+                        enable_rir: true,
+                        enable_copy_rect: false,
+                        force_keyframe: false,
+                    },
+                    |_| {},
+                    |_| {},
+                )
+                .unwrap();
+            assert_eq!(rep.active_codec, VideoCodecId::VoxyTile);
         }
     }
 }

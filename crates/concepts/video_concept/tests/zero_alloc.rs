@@ -108,7 +108,14 @@ fn voxy_tile_full_pipeline_zero_alloc() {
 
                 for item in TileBatchIter::new(batch.as_slice()) {
                     let (sub, data) = item.unwrap();
-                    VoxyTileDecoder::decode_tile(sub, data, &mut shadow, &mut dec_scratch).unwrap();
+                    VoxyTileDecoder::decode_tile(
+                        sub,
+                        data,
+                        &mut shadow,
+                        &mut dec_scratch,
+                        u64::from(frame_idx) * 16,
+                    )
+                    .unwrap();
                 }
                 batch.clear();
                 assert!(batch.try_push(enc.subheader, payload));
@@ -129,7 +136,14 @@ fn voxy_tile_full_pipeline_zero_alloc() {
 
             for item in TileBatchIter::new(batch.as_slice()) {
                 let (sub, data) = item.unwrap();
-                VoxyTileDecoder::decode_tile(sub, data, &mut shadow, &mut dec_scratch).unwrap();
+                VoxyTileDecoder::decode_tile(
+                    sub,
+                    data,
+                    &mut shadow,
+                    &mut dec_scratch,
+                    u64::from(frame_idx) * 16,
+                )
+                .unwrap();
             }
         }
 

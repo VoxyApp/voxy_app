@@ -229,6 +229,7 @@ pub struct AdaptiveController {
     pub fast_dirty_duration: Millis,
     pub norm_dirty_duration: Millis,
     pub low_dirty_duration: Millis,
+    pub back_hold_ms: u32,
 }
 
 impl AdaptiveController {
@@ -239,6 +240,7 @@ impl AdaptiveController {
             fast_dirty_duration: Millis(0),
             norm_dirty_duration: Millis(0),
             low_dirty_duration: Millis(0),
+            back_hold_ms: ADAPTIVE_BACK_HOLD_MS as u32,
         }
     }
 
@@ -325,7 +327,7 @@ impl AdaptiveController {
             VideoCodecId::H264Hw => {
                 if dirty_p <= ADAPTIVE_BACK_DIRTY_PERMILLE && !high_entropy && !wire_exceeded {
                     self.low_dirty_duration.0 = self.low_dirty_duration.0.saturating_add(dt.0);
-                    if self.low_dirty_duration.0 >= ADAPTIVE_BACK_HOLD_MS as u32 {
+                    if self.low_dirty_duration.0 >= self.back_hold_ms {
                         return Some(self.switch_to(VideoCodecId::VoxyTile));
                     }
                 } else {
@@ -338,6 +340,9 @@ impl AdaptiveController {
     }
 
     fn switch_to(&mut self, next: VideoCodecId) -> VideoCodecId {
+        if self.active_codec == VideoCodecId::VoxyTile && next == VideoCodecId::H264Hw {
+            self.back_hold_ms = (self.back_hold_ms.saturating_mul(2)).min(6_000);
+        }
         self.active_codec = next;
         self.epoch = self.epoch.next();
         self.fast_dirty_duration.0 = 0;
