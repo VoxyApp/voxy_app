@@ -20,25 +20,31 @@ pub fn copy_bgra_padded(
     let ph = grid.padded_height.as_usize();
     let s_stride = src_stride.as_usize();
     let d_stride = dst_stride.as_usize();
-
-    assert!(w > 0 && h > 0 && w <= pw && h <= ph);
-    assert!(s_stride >= w * 4 && d_stride >= pw * 4);
-    assert!(src.len() >= h * s_stride && dst.len() >= ph * d_stride);
-
     let active_row_bytes = w * 4;
 
-    for y in 0..h {
-        let s_off = y * s_stride;
-        let d_off = y * d_stride;
-        dst[d_off..d_off + active_row_bytes].copy_from_slice(&src[s_off..s_off + active_row_bytes]);
+    assert!(w > 0 && h > 0 && w <= pw && h <= ph);
+    assert!(s_stride >= active_row_bytes && d_stride >= pw * 4);
+    assert!(src.len() >= (h - 1) * s_stride + active_row_bytes);
+    assert!(dst.len() >= ph * d_stride);
 
-        if pw > w {
-            let last_px: [u8; 4] = dst[d_off + active_row_bytes - 4..d_off + active_row_bytes]
-                .try_into()
-                .unwrap();
-            for x in w..pw {
-                let p = d_off + x * 4;
-                dst[p..p + 4].copy_from_slice(&last_px);
+    if pw == w && s_stride == d_stride {
+        let len = (h - 1) * d_stride + active_row_bytes;
+        dst[..len].copy_from_slice(&src[..len]);
+    } else {
+        for y in 0..h {
+            let s_off = y * s_stride;
+            let d_off = y * d_stride;
+            dst[d_off..d_off + active_row_bytes]
+                .copy_from_slice(&src[s_off..s_off + active_row_bytes]);
+
+            if pw > w {
+                let last_px: [u8; 4] = dst[d_off + active_row_bytes - 4..d_off + active_row_bytes]
+                    .try_into()
+                    .unwrap();
+                for x in w..pw {
+                    let p = d_off + x * 4;
+                    dst[p..p + 4].copy_from_slice(&last_px);
+                }
             }
         }
     }

@@ -7,7 +7,7 @@ use image::{ImageBuffer, Rgba};
 use video_concept::control::{PowerProfile, VideoEncoderConfig};
 use video_concept::shadow::TileShadowBuffer;
 use video_concept::tile::session::{EncodeOptions, TileDecoderSession, TileEncoderSession};
-use video_concept::types::{MediaEpoch, Millis};
+use video_concept::types::{FrameRef, MediaEpoch, Millis};
 
 struct RunOptions {
     profile: PowerProfile,
@@ -184,7 +184,7 @@ impl StreamSession {
         let rep = self
             .enc
             .encode_frame(
-                bgra,
+                FrameRef::dense(bgra, w),
                 cfg,
                 enc_opts,
                 |dgram| {

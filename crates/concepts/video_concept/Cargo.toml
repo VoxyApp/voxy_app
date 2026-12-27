@@ -15,9 +15,7 @@ workspace = true
 default = []
 # Подключение lib_crypto для impl Random for Ssrc при переносе в основной workspace
 crypto = []
-# Опциональное распараллеливание обработки тайлов (включается после проверки бенчмарком)
-parallel = ["dep:rayon"]
-alloc-profiling = ["lib_utils/alloc-profiling", "voxy_dock/alloc-profiling"]
+alloc-profiling = ["lib_utils/alloc-profiling"]
 
 [dependencies]
 # -- My Libs
@@ -32,7 +30,6 @@ lib_protocol = { workspace = true, features = [
 lib_crypto = { workspace = true }
 lib_utils = { workspace = true, features = ["state"] }
 
-voxy_dock = { workspace = true, default-features = false }
 voxy_common = { workspace = true, default-features = false }
 
 # -- Tracing
@@ -42,16 +39,11 @@ tracing-subscriber = { workspace = true }
 # -- JSON
 serde = { workspace = true }
 
-# -- UI
-egui = { workspace = true }
-eframe = { workspace = true }
-
 # -- Other
 derive_more = { workspace = true }
 serde_repr = { workspace = true }
 
 # video
-rayon = { version = "1", optional = true }
 lz4_flex = { version = "0.14.2", default-features = false, features = [
     "alloc",
     "safe-encode",
@@ -60,7 +52,6 @@ lz4_flex = { version = "0.14.2", default-features = false, features = [
 ] }
 
 #Other
-crossfire = { workspace = true }
 rustc-hash = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -98,3 +89,7 @@ wasm-bindgen-test = { workspace = true }
 anyhow = { workspace = true }
 criterion = { workspace = true }
 image = "0.25"
+
+# -- UI
+egui = { workspace = true }
+eframe = { workspace = true }

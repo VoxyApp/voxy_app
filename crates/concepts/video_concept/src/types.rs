@@ -44,6 +44,29 @@ impl Stride {
     }
 }
 
+/// Ссылка на входной BGRA8-кадр с произвольным шагом строки (`stride`).
+#[derive(Debug, Clone, Copy)]
+pub struct FrameRef<'a> {
+    pub data: &'a [u8],
+    pub stride: Stride,
+}
+
+impl<'a> FrameRef<'a> {
+    #[inline]
+    pub const fn new(data: &'a [u8], stride: Stride) -> Self {
+        Self { data, stride }
+    }
+
+    /// Плотный кадр без выравнивания строк (`stride = width * 4`).
+    #[inline]
+    pub const fn dense(data: &'a [u8], width: u16) -> Self {
+        Self {
+            data,
+            stride: Stride(width * 4),
+        }
+    }
+}
+
 #[repr(transparent)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TileCount(pub u16);

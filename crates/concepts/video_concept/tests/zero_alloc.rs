@@ -1,6 +1,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use std::sync::Mutex;
 use video_concept::consts::DATAGRAM_HEADER_BYTES;
 use video_concept::control::{
     AdaptiveController, FrameEncodeStats, PowerProfile, VideoEncoderConfig,
@@ -10,8 +11,11 @@ use video_concept::shadow::TileShadowBuffer;
 use video_concept::tile::batch::{TileBatchIter, TileBatchWriter};
 use video_concept::tile::codec::{VoxyTileDecoder, VoxyTileEncoder};
 use video_concept::tile::diff::diff_bgra_frames;
+use video_concept::tile::session::{EncodeOptions, TileDecoderSession, TileEncoderSession};
 use video_concept::tile::{TileDirtyMask, TileGrid, TileScratch};
-use video_concept::types::{FrameId, MediaEpoch, Millis, Stride};
+use video_concept::types::{FrameId, FrameRef, MediaEpoch, Millis, Stride};
+
+static ALLOC_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct CountingAlloc;
 
@@ -34,8 +38,25 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
+fn fill_pattern(buf: &mut [u8], w: usize, h: usize, seed: u32, scroll_px: usize) {
+    for y in 0..h {
+        let sy = (y + scroll_px) % h;
+        let row_seed = (sy as u32).wrapping_mul(2654435761) ^ seed;
+        for x in 0..w {
+            let off = (y * w + x) * 4;
+            let v = ((row_seed ^ (x as u32).wrapping_mul(37)) >> 24) as u8;
+            buf[off] = v;
+            buf[off + 1] = v.wrapping_add(40);
+            buf[off + 2] = v.wrapping_add(80);
+            buf[off + 3] = 255;
+        }
+    }
+}
+
 #[test]
 fn voxy_tile_full_pipeline_zero_alloc() {
+    let _guard = ALLOC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
     let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::MobileBalanced);
     let grid = TileGrid::from_dimensions(cfg.width, cfg.height).unwrap();
     let stride = Stride(grid.padded_width.as_u16() * 4);
@@ -161,5 +182,86 @@ fn voxy_tile_full_pipeline_zero_alloc() {
     assert_eq!(
         allocs, 0,
         "expected 0 allocations in hot path, got {allocs}"
+    );
+}
+
+#[test]
+fn session_scroll_and_screen_switch_zero_alloc() {
+    let _guard = ALLOC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let (w, h) = (1280u16, 720u16);
+    let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+    let epoch = MediaEpoch::new_masked(1);
+    let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).unwrap();
+    enc.set_motion_quality(5);
+    let mut dec = TileDecoderSession::new();
+    let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).unwrap();
+
+    let mut frame_a = vec![0u8; w as usize * h as usize * 4];
+    let mut frame_b = vec![0u8; w as usize * h as usize * 4];
+    fill_pattern(&mut frame_a, w as usize, h as usize, 0x1234_5678, 0);
+    fill_pattern(&mut frame_b, w as usize, h as usize, 0x9ABC_DEF0, 0);
+
+    let opts = EncodeOptions {
+        dt: Millis(16),
+        hw_available: false,
+        force_420: false,
+        enable_rir: true,
+        enable_copy_rect: true,
+        force_keyframe: false,
+        max_frame_wire_bytes: Some(32 * 1024),
+    };
+
+    let mut now_ms = 0u64;
+    let mut run_frame = |enc: &mut TileEncoderSession,
+                         dec: &mut TileDecoderSession,
+                         shadow: &mut TileShadowBuffer,
+                         frame: &[u8],
+                         now: &mut u64| {
+        enc.encode_frame(
+            FrameRef::dense(frame, w),
+            &cfg,
+            opts,
+            |dgram| {
+                dec.decode_datagram_at(dgram, shadow, *now).unwrap();
+            },
+            |_| {},
+        )
+        .unwrap();
+        let rects = shadow.dirty_rects();
+        std::hint::black_box(rects.len());
+        shadow.clear_dirty();
+        *now += 16;
+    };
+
+    // Прогрев: кейфрейм, несколько тиков скролла и полная смена экрана (прогревает strip_workers).
+    run_frame(&mut enc, &mut dec, &mut shadow, &frame_a, &mut now_ms);
+    for _ in 0..4 {
+        frame_a.rotate_left(11 * w as usize * 4);
+        run_frame(&mut enc, &mut dec, &mut shadow, &frame_a, &mut now_ms);
+    }
+    run_frame(&mut enc, &mut dec, &mut shadow, &frame_b, &mut now_ms);
+    for _ in 0..20 {
+        run_frame(&mut enc, &mut dec, &mut shadow, &frame_b, &mut now_ms);
+    }
+
+    // Горячий путь: скролл + полная смена экрана + доводка без аллокаций.
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    TRACKING.store(true, Ordering::SeqCst);
+
+    for _ in 0..15 {
+        frame_b.rotate_left(11 * w as usize * 4);
+        run_frame(&mut enc, &mut dec, &mut shadow, &frame_b, &mut now_ms);
+    }
+    run_frame(&mut enc, &mut dec, &mut shadow, &frame_a, &mut now_ms);
+    for _ in 0..20 {
+        run_frame(&mut enc, &mut dec, &mut shadow, &frame_a, &mut now_ms);
+    }
+
+    TRACKING.store(false, Ordering::SeqCst);
+    let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
+    assert_eq!(
+        allocs, 0,
+        "expected 0 allocations in session hot path, got {allocs}"
     );
 }

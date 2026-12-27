@@ -16,7 +16,7 @@ use video_concept::tile::rects::DirtyRect;
 use video_concept::tile::session::{
     EncodeOptions, TileDecoderSession, TileEncoderSession, wire_budget_for_dt,
 };
-use video_concept::types::{MediaEpoch, Millis, TileIndex};
+use video_concept::types::{FrameRef, MediaEpoch, Millis, TileIndex};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // OpenGL (glow) рендерер: 3 x R8 (Y, Co, Cg) + частичный tex_sub_image_2d + YCoCg->RGB
@@ -774,7 +774,7 @@ impl ViewerApp {
             .pipeline
             .enc
             .encode_frame(
-                &self.pipeline.work_bgra,
+                FrameRef::dense(&self.pipeline.work_bgra, img.width),
                 &cfg,
                 opts,
                 |dgram| {

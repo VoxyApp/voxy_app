@@ -1,0 +1,628 @@
+use crate::consts::DATAGRAM_HEADER_BYTES;
+use crate::control::{AdaptiveController, EarlyAbortReason, FrameEncodeStats, VideoEncoderConfig};
+use crate::format::{TileMode, VideoCodecId};
+use crate::scroll::{MOVES_MAX_BYTES, ScrollDetector, encode_moves};
+use crate::strip::{StripEncoder, StripScale};
+use crate::tile::batch::TileBatchWriter;
+use crate::tile::codec::VoxyTileEncoder;
+use crate::tile::diff::{copy_bgra_padded, diff_bgra_frames};
+use crate::tile::{RirCursor, TileDirtyMask, TileEncodeError, TileGrid, TileScratch};
+use crate::types::{FrameId, FrameRef, MediaEpoch, Millis, Pixels, Stride, TileCount, TileIndex};
+use lib_utils::time::{Duration, Instant};
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::pool;
+use super::{
+    EncodeOptions, FrameReport, HW_PROBE_INTERVAL_MS, HW_PROBE_MAX_TILES, REPEAT_COUNT,
+    REPEAT_DELAY_MS, REPEAT_QUOTA_DIVISOR,
+};
+
+pub struct TileEncoderSession {
+    pub(super) width: u16,
+    pub(super) height: u16,
+    pub(super) grid: TileGrid,
+    pub(super) dst_stride: Stride,
+    pub(super) prev_padded: Vec<u8>,
+    pub(super) curr_padded: Vec<u8>,
+    pub(super) mask: TileDirtyMask,
+    pub(super) rir: RirCursor,
+    pub(super) scroll: ScrollDetector,
+    pub(super) copy_seq: u16,
+    pub(super) adaptive: AdaptiveController,
+    pub(super) enc_scratch: Box<TileScratch>,
+    pub(super) datagram_buf: Vec<u8>,
+    pub(super) tile_modes: Vec<TileMode>,
+    pub(super) frame_id: FrameId,
+    pub(super) has_prev: bool,
+    pub(super) need_full_frame: bool,
+    pub(super) hw_probe_accum_ms: u32,
+    pub(super) pending: TileDirtyMask,
+    pub(super) repeats: Box<[u8]>,
+    pub(super) repeat_due_ms: Box<[u32]>,
+    pub(super) clock_ms: u32,
+    /// Остаток бюджета в байтах; отрицательный = долг, кадры пропускаются.
+    pub(super) credit: i64,
+    /// Был пропуск: последнее изменение ещё не отправлено.
+    pub(super) skipped_since_send: bool,
+    pub(super) strip_enc: StripEncoder,
+    /// С какого тайла начинать повторы, чтобы низ кадра не голодал.
+    pub(super) repeat_cursor: u16,
+    /// Бит яркости для "картинок" в движении; 8 = без потерь.
+    pub(super) motion_y_bits: u8,
+    pub(super) repeat_order: Vec<TileIndex>,
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) strip_pool: Option<pool::StripPool>,
+}
+
+impl TileEncoderSession {
+    pub fn new(
+        width: u16,
+        height: u16,
+        epoch: MediaEpoch,
+        cfg: &VideoEncoderConfig,
+    ) -> Option<Self> {
+        let grid = TileGrid::from_dimensions(Pixels(width), Pixels(height))?;
+        let dst_stride = Stride(grid.padded_width.as_u16().checked_mul(4)?);
+        let padded_len = grid
+            .padded_height
+            .as_usize()
+            .checked_mul(dst_stride.as_usize())?;
+        let total = grid.total_tiles.as_usize();
+        let dgram_cap = cfg.max_datagram_payload().max(MOVES_MAX_BYTES + 1);
+
+        Some(Self {
+            width,
+            height,
+            grid,
+            dst_stride,
+            prev_padded: vec![0u8; padded_len],
+            curr_padded: vec![0u8; padded_len],
+            mask: TileDirtyMask::new(),
+            rir: RirCursor::new(),
+            scroll: ScrollDetector::default(),
+            copy_seq: 0,
+            adaptive: AdaptiveController::new(VideoCodecId::VoxyTile, epoch),
+            enc_scratch: TileScratch::new_boxed(),
+            datagram_buf: vec![0u8; dgram_cap],
+            tile_modes: vec![TileMode::Sub444; total],
+            frame_id: FrameId::new_masked(0),
+            has_prev: false,
+            need_full_frame: true,
+            hw_probe_accum_ms: 0,
+            pending: TileDirtyMask::new(),
+            repeats: vec![0u8; total].into_boxed_slice(),
+            repeat_due_ms: vec![0u32; total].into_boxed_slice(),
+            clock_ms: 0,
+            credit: 0,
+            skipped_since_send: false,
+            strip_enc: StripEncoder::default(),
+            repeat_cursor: 0,
+            motion_y_bits: 8,
+            repeat_order: Vec::with_capacity(total),
+
+            #[cfg(not(target_arch = "wasm32"))]
+            strip_pool: pool::StripPool::new(dgram_cap),
+        })
+    }
+
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    pub const fn height(&self) -> u16 {
+        self.height
+    }
+
+    pub const fn grid(&self) -> TileGrid {
+        self.grid
+    }
+
+    pub const fn dst_stride(&self) -> Stride {
+        self.dst_stride
+    }
+
+    pub const fn epoch(&self) -> MediaEpoch {
+        self.adaptive.epoch
+    }
+
+    pub const fn active_codec(&self) -> VideoCodecId {
+        self.adaptive.active_codec
+    }
+
+    pub fn tile_modes(&self) -> &[TileMode] {
+        &self.tile_modes
+    }
+
+    pub fn matches_resolution(&self, width: u16, height: u16) -> bool {
+        self.width == width && self.height == height
+    }
+
+    pub fn reset_stream(&mut self, epoch: MediaEpoch) {
+        self.adaptive = AdaptiveController::new(VideoCodecId::VoxyTile, epoch);
+        self.has_prev = false;
+        self.need_full_frame = true;
+        self.hw_probe_accum_ms = 0;
+        self.copy_seq = 0;
+        self.rir = RirCursor::new();
+        self.pending.clear();
+        self.scroll.clear_hints();
+        self.repeats.fill(0);
+        self.credit = 0;
+        self.skipped_since_send = false;
+    }
+
+    /// Качество фото-полос во время скролла: 8 = без потерь, 4..7 = грубее и дешевле.
+    /// Точная картинка досылается повторами после остановки (нужен `enable_rir`).
+    pub fn set_motion_quality(&mut self, y_bits: u8) {
+        self.motion_y_bits = y_bits;
+    }
+
+    /// Тайлы из `TileDecoderSession::take_refresh`.
+    pub fn request_retransmit_mask(&mut self, tiles: &TileDirtyMask) {
+        self.pending.union_with(tiles);
+    }
+
+    /// Полный RIR-обход экрана: только при потерях у приёмника.
+    pub fn request_full_refresh(&mut self) {
+        self.rir.on_activity(self.grid);
+    }
+
+    /// Есть ли что отправлять, даже если кадр не меняется.
+    pub fn has_backlog(&self) -> bool {
+        self.skipped_since_send
+            || !self.pending.is_empty()
+            || !self.rir.is_idle()
+            || self.repeats.iter().any(|&n| n > 0)
+    }
+
+    /// Помещает запрошенные приёмником тайлы в очередь отправки (`pending`).
+    pub fn request_retransmit(&mut self, tiles: &[TileIndex]) {
+        let total = self.grid.total_tiles.as_u16();
+        for &idx in tiles {
+            if idx.0 < total {
+                self.pending.set(idx);
+            }
+        }
+    }
+
+    pub const fn pending_count(&self) -> u16 {
+        self.pending.dirty_count().as_u16()
+    }
+
+    /// Кодирует один BGRA-кадр. Готовые датаграммы передаются в `on_datagram` без аллокаций.
+    /// `on_tile_size` (опционально) получает размер payload каждого закодированного тайла.
+    pub fn encode_frame<F, S>(
+        &mut self,
+        frame: FrameRef<'_>,
+        cfg: &VideoEncoderConfig,
+        opts: EncodeOptions,
+        mut on_datagram: F,
+        mut on_tile_size: S,
+    ) -> Result<FrameReport, TileEncodeError>
+    where
+        F: FnMut(&[u8]),
+        S: FnMut(usize),
+    {
+        self.clock_ms = self.clock_ms.saturating_add(opts.dt.0);
+        if let Some(limit) = opts.max_frame_wire_bytes {
+            let limit = i64::from(limit);
+            self.credit = self.credit.saturating_add(limit).min(limit);
+            let keyframe_due = opts.force_keyframe || !self.has_prev || self.need_full_frame;
+            if self.credit <= 0 && !keyframe_due {
+                self.skipped_since_send = true;
+                return Ok(self.skipped_report());
+            }
+        }
+        self.skipped_since_send = false;
+
+        copy_bgra_padded(
+            frame.data,
+            Pixels(self.width),
+            Pixels(self.height),
+            frame.stride,
+            &mut self.curr_padded,
+            self.dst_stride,
+            self.grid,
+        );
+
+        if !opts.force_keyframe
+            && self.has_prev
+            && opts.hw_available
+            && self.adaptive.active_codec == VideoCodecId::H264Hw
+        {
+            return Ok(self.encode_hw_bypass(cfg, opts));
+        }
+
+        let is_keyframe = opts.force_keyframe || !self.has_prev || self.need_full_frame;
+        if opts.force_keyframe {
+            self.adaptive.active_codec = VideoCodecId::VoxyTile;
+            self.adaptive.epoch = self.adaptive.epoch.next();
+        }
+        if is_keyframe {
+            self.need_full_frame = false;
+            self.copy_seq = 0;
+        }
+
+        let plan = self.prepare_send_plan(cfg, opts, is_keyframe);
+        self.frame_id = self.frame_id.next();
+        let frame_id = self.frame_id;
+        let epoch = self.adaptive.epoch;
+
+        let mut moves_record = [0u8; MOVES_MAX_BYTES];
+        let moves_len = if !plan.moves.as_slice().is_empty() {
+            self.copy_seq = self.copy_seq.wrapping_add(1);
+            encode_moves(
+                self.copy_seq,
+                frame_id.as_u16(),
+                &plan.moves,
+                &mut moves_record,
+            )
+        } else {
+            0
+        };
+
+        let header_prefix_len = 2 + moves_len;
+        let dgram_cap = cfg.max_datagram_payload();
+        if self.datagram_buf.len() < dgram_cap {
+            self.datagram_buf.resize(dgram_cap, 0);
+        }
+        let max_tile_payload = cfg
+            .max_tile_payload()
+            .min(dgram_cap.saturating_sub(header_prefix_len + 6));
+        let prefer_packed = cfg.power_profile.prefer_packed_over_raw();
+        let planned_diff_dirty = TileCount(plan.diff_dirty);
+
+        let mut stats = FrameEncodeStats::new();
+        let mut diff_stats = FrameEncodeStats::new();
+        let mut payload_bytes = 0usize;
+        let mut enc_time = Duration::ZERO;
+        let mut early_abort: Option<EarlyAbortReason> = None;
+
+        self.datagram_buf[0] = epoch.as_u8();
+        self.datagram_buf[1] = moves_len as u8;
+        if moves_len > 0 {
+            self.datagram_buf[2..2 + moves_len].copy_from_slice(&moves_record[..moves_len]);
+        }
+
+        let mut send_mask = plan.send_mask.clone();
+        let mut strip_mask = TileDirtyMask::new();
+        let scale = match opts.max_frame_wire_bytes {
+            Some(limit) if opts.enable_rir && self.motion_y_bits < 8 => {
+                self.choose_scale(&plan, limit as usize)
+            }
+            _ => StripScale::Full,
+        };
+
+        if scale != StripScale::Full {
+            let due = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
+            for idx in send_mask.iter_dirty() {
+                strip_mask.set(idx);
+                self.pending.clear_bit(idx);
+                if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
+                    *left = REPEAT_COUNT;
+                    self.repeat_due_ms[idx.as_usize()] = due;
+                }
+            }
+            send_mask.clear();
+        } else if !plan.moves.as_slice().is_empty() {
+            for idx in plan.diff_mask.iter_dirty() {
+                if !plan.older_pending.is_set(idx) && self.strip_rows(&plan, idx).is_some() {
+                    strip_mask.set(idx);
+                    send_mask.clear_bit(idx);
+                    self.pending.clear_bit(idx);
+                }
+            }
+        }
+
+        let mut batch = TileBatchWriter::new(&mut self.datagram_buf[header_prefix_len..dgram_cap]);
+
+        let scroll_up = plan.moves.as_slice().iter().any(|m| m.dy < 0);
+        let mut repeat_order = std::mem::take(&mut self.repeat_order);
+        repeat_order.clear();
+        for idx in plan.repeat_mask.iter_dirty() {
+            repeat_order.push(idx);
+        }
+        if scroll_up {
+            repeat_order.reverse();
+        }
+        let cursor = self.repeat_cursor;
+        let pos = if scroll_up {
+            repeat_order.partition_point(|i| i.0 > cursor)
+        } else {
+            repeat_order.partition_point(|i| i.0 < cursor)
+        };
+        repeat_order.rotate_left(pos);
+
+        let order = send_mask.iter_dirty().chain(repeat_order.iter().copied());
+        let idle = send_mask.is_empty() && strip_mask.is_empty();
+        let repeat_quota = opts.max_frame_wire_bytes.map(|limit| {
+            if idle {
+                usize::try_from(self.credit).unwrap_or(0)
+            } else {
+                limit as usize / REPEAT_QUOTA_DIVISOR
+            }
+        });
+        let mut repeat_spent = 0usize;
+
+        for idx in order {
+            let payload_before = payload_bytes;
+            let Some(coord) = self.grid.index_to_coord(idx) else {
+                continue;
+            };
+            let t_enc = Instant::now();
+            let enc = VoxyTileEncoder::encode_tile(
+                &self.curr_padded,
+                self.dst_stride,
+                self.grid,
+                coord,
+                frame_id,
+                epoch,
+                max_tile_payload,
+                opts.force_420,
+                prefer_packed,
+                &mut self.enc_scratch,
+            )?;
+            enc_time += t_enc.elapsed();
+
+            stats.record_tile(enc.subheader.mode);
+            if plan.diff_mask.is_set(idx) {
+                diff_stats.record_tile(enc.subheader.mode);
+            }
+            self.tile_modes[idx.as_usize()] = enc.subheader.mode;
+            payload_bytes += enc.payload_len;
+            on_tile_size(enc.payload_len);
+
+            let payload = &self.enc_scratch.compressed[..enc.payload_len];
+            if !batch.try_push(enc.subheader, payload) {
+                let batch_len = batch.len();
+                drop(batch);
+                let dgram_wire = (DATAGRAM_HEADER_BYTES + header_prefix_len + batch_len) as u32;
+                stats.datagram_count = stats.datagram_count.saturating_add(1);
+                stats.wire_bytes = stats.wire_bytes.saturating_add(dgram_wire);
+                if plan.diff_dirty > 0 {
+                    diff_stats.wire_bytes = stats.wire_bytes;
+                }
+                on_datagram(&self.datagram_buf[..header_prefix_len + batch_len]);
+
+                batch = TileBatchWriter::new(&mut self.datagram_buf[header_prefix_len..dgram_cap]);
+                let pushed = batch.try_push(enc.subheader, payload);
+                debug_assert!(pushed);
+            }
+            self.pending.clear_bit(idx);
+            let is_repeat = plan.repeat_mask.is_set(idx);
+            if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
+                if is_repeat {
+                    *left = left.saturating_sub(1);
+                }
+                self.repeat_due_ms[idx.as_usize()] = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
+            }
+
+            if let Some(reason) = self.adaptive.check_early_abort(
+                planned_diff_dirty,
+                diff_stats,
+                cfg.power_profile,
+                opts.hw_available,
+            ) {
+                early_abort = Some(reason);
+                break;
+            }
+
+            if is_repeat {
+                repeat_spent += payload_bytes - payload_before + 6;
+                if repeat_quota.is_some_and(|quota| repeat_spent >= quota) {
+                    self.repeat_cursor = if scroll_up {
+                        if idx.0 == 0 {
+                            self.grid.total_tiles.as_u16().saturating_sub(1)
+                        } else {
+                            idx.0 - 1
+                        }
+                    } else {
+                        idx.0.saturating_add(1)
+                    };
+                    break;
+                }
+            }
+        }
+
+        self.repeat_order = repeat_order;
+
+        if let Some(reason) = early_abort {
+            self.adaptive.abort_to_hw();
+            self.need_full_frame = true;
+            self.pending.clear();
+            self.repeats.fill(0);
+            std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
+            self.has_prev = true;
+            return Ok(FrameReport {
+                is_keyframe,
+                frame_id,
+                epoch: self.adaptive.epoch,
+                diff_dirty: plan.diff_dirty,
+                rir_step: plan.rir_step,
+                rir_idle: !self.has_backlog(),
+                copy_moves: plan.moves.as_slice().len(),
+                payload_bytes,
+                stats,
+                active_codec: self.adaptive.active_codec,
+                switched_to: Some(VideoCodecId::H264Hw),
+                early_abort: Some(reason),
+                hw_bypassed: false,
+                diff_time: plan.diff_time,
+                enc_time,
+                pending_remaining: 0,
+                skipped: false,
+            });
+        }
+
+        let batch_len = batch.len();
+        drop(batch);
+        if batch_len > 0 || moves_len > 0 {
+            let dgram_wire = (DATAGRAM_HEADER_BYTES + header_prefix_len + batch_len) as u32;
+            stats.datagram_count = stats.datagram_count.saturating_add(1);
+            stats.wire_bytes = stats.wire_bytes.saturating_add(dgram_wire);
+            if plan.diff_dirty > 0 {
+                diff_stats.wire_bytes = stats.wire_bytes;
+            }
+            on_datagram(&self.datagram_buf[..header_prefix_len + batch_len]);
+        }
+
+        if !strip_mask.is_empty() {
+            let t_enc = Instant::now();
+            payload_bytes += self.send_strips(
+                &plan,
+                &strip_mask,
+                scale,
+                &moves_record[..moves_len],
+                frame_id,
+                dgram_cap,
+                &mut stats,
+                &mut on_datagram,
+            );
+            enc_time += t_enc.elapsed();
+        }
+
+        if opts.max_frame_wire_bytes.is_some() {
+            self.credit = self.credit.saturating_sub(i64::from(stats.wire_bytes));
+        }
+
+        let eval_dt = if is_keyframe { Millis(0) } else { opts.dt };
+        let switched_to = self.adaptive.evaluate(
+            self.grid.total_tiles,
+            diff_stats,
+            eval_dt,
+            cfg.power_profile,
+            opts.hw_available,
+        );
+        if switched_to == Some(VideoCodecId::H264Hw) {
+            self.need_full_frame = true;
+            self.pending.clear();
+            self.repeats.fill(0);
+        }
+
+        std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
+        self.has_prev = true;
+
+        Ok(FrameReport {
+            is_keyframe,
+            frame_id,
+            epoch,
+            diff_dirty: plan.diff_dirty,
+            rir_step: plan.rir_step,
+            rir_idle: !self.has_backlog(),
+            copy_moves: plan.moves.as_slice().len(),
+            payload_bytes,
+            stats,
+            active_codec: self.adaptive.active_codec,
+            switched_to,
+            early_abort: None,
+            hw_bypassed: false,
+            diff_time: plan.diff_time,
+            enc_time,
+            pending_remaining: self.pending.dirty_count().as_u16(),
+            skipped: false,
+        })
+    }
+
+    fn skipped_report(&self) -> FrameReport {
+        FrameReport {
+            is_keyframe: false,
+            frame_id: FrameId::default(),
+            epoch: self.adaptive.epoch,
+            diff_dirty: 0,
+            rir_step: 0,
+            rir_idle: false,
+            copy_moves: 0,
+            payload_bytes: 0,
+            stats: FrameEncodeStats::default(),
+            active_codec: self.adaptive.active_codec,
+            switched_to: None,
+            early_abort: None,
+            hw_bypassed: false,
+            diff_time: Duration::ZERO,
+            enc_time: Duration::ZERO,
+            pending_remaining: self.pending_count(),
+            skipped: true,
+        }
+    }
+
+    fn encode_hw_bypass(&mut self, cfg: &VideoEncoderConfig, opts: EncodeOptions) -> FrameReport {
+        let t_diff = Instant::now();
+        diff_bgra_frames(
+            &self.prev_padded,
+            &self.curr_padded,
+            self.dst_stride,
+            self.grid,
+            &mut self.mask,
+        );
+        let diff_time = t_diff.elapsed();
+        let diff_dirty = self.mask.dirty_count();
+
+        let mut stats = FrameEncodeStats::new();
+        stats.dirty_tiles = diff_dirty;
+
+        self.hw_probe_accum_ms = self.hw_probe_accum_ms.saturating_add(opts.dt.0);
+        if self.hw_probe_accum_ms >= HW_PROBE_INTERVAL_MS && diff_dirty.as_u16() > 0 {
+            self.hw_probe_accum_ms = 0;
+            let max_tile_payload = cfg.max_tile_payload();
+            let prefer_packed = cfg.power_profile.prefer_packed_over_raw();
+            let mut probe_stats = FrameEncodeStats::new();
+            for idx in self.mask.iter_dirty().take(HW_PROBE_MAX_TILES) {
+                let Some(coord) = self.grid.index_to_coord(idx) else {
+                    continue;
+                };
+                if let Ok(enc) = VoxyTileEncoder::encode_tile(
+                    &self.curr_padded,
+                    self.dst_stride,
+                    self.grid,
+                    coord,
+                    self.frame_id,
+                    self.adaptive.epoch,
+                    max_tile_payload,
+                    opts.force_420,
+                    prefer_packed,
+                    &mut self.enc_scratch,
+                ) {
+                    probe_stats.record_tile(enc.subheader.mode);
+                }
+            }
+            stats.sub444_tiles = probe_stats.sub444_tiles;
+            stats.sub420_tiles = probe_stats.sub420_tiles;
+            stats.packed420_tiles = probe_stats.packed420_tiles;
+            stats.raw420_tiles = probe_stats.raw420_tiles;
+            stats.dirty_tiles = probe_stats.dirty_tiles;
+        }
+
+        let switched_to = self.adaptive.evaluate(
+            self.grid.total_tiles,
+            stats,
+            opts.dt,
+            cfg.power_profile,
+            true,
+        );
+        if switched_to == Some(VideoCodecId::VoxyTile) {
+            self.need_full_frame = true;
+        }
+
+        std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
+        FrameReport {
+            is_keyframe: false,
+            frame_id: self.frame_id,
+            epoch: self.adaptive.epoch,
+            diff_dirty: diff_dirty.as_u16(),
+            rir_step: 0,
+            rir_idle: self.rir.is_idle(),
+            copy_moves: 0,
+            payload_bytes: 0,
+            stats,
+            active_codec: self.adaptive.active_codec,
+            switched_to,
+            early_abort: None,
+            hw_bypassed: true,
+            diff_time,
+            enc_time: Duration::ZERO,
+            pending_remaining: 0,
+            skipped: false,
+        }
+    }
+}
