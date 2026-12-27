@@ -6,7 +6,9 @@ use crate::scroll::{
     CopyAction, CopySequence, MOVES_MAX_BYTES, MoveList, ScrollDetector, decode_moves, encode_moves,
 };
 use crate::shadow::TileShadowBuffer;
-use crate::strip::{STRIP_HEADER_BYTES, STRIP_MARKER, STRIP_RAW_MAX, StripEncoder, StripRect};
+use crate::strip::{
+    STRIP_HEADER_BYTES, STRIP_MARKER, STRIP_RAW_MAX, StripEncoder, StripRect, StripScale,
+};
 use crate::tile::batch::{TileBatchError, TileBatchIter, TileBatchWriter};
 use crate::tile::codec::{VoxyTileDecoder, VoxyTileEncoder};
 use crate::tile::diff::{changed_rows, copy_bgra_padded, diff_bgra_frames, diff_bgra_moved};
@@ -18,6 +20,12 @@ use lib_utils::time::{Duration, Instant};
 
 const HW_PROBE_INTERVAL_MS: u32 = 250;
 const HW_PROBE_MAX_TILES: usize = 128;
+/// Доля бюджета кадра, гарантированная досылке точной картинки.
+const REPEAT_QUOTA_DIVISOR: usize = 4;
+/// Кадр тяжелее стольких бюджетов: картинки шлём в половинном разрешении.
+const HALF_PHOTOS_BUDGETS: usize = 2;
+/// Тяжелее этого: в половинном разрешении идёт всё.
+const HALF_ALL_BUDGETS: usize = 6;
 /// Сколько раз повторить изменённый тайл и через какую паузу после отправки.
 const REPEAT_COUNT: u8 = 2;
 const REPEAT_DELAY_MS: u32 = 200;
@@ -118,6 +126,8 @@ pub struct TileEncoderSession {
     /// Был пропуск: последнее изменение ещё не отправлено.
     skipped_since_send: bool,
     strip_enc: StripEncoder,
+    /// С какого тайла начинать повторы, чтобы низ кадра не голодал.
+    repeat_cursor: u16,
     /// Бит яркости для "картинок" в движении; 8 = без потерь.
     motion_y_bits: u8,
 }
@@ -163,6 +173,7 @@ impl TileEncoderSession {
             credit: 0,
             skipped_since_send: false,
             strip_enc: StripEncoder::default(),
+            repeat_cursor: 0,
             motion_y_bits: 8,
         })
     }
@@ -353,21 +364,23 @@ impl TileEncoderSession {
 
         let mut send_mask = plan.send_mask.clone();
         let mut strip_mask = TileDirtyMask::new();
-        let mut strip_half = false;
+        let scale = match opts.max_frame_wire_bytes {
+            Some(limit) if opts.enable_rir && self.motion_y_bits < 8 => {
+                self.choose_scale(&plan, limit as usize)
+            }
+            _ => StripScale::Full,
+        };
 
-        // Большой кадр (включая быстрый скролл с CopyRect) на узком канале:
-        // шлём грубый первый проход в половинном разрешении, точную картинку дошлют повторы.
-        let use_coarse_half = opts.enable_rir
-            && self.motion_y_bits < 8
-            && opts.max_frame_wire_bytes.is_some_and(|limit| {
-                usize::from(plan.diff_dirty) * 256 > (limit as usize).saturating_mul(2)
-            });
-
-        if use_coarse_half {
-            strip_half = true;
+        if scale != StripScale::Full {
+            let due = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
             for idx in send_mask.iter_dirty() {
                 strip_mask.set(idx);
                 self.pending.clear_bit(idx);
+                // В том числе тайлы из pending: без повтора они остались бы мыльными.
+                if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
+                    *left = REPEAT_COUNT;
+                    self.repeat_due_ms[idx.as_usize()] = due;
+                }
             }
             send_mask.clear();
         } else if !plan.moves.as_slice().is_empty() {
@@ -382,13 +395,36 @@ impl TileEncoderSession {
 
         let mut batch = TileBatchWriter::new(&mut self.datagram_buf[header_prefix_len..dgram_cap]);
 
-        // Сначала обязательные тайлы, затем повторы (если не ушли в half-res догонку).
-        let repeat_iter = (!use_coarse_half)
-            .then(|| plan.repeat_mask.iter_dirty())
-            .into_iter()
-            .flatten();
-        let order = send_mask.iter_dirty().chain(repeat_iter);
+        // Сначала обязательные тайлы, затем повторы. Из повторов первыми идут ещё ни разу
+        // не уточнённые, по кругу: иначе верх чинится дважды раньше, чем низ хоть раз.
+        let mut first_pass = TileDirtyMask::new();
+        let mut second_pass = TileDirtyMask::new();
+        for idx in plan.repeat_mask.iter_dirty() {
+            if self.repeats.get(idx.as_usize()) >= Some(&REPEAT_COUNT) {
+                first_pass.set(idx);
+            } else {
+                second_pass.set(idx);
+            }
+        }
+        let cursor = self.repeat_cursor;
+        let order = send_mask
+            .iter_dirty()
+            .chain(first_pass.iter_dirty().filter(move |i| i.0 >= cursor))
+            .chain(first_pass.iter_dirty().filter(move |i| i.0 < cursor))
+            .chain(second_pass.iter_dirty().filter(move |i| i.0 >= cursor))
+            .chain(second_pass.iter_dirty().filter(move |i| i.0 < cursor));
+        // Пока есть новое, повторам гарантирована доля бюджета; в покое им отдаётся весь.
+        let idle = send_mask.is_empty() && strip_mask.is_empty();
+        let repeat_quota = opts.max_frame_wire_bytes.map(|limit| {
+            if idle {
+                usize::try_from(self.credit).unwrap_or(0)
+            } else {
+                limit as usize / REPEAT_QUOTA_DIVISOR
+            }
+        });
+        let mut repeat_spent = 0usize;
         for idx in order {
+            let payload_before = payload_bytes;
             let Some(coord) = self.grid.index_to_coord(idx) else {
                 continue;
             };
@@ -451,10 +487,13 @@ impl TileEncoderSession {
                 break;
             }
 
-            // Повторы шлём только пока остался бюджет кадра.
-            let spent = i64::from(stats.wire_bytes) + batch.len() as i64;
-            if is_repeat && opts.max_frame_wire_bytes.is_some() && spent >= self.credit {
-                break;
+            // Квота не зависит от движения, поэтому досылка не голодает.
+            if is_repeat {
+                repeat_spent += payload_bytes - payload_before + 6;
+                if repeat_quota.is_some_and(|quota| repeat_spent >= quota) {
+                    self.repeat_cursor = idx.0.saturating_add(1);
+                    break;
+                }
             }
         }
 
@@ -504,7 +543,7 @@ impl TileEncoderSession {
             payload_bytes += self.send_strips(
                 &plan,
                 &strip_mask,
-                strip_half,
+                scale,
                 &moves_record[..moves_len],
                 frame_id,
                 dgram_cap,
@@ -582,7 +621,7 @@ impl TileEncoderSession {
         &mut self,
         plan: &SendPlan,
         strip_mask: &TileDirtyMask,
-        half: bool,
+        scale: StripScale,
         moves_record: &[u8],
         frame_id: FrameId,
         dgram_cap: usize,
@@ -614,15 +653,17 @@ impl TileEncoderSession {
             if !strip_mask.is_set(idx) {
                 return None;
             }
-            if half {
-                let ty = idx.as_usize() / tiles_x;
-                let visible = usize::from(this.height)
-                    .saturating_sub(ty * TILE_H)
-                    .min(TILE_H);
-                (visible > 0).then_some((0, visible))
-            } else {
-                this.strip_rows(plan, idx)
+            if scale == StripScale::Full {
+                return this.strip_rows(plan, idx);
             }
+            // Только изменившиеся строки имеют смысл при скролле; без сдвига, в том
+            // числе в ключевом кадре, шлём тайл целиком. Тайлы из pending тоже.
+            let rows = (!plan.moves.as_slice().is_empty()
+                && !plan.older_pending.is_set(idx)
+                && plan.diff_mask.is_set(idx))
+            .then(|| this.strip_rows(plan, idx))
+            .flatten();
+            Some(rows.unwrap_or((0, TILE_H)))
         };
 
         for ty in 0..self.grid.tiles_y.as_usize() {
@@ -638,14 +679,19 @@ impl TileEncoderSession {
                     end += 1;
                 }
                 let mut x = tx * TILE_W;
-                let right = (end * TILE_W).min(width);
+                // Полные тайлы шлём вместе с выравниванием, чтобы приёмник считал их заполненными.
+                let right = if (r0, r1) == (0, TILE_H) {
+                    end * TILE_W
+                } else {
+                    (end * TILE_W).min(width)
+                };
                 while x < right {
                     let rect = StripRect {
                         x,
                         y: ty * TILE_H + r0,
                         w: right - x,
                         h: r1 - r0,
-                        half,
+                        half: false,
                     };
                     let room = dgram_cap.saturating_sub(at + STRIP_HEADER_BYTES);
                     let max_len = dgram_cap.saturating_sub(prefix + STRIP_HEADER_BYTES);
@@ -655,6 +701,7 @@ impl TileEncoderSession {
                         rect,
                         max_len,
                         self.motion_y_bits,
+                        scale,
                     ) else {
                         // Недостижимо при разумном MTU; тайл дошлётся повтором.
                         break;
@@ -677,6 +724,25 @@ impl TileEncoderSession {
             flush(&self.datagram_buf[..at], stats);
         }
         payload_total
+    }
+
+    /// Насколько кадр тяжелее бюджета. Оценка по изменившимся строкам, около 1 байта на пиксель.
+    fn choose_scale(&self, plan: &SendPlan, limit: usize) -> StripScale {
+        let mut estimate = 0usize;
+        for idx in plan.send_mask.iter_dirty() {
+            let rows = (!plan.older_pending.is_set(idx) && plan.diff_mask.is_set(idx))
+                .then(|| self.strip_rows(plan, idx))
+                .flatten();
+            let height = rows.map_or(TILE_H, |(r0, r1)| r1 - r0);
+            estimate += height * TILE_W;
+        }
+        if estimate > limit.saturating_mul(HALF_ALL_BUDGETS) {
+            StripScale::Half
+        } else if estimate > limit.saturating_mul(HALF_PHOTOS_BUDGETS) {
+            StripScale::HalfPhotos
+        } else {
+            StripScale::Full
+        }
     }
 
     fn skipped_report(&self) -> FrameReport {
@@ -1689,5 +1755,134 @@ mod tests {
             }
         }
         assert!(worst_while_moving > 0, "coarse mode was not used");
+    }
+
+    fn limited(limit: u32) -> EncodeOptions {
+        EncodeOptions {
+            dt: Millis(16),
+            hw_available: false,
+            force_420: false,
+            enable_rir: true,
+            enable_copy_rect: true,
+            force_keyframe: false,
+            max_frame_wire_bytes: Some(limit),
+        }
+    }
+
+    /// Разреженный серый "текст" (сжимается хорошо) или шум ("картинка").
+    fn gray_frame(w: usize, h: usize, noise: bool) -> Vec<u8> {
+        let mut v = 5u32;
+        (0..w * h)
+            .flat_map(|i| {
+                v ^= v << 13;
+                v ^= v >> 17;
+                v ^= v << 5;
+                let g = if noise {
+                    v as u8
+                } else if (i / w) % 20 < 12 && v % 23 == 0 {
+                    200
+                } else {
+                    30
+                };
+                [g, g, g, 255]
+            })
+            .collect()
+    }
+
+    fn wrong_from_row(shadow: &TileShadowBuffer, frame: &[u8], w: usize, from: usize) -> usize {
+        let stride = shadow.stride_bytes();
+        (from * w..frame.len() / 4)
+            .filter(|&i| shadow.y_plane[i / w * stride + i % w] != frame[i * 4])
+            .count()
+    }
+
+    #[test]
+    fn static_area_is_refined_while_video_keeps_moving() {
+        let (w, h) = (640usize, 360usize);
+        let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+        let mut enc =
+            TileEncoderSession::new(w as u16, h as u16, MediaEpoch::default(), &cfg).expect("enc");
+        enc.set_motion_quality(5);
+        let mut dec = TileDecoderSession::new();
+        let mut shadow = TileShadowBuffer::new(enc.grid(), MediaEpoch::default()).expect("shadow");
+        let mut frame = gray_frame(w, h, true);
+        for tick in 0..2500usize {
+            for y in 0..96 {
+                for x in 0..320 {
+                    let g = (x + y * 3 + tick * 17) as u8;
+                    frame[(y * w + x) * 4..][..3].fill(g);
+                }
+            }
+            enc.encode_frame(
+                &frame,
+                &cfg,
+                limited(6 * 1024),
+                |d| {
+                    dec.decode_datagram_at(d, &mut shadow, tick as u64 * 16)
+                        .expect("decode");
+                },
+                |_| {},
+            )
+            .expect("encode");
+        }
+        assert_eq!(wrong_from_row(&shadow, &frame, w, 96), 0);
+    }
+
+    #[test]
+    fn text_stays_sharp_while_scrolling_on_narrow_channel() {
+        let (w, h) = (640usize, 480usize);
+        let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+        let mut enc =
+            TileEncoderSession::new(w as u16, h as u16, MediaEpoch::default(), &cfg).expect("enc");
+        enc.set_motion_quality(5);
+        let mut dec = TileDecoderSession::new();
+        let mut shadow = TileShadowBuffer::new(enc.grid(), MediaEpoch::default()).expect("shadow");
+        let mut frame = gray_frame(w, h, false);
+        let mut scrolled = 0;
+        for tick in 0..900u64 {
+            let moving = tick >= 700;
+            if moving {
+                frame.rotate_left(11 * w * 4);
+            }
+            let rep = enc
+                .encode_frame(
+                    &frame,
+                    &cfg,
+                    limited(2 * 1024),
+                    |d| {
+                        dec.decode_datagram_at(d, &mut shadow, tick * 16)
+                            .expect("decode");
+                    },
+                    |_| {},
+                )
+                .expect("encode");
+            if moving && !rep.skipped {
+                scrolled += 1;
+                assert_eq!(wrong_from_row(&shadow, &frame, w, 0), 0, "tick {tick}");
+            }
+        }
+        assert!(scrolled > 0);
+    }
+
+    #[test]
+    fn half_res_keyframe_fills_non_aligned_height() {
+        let (w, h) = (320usize, 250usize);
+        let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+        let mut enc =
+            TileEncoderSession::new(w as u16, h as u16, MediaEpoch::default(), &cfg).expect("enc");
+        enc.set_motion_quality(5);
+        let mut dec = TileDecoderSession::new();
+        let mut shadow = TileShadowBuffer::new(enc.grid(), MediaEpoch::default()).expect("shadow");
+        enc.encode_frame(
+            &gray_frame(w, h, true),
+            &cfg,
+            limited(2 * 1024),
+            |d| {
+                dec.decode_datagram_at(d, &mut shadow, 0).expect("decode");
+            },
+            |_| {},
+        )
+        .expect("encode");
+        assert!(shadow.is_full_for_switch());
     }
 }

@@ -332,7 +332,17 @@ impl TileShadowBuffer {
                     }
                 }
                 self.dirty_mask.set(idx);
-                self.filled_mask.set(idx);
+                // Заполненным считаем только тайл, покрытый полосой целиком.
+                if (x0, x1, y0, y1)
+                    == (
+                        tx * TILE_W,
+                        (tx + 1) * TILE_W,
+                        ty * TILE_H,
+                        (ty + 1) * TILE_H,
+                    )
+                {
+                    self.filled_mask.set(idx);
+                }
                 self.tile_frame_ids[i] = frame_id.as_u16();
                 self.tile_updated_ms[i] = now_ms;
             }

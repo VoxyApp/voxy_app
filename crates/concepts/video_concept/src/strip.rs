@@ -6,7 +6,7 @@
 
 use lz4_flex::block::CompressTable;
 
-use crate::consts::TILE_H;
+use crate::consts::{TILE_H, TILE_W};
 use crate::tile::ycocg::bgr_to_ycocg;
 
 /// Значение на месте `moves_len`, отличающее датаграмму с полосами (настоящая длина <= 165).
@@ -22,29 +22,66 @@ const PHOTO_BPP: usize = 7;
 /// Шаг квантования цветности в грубом режиме.
 const CHROMA_STEP: u16 = 16;
 
+/// Больший разброс цветности в блоке 2x2 означает край: такой блок не прореживаем.
+const CHROMA_EDGE: u8 = 24;
+
 /// Грубая копия плоскостей на месте. Формат не меняется, декодеру всё равно.
-/// Цветность прореживается 2x2 и округляется так, что серый остаётся серым.
+///
+/// Ровный фон и края остаются точными: упрощается только то, что и так "шумит".
 fn coarsen(raw: &mut [u8], w: usize, y_bits: u8) {
     let area = raw.len() / 3;
     let shift = 8 - y_bits.clamp(3, 7);
     let (luma, chroma) = raw.split_at_mut(area);
-    for v in luma {
-        *v = (*v >> shift << shift) | (1 << (shift - 1));
-    }
-    for plane in chroma.chunks_exact_mut(area) {
-        for i in 0..area {
-            let (row, col) = (i / w, i % w);
-            // Источник блока 2x2 уже обработан раньше по порядку обхода.
-            let from = (row & !1) * w + (col & !1);
-            plane[i] = if from == i {
-                // Нейтраль CHROMA_BIAS = 128 кратна шагу и потому не смещается.
-                let q = (u16::from(plane[i]) + CHROMA_STEP / 2) / CHROMA_STEP * CHROMA_STEP;
-                q.min(255) as u8
-            } else {
-                plane[from]
-            };
+
+    for row in luma.chunks_exact_mut(w) {
+        let mut left = None;
+        for col in 0..w {
+            let v = row[col];
+            // Пиксель из ровного участка не трогаем: иначе на фоне появляются полосы.
+            let flat = left == Some(v) || (col + 1 < w && row[col + 1] == v);
+            left = Some(v);
+            if !flat {
+                row[col] = (v >> shift << shift) | (1 << (shift - 1));
+            }
         }
     }
+
+    for plane in chroma.chunks_exact_mut(area) {
+        let h = area / w;
+        for row in (0..h).step_by(2) {
+            for col in (0..w).step_by(2) {
+                let at = [
+                    row * w + col,
+                    row * w + (col + 1).min(w - 1),
+                    (row + 1).min(h - 1) * w + col,
+                    (row + 1).min(h - 1) * w + (col + 1).min(w - 1),
+                ];
+                let block = at.map(|i| plane[i]);
+                let (lo, hi) = block
+                    .iter()
+                    .fold((u8::MAX, 0), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+                if hi - lo > CHROMA_EDGE {
+                    continue;
+                }
+                let mean = (block.iter().map(|&v| u16::from(v)).sum::<u16>() + 2) / 4;
+                // Нейтраль CHROMA_BIAS = 128 кратна шагу и потому не смещается.
+                let q = (mean + CHROMA_STEP / 2) / CHROMA_STEP * CHROMA_STEP;
+                for i in at {
+                    plane[i] = q.min(255) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Как кодировать полосу.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripScale {
+    Full,
+    /// Половинное разрешение только для кусков, похожих на картинку: текст остаётся чётким.
+    HalfPhotos,
+    /// Всё в половинном разрешении: кадр слишком велик для канала.
+    Half,
 }
 
 /// Прямоугольник в пикселях, высотой не больше тайла.
@@ -120,6 +157,63 @@ impl Default for StripEncoder {
 }
 
 impl StripEncoder {
+    fn compress(&mut self, area: usize) -> Option<usize> {
+        lz4_flex::block::compress_into_with_table(
+            &self.raw[..area * 3],
+            &mut self.out,
+            &mut self.table,
+        )
+        .ok()
+    }
+
+    /// Заполняет `raw` плоскостями куска (с усреднением 2x2, если `half`) и сжимает.
+    fn compress_planes(
+        &mut self,
+        bgra: &[u8],
+        stride: usize,
+        rect: StripRect,
+        photo_y_bits: u8,
+    ) -> Option<usize> {
+        let (w, (ew, eh)) = (rect.w, rect.encoded_dims());
+        let area = ew * eh;
+        let (y_plane, rest) = self.raw[..area * 3].split_at_mut(area);
+        let (co_plane, cg_plane) = rest.split_at_mut(area);
+        for ey in 0..eh {
+            let (top, bottom) = if rect.half {
+                (ey * 2, (ey * 2 + 1).min(rect.h - 1))
+            } else {
+                (ey, ey)
+            };
+            let line = |y: usize| {
+                let at = (rect.y + y) * stride + rect.x * 4;
+                bgra.get(at..at + w * 4)
+            };
+            let (row0, row1) = (line(top)?, line(bottom)?);
+            for ex in 0..ew {
+                let i = ey * ew + ex;
+                let (b, g, r) = if rect.half {
+                    let x0 = ex * 8;
+                    let x1 = (ex * 2 + 1).min(w - 1) * 4;
+                    let avg = |c: usize| {
+                        let sum = u16::from(row0[x0 + c])
+                            + u16::from(row0[x1 + c])
+                            + u16::from(row1[x0 + c])
+                            + u16::from(row1[x1 + c]);
+                        ((sum + 2) >> 2) as u8
+                    };
+                    (avg(0), avg(1), avg(2))
+                } else {
+                    (row0[ex * 4], row0[ex * 4 + 1], row0[ex * 4 + 2])
+                };
+                (y_plane[i], co_plane[i], cg_plane[i]) = bgr_to_ycocg(b, g, r);
+            }
+        }
+        if rect.half && photo_y_bits < 8 {
+            coarsen(&mut self.raw[..area * 3], ew, photo_y_bits);
+        }
+        self.compress(area)
+    }
+
     /// Берёт из начала `rect` самый широкий кусок, чьи сжатые данные не больше `max_len`.
     /// Возвращает кусок и данные; `None`, если даже узкий кусок не влезает.
     pub fn encode_chunk(
@@ -129,68 +223,27 @@ impl StripEncoder {
         rect: StripRect,
         max_len: usize,
         photo_y_bits: u8,
+        scale: StripScale,
     ) -> Option<(StripRect, &[u8])> {
         let mut w = rect.w.min(STRIP_MAX_W);
         loop {
-            let chunk = StripRect { w, ..rect };
-            let (ew, eh) = chunk.encoded_dims();
-            let area = ew * eh;
-            let (y_plane, rest) = self.raw[..area * 3].split_at_mut(area);
-            let (co_plane, cg_plane) = rest.split_at_mut(area);
-
-            if rect.half {
-                for ey in 0..eh {
-                    let y0 = rect.y + ey * 2;
-                    let y1 = rect.y + (ey * 2 + 1).min(rect.h - 1);
-                    let row0 =
-                        bgra.get(y0 * stride + rect.x * 4..y0 * stride + (rect.x + w) * 4)?;
-                    let row1 =
-                        bgra.get(y1 * stride + rect.x * 4..y1 * stride + (rect.x + w) * 4)?;
-                    for ex in 0..ew {
-                        let x0 = ex * 2 * 4;
-                        let x1 = (ex * 2 + 1).min(w - 1) * 4;
-                        let avg = |c: usize| -> u8 {
-                            ((u16::from(row0[x0 + c])
-                                + u16::from(row0[x1 + c])
-                                + u16::from(row1[x0 + c])
-                                + u16::from(row1[x1 + c])
-                                + 2)
-                                >> 2) as u8
-                        };
-                        let i = ey * ew + ex;
-                        (y_plane[i], co_plane[i], cg_plane[i]) =
-                            bgr_to_ycocg(avg(0), avg(1), avg(2));
-                    }
-                }
-                if photo_y_bits < 8 {
-                    coarsen(&mut self.raw[..area * 3], ew, photo_y_bits);
-                }
-            } else {
-                for row in 0..rect.h {
-                    let at = (rect.y + row) * stride + rect.x * 4;
-                    let line = bgra.get(at..at + w * 4)?;
-                    for (col, px) in line.as_chunks::<4>().0.iter().enumerate() {
-                        let i = row * w + col;
-                        (y_plane[i], co_plane[i], cg_plane[i]) = bgr_to_ycocg(px[0], px[1], px[2]);
-                    }
-                }
-            }
-
-            let mut len = lz4_flex::block::compress_into_with_table(
-                &self.raw[..area * 3],
-                &mut self.out,
-                &mut self.table,
-            )
-            .ok()?;
-
-            if !rect.half && photo_y_bits < 8 && len * 8 > area * PHOTO_BPP {
-                coarsen(&mut self.raw[..area * 3], ew, photo_y_bits);
-                len = lz4_flex::block::compress_into_with_table(
-                    &self.raw[..area * 3],
-                    &mut self.out,
-                    &mut self.table,
-                )
-                .ok()?;
+            let mut chunk = StripRect {
+                w,
+                half: scale == StripScale::Half,
+                ..rect
+            };
+            let mut len = self.compress_planes(bgra, stride, chunk, photo_y_bits)?;
+            let is_photo = len * 8 > chunk.w * chunk.h * PHOTO_BPP;
+            if scale == StripScale::HalfPhotos && is_photo {
+                chunk.half = true;
+                len = self.compress_planes(bgra, stride, chunk, photo_y_bits)?;
+            } else if !chunk.half && photo_y_bits < 8 && is_photo {
+                coarsen(
+                    &mut self.raw[..chunk.w * chunk.h * 3],
+                    chunk.w,
+                    photo_y_bits,
+                );
+                len = self.compress(chunk.w * chunk.h)?;
             }
 
             if len <= max_len {
@@ -200,6 +253,10 @@ impl StripEncoder {
                 return None;
             }
             w = (w * max_len / len * 9 / 10).clamp(MIN_CHUNK_W, w - 1);
+            // Границы кусков по тайлам: иначе ни одна полоса не покрывает тайл целиком.
+            if w >= TILE_W {
+                w -= w % TILE_W;
+            }
         }
     }
 }

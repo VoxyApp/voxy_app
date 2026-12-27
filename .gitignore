@@ -12,6 +12,7 @@ _*
 *.lockb
 *.log
 *.patch
+*.csv
 
 # -- Rust
 target/
