@@ -1,6 +1,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use lib_protocol::bytes::BytesMut;
 use std::sync::Mutex;
 use video_concept::consts::DATAGRAM_HEADER_BYTES;
 use video_concept::control::{
@@ -212,22 +213,19 @@ fn session_scroll_and_screen_switch_zero_alloc() {
         max_frame_wire_bytes: Some(32 * 1024),
     };
 
+    let mut frame_buf = BytesMut::with_capacity(512 * 1024);
     let mut now_ms = 0u64;
     let mut run_frame = |enc: &mut TileEncoderSession,
                          dec: &mut TileDecoderSession,
                          shadow: &mut TileShadowBuffer,
+                         buf: &mut BytesMut,
                          frame: &[u8],
                          now: &mut u64| {
-        enc.encode_frame(
-            FrameRef::dense(frame, w),
-            &cfg,
-            opts,
-            |dgram| {
-                dec.decode_datagram_at(dgram, shadow, *now).unwrap();
-            },
-            |_| {},
-        )
-        .unwrap();
+        enc.encode_frame(FrameRef::dense(frame, w), &cfg, opts, buf, |_| {})
+            .unwrap();
+        if !buf.is_empty() {
+            dec.decode_frame_at(buf, shadow, *now).unwrap();
+        }
         let rects = shadow.dirty_rects();
         std::hint::black_box(rects.len());
         shadow.clear_dirty();
@@ -235,14 +233,42 @@ fn session_scroll_and_screen_switch_zero_alloc() {
     };
 
     // Прогрев: кейфрейм, несколько тиков скролла и полная смена экрана (прогревает strip_workers).
-    run_frame(&mut enc, &mut dec, &mut shadow, &frame_a, &mut now_ms);
+    run_frame(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
+        &mut frame_buf,
+        &frame_a,
+        &mut now_ms,
+    );
     for _ in 0..4 {
         frame_a.rotate_left(11 * w as usize * 4);
-        run_frame(&mut enc, &mut dec, &mut shadow, &frame_a, &mut now_ms);
+        run_frame(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            &mut frame_buf,
+            &frame_a,
+            &mut now_ms,
+        );
     }
-    run_frame(&mut enc, &mut dec, &mut shadow, &frame_b, &mut now_ms);
+    run_frame(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
+        &mut frame_buf,
+        &frame_b,
+        &mut now_ms,
+    );
     for _ in 0..20 {
-        run_frame(&mut enc, &mut dec, &mut shadow, &frame_b, &mut now_ms);
+        run_frame(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            &mut frame_buf,
+            &frame_b,
+            &mut now_ms,
+        );
     }
 
     // Горячий путь: скролл + полная смена экрана + доводка без аллокаций.
@@ -251,11 +277,32 @@ fn session_scroll_and_screen_switch_zero_alloc() {
 
     for _ in 0..15 {
         frame_b.rotate_left(11 * w as usize * 4);
-        run_frame(&mut enc, &mut dec, &mut shadow, &frame_b, &mut now_ms);
+        run_frame(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            &mut frame_buf,
+            &frame_b,
+            &mut now_ms,
+        );
     }
-    run_frame(&mut enc, &mut dec, &mut shadow, &frame_a, &mut now_ms);
+    run_frame(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
+        &mut frame_buf,
+        &frame_a,
+        &mut now_ms,
+    );
     for _ in 0..20 {
-        run_frame(&mut enc, &mut dec, &mut shadow, &frame_a, &mut now_ms);
+        run_frame(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            &mut frame_buf,
+            &frame_a,
+            &mut now_ms,
+        );
     }
 
     TRACKING.store(false, Ordering::SeqCst);

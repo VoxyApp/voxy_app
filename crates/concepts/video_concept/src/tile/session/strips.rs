@@ -1,3 +1,5 @@
+use lib_protocol::bytes::BytesMut;
+
 use crate::consts::{DATAGRAM_HEADER_BYTES, TILE_H, TILE_W};
 use crate::control::FrameEncodeStats;
 use crate::scroll::MoveRect;
@@ -82,21 +84,17 @@ impl StripCtx<'_> {
         Some(rows.unwrap_or((0, TILE_H)))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn encode_row<F: FnMut(&[u8])>(
+    pub(super) fn encode_row<F: FnMut(&[u8], &[u8])>(
         &self,
         ty: usize,
-        prefix: usize,
-        dgram_cap: usize,
         enc: &mut StripEncoder,
-        dgram_buf: &mut [u8],
-        at: &mut usize,
         hint_w: &mut usize,
-        flush: &mut F,
+        mut push: F,
     ) -> usize {
         let tiles_x = self.grid.tiles_x.as_usize();
-        let max_len = dgram_cap.saturating_sub(prefix + STRIP_HEADER_BYTES);
+        let max_len = usize::from(u16::MAX);
         let mut payload_total = 0;
+        let mut hdr = [0u8; STRIP_HEADER_BYTES];
 
         let mut tx = 0;
         while tx < tiles_x {
@@ -123,7 +121,6 @@ impl StripCtx<'_> {
                     h: r1 - r0,
                     half: false,
                 };
-                let room = dgram_cap.saturating_sub(*at + STRIP_HEADER_BYTES);
                 let Some((chunk, data)) = enc.encode_chunk(
                     self.curr_padded,
                     self.stride,
@@ -136,14 +133,8 @@ impl StripCtx<'_> {
                     break;
                 };
                 *hint_w = next_hint_w(chunk.w, data.len(), max_len);
-                if data.len() > room {
-                    flush(&dgram_buf[..*at]);
-                    *at = prefix;
-                }
-                let body = *at + STRIP_HEADER_BYTES;
-                chunk.write_header(data.len(), &mut dgram_buf[*at..body]);
-                dgram_buf[body..body + data.len()].copy_from_slice(data);
-                *at = body + data.len();
+                chunk.write_header(data.len(), &mut hdr);
+                push(&hdr, data);
                 payload_total += data.len();
                 x += chunk.w;
             }
@@ -154,27 +145,14 @@ impl StripCtx<'_> {
 }
 
 impl TileEncoderSession {
-    /// Возвращает суммарный размер сжатых данных.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn send_strips<F: FnMut(&[u8])>(
+    /// Дописывает полосы в конец `out` и возвращает суммарный размер сжатых данных.
+    pub(super) fn write_strips(
         &mut self,
         plan: &SendPlan,
         strip_mask: &TileDirtyMask,
         scale: StripScale,
-        moves_record: &[u8],
-        frame_id: FrameId,
-        dgram_cap: usize,
-        stats: &mut FrameEncodeStats,
-        on_datagram: &mut F,
+        out: &mut BytesMut,
     ) -> usize {
-        let moves_len = moves_record.len();
-        let prefix = 3 + moves_len + 2;
-        let frame_at = 3 + moves_len;
-        self.datagram_buf[1] = STRIP_MARKER;
-        self.datagram_buf[2] = moves_len as u8;
-        self.datagram_buf[3..frame_at].copy_from_slice(moves_record);
-        self.datagram_buf[frame_at..prefix].copy_from_slice(&frame_id.as_u16().to_le_bytes());
-
         let ctx = StripCtx {
             grid: self.grid,
             width: usize::from(self.width),
@@ -201,43 +179,17 @@ impl TileEncoderSession {
                 }
             }
             if n_dirty >= pool::PARALLEL_STRIP_ROWS {
-                let header = &self.datagram_buf[..prefix];
-                return pool.run(&ctx, &dirty_rows[..n_dirty], header, dgram_cap, |dgram| {
-                    stats.datagram_count = stats.datagram_count.saturating_add(1);
-                    stats.wire_bytes = stats
-                        .wire_bytes
-                        .saturating_add((DATAGRAM_HEADER_BYTES + dgram.len()) as u32);
-                    on_datagram(dgram);
-                });
+                return pool.run(&ctx, &dirty_rows[..n_dirty], out);
             }
         }
 
-        // Однопоточный путь (wasm32 и небольшие скролл-полосы), без аллокаций.
-        let mut at = prefix;
         let mut hint_w = STRIP_MAX_W;
         let mut payload_total = 0;
-        let mut flush = |buf: &[u8]| {
-            stats.datagram_count = stats.datagram_count.saturating_add(1);
-            stats.wire_bytes = stats
-                .wire_bytes
-                .saturating_add((DATAGRAM_HEADER_BYTES + buf.len()) as u32);
-            on_datagram(buf);
-        };
-
         for ty in 0..tiles_y {
-            payload_total += ctx.encode_row(
-                ty,
-                prefix,
-                dgram_cap,
-                &mut self.strip_enc,
-                &mut self.datagram_buf,
-                &mut at,
-                &mut hint_w,
-                &mut flush,
-            );
-        }
-        if at > prefix {
-            flush(&self.datagram_buf[..at]);
+            payload_total += ctx.encode_row(ty, &mut self.strip_enc, &mut hint_w, |hdr, data| {
+                out.extend_from_slice(hdr);
+                out.extend_from_slice(data);
+            });
         }
         payload_total
     }

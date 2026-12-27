@@ -1,4 +1,3 @@
-use crate::consts::DATAGRAM_HEADER_BYTES;
 use crate::control::{AdaptiveController, EarlyAbortReason, FrameEncodeStats, VideoEncoderConfig};
 use crate::format::{TileMode, VideoCodecId};
 use crate::scroll::{MOVES_MAX_BYTES, ScrollDetector, encode_moves};
@@ -8,13 +7,14 @@ use crate::tile::codec::VoxyTileEncoder;
 use crate::tile::diff::{copy_bgra_padded, diff_bgra_frames};
 use crate::tile::{RirCursor, TileDirtyMask, TileEncodeError, TileGrid, TileScratch};
 use crate::types::{FrameId, FrameRef, MediaEpoch, Millis, Pixels, Stride, TileCount, TileIndex};
+use lib_protocol::bytes::BytesMut;
 use lib_utils::time::{Duration, Instant};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::pool;
 use super::{
-    EncodeOptions, FrameReport, HW_PROBE_INTERVAL_MS, HW_PROBE_MAX_TILES, REPEAT_COUNT,
-    REPEAT_DELAY_MS, REPEAT_QUOTA_DIVISOR,
+    EncodeOptions, FrameHeader, FrameReport, HW_PROBE_INTERVAL_MS, HW_PROBE_MAX_TILES,
+    REPEAT_COUNT, REPEAT_DELAY_MS, REPEAT_QUOTA_DIVISOR,
 };
 
 pub struct TileEncoderSession {
@@ -30,7 +30,7 @@ pub struct TileEncoderSession {
     pub(super) copy_seq: u16,
     pub(super) adaptive: AdaptiveController,
     pub(super) enc_scratch: Box<TileScratch>,
-    pub(super) datagram_buf: Vec<u8>,
+    pub(super) tile_buf: Vec<u8>,
     pub(super) tile_modes: Vec<TileMode>,
     pub(super) frame_id: FrameId,
     pub(super) has_prev: bool,
@@ -69,7 +69,6 @@ impl TileEncoderSession {
             .as_usize()
             .checked_mul(dst_stride.as_usize())?;
         let total = grid.total_tiles.as_usize();
-        let dgram_cap = cfg.max_datagram_payload().max(MOVES_MAX_BYTES + 1);
 
         Some(Self {
             width,
@@ -84,7 +83,7 @@ impl TileEncoderSession {
             copy_seq: 0,
             adaptive: AdaptiveController::new(VideoCodecId::VoxyTile, epoch),
             enc_scratch: TileScratch::new_boxed(),
-            datagram_buf: vec![0u8; dgram_cap],
+            tile_buf: vec![0u8; cfg.max_tile_payload() + 6],
             tile_modes: vec![TileMode::Sub444; total],
             frame_id: FrameId::new_masked(0),
             has_prev: false,
@@ -102,7 +101,7 @@ impl TileEncoderSession {
             repeat_order: Vec::with_capacity(total),
 
             #[cfg(not(target_arch = "wasm32"))]
-            strip_pool: pool::StripPool::new(dgram_cap),
+            strip_pool: pool::StripPool::new(),
         })
     }
 
@@ -190,20 +189,24 @@ impl TileEncoderSession {
         self.pending.dirty_count().as_u16()
     }
 
-    /// Кодирует один BGRA-кадр. Готовые датаграммы передаются в `on_datagram` без аллокаций.
+    /// Кодирует один BGRA-кадр целиком в переиспользуемый `out`.
+    /// Если кадр пропущен, ушёл в HW-bypass или в нём нет изменений — `out` остаётся пустым.
     /// `on_tile_size` (опционально) получает размер payload каждого закодированного тайла.
-    pub fn encode_frame<F, S>(
+    pub fn encode_frame<S>(
         &mut self,
         frame: FrameRef<'_>,
         cfg: &VideoEncoderConfig,
         opts: EncodeOptions,
-        mut on_datagram: F,
+        out: &mut BytesMut,
         mut on_tile_size: S,
     ) -> Result<FrameReport, TileEncodeError>
     where
-        F: FnMut(&[u8]),
         S: FnMut(usize),
     {
+        out.clear();
+
+        // 1. Контроль битрейта: начисляем бюджет за dt; при долге пропускаем кадр целиком
+        //    (кроме кейфрейма), чтобы не разрывать сдвиги и не портить картинку.
         self.clock_ms = self.clock_ms.saturating_add(opts.dt.0);
         if let Some(limit) = opts.max_frame_wire_bytes {
             let limit = i64::from(limit);
@@ -216,6 +219,7 @@ impl TileEncoderSession {
         }
         self.skipped_since_send = false;
 
+        // 2. Копируем входной кадр с учётом произвольного stride и добиваем padding до сетки тайлов.
         copy_bgra_padded(
             frame.data,
             Pixels(self.width),
@@ -226,6 +230,8 @@ impl TileEncoderSession {
             self.grid,
         );
 
+        // 3. Если активен аппаратный H264Hw — не кодируем тайлы, а только проверяем diff/энтропию
+        //    для возможного возврата в VoxyTile.
         if !opts.force_keyframe
             && self.has_prev
             && opts.hw_available
@@ -234,6 +240,7 @@ impl TileEncoderSession {
             return Ok(self.encode_hw_bypass(cfg, opts));
         }
 
+        // 4. Определяем тип кадра (keyframe/delta) и строим план отправки (diff, scroll, RIR).
         let is_keyframe = opts.force_keyframe || !self.has_prev || self.need_full_frame;
         if opts.force_keyframe {
             self.adaptive.active_codec = VideoCodecId::VoxyTile;
@@ -249,6 +256,7 @@ impl TileEncoderSession {
         let frame_id = self.frame_id;
         let epoch = self.adaptive.epoch;
 
+        // 5. Кодируем запись сдвигов (CopyRect), если детектор скролла нашёл перемещения.
         let mut moves_record = [0u8; MOVES_MAX_BYTES];
         let moves_len = if !plan.moves.as_slice().is_empty() {
             self.copy_seq = self.copy_seq.wrapping_add(1);
@@ -262,14 +270,10 @@ impl TileEncoderSession {
             0
         };
 
-        let header_prefix_len = 2 + moves_len;
-        let dgram_cap = cfg.max_datagram_payload();
-        if self.datagram_buf.len() < dgram_cap {
-            self.datagram_buf.resize(dgram_cap, 0);
+        let max_tile_payload = cfg.max_tile_payload();
+        if self.tile_buf.len() < max_tile_payload + 6 {
+            self.tile_buf.resize(max_tile_payload + 6, 0);
         }
-        let max_tile_payload = cfg
-            .max_tile_payload()
-            .min(dgram_cap.saturating_sub(header_prefix_len + 6));
         let prefer_packed = cfg.power_profile.prefer_packed_over_raw();
         let planned_diff_dirty = TileCount(plan.diff_dirty);
 
@@ -279,12 +283,8 @@ impl TileEncoderSession {
         let mut enc_time = Duration::ZERO;
         let mut early_abort: Option<EarlyAbortReason> = None;
 
-        self.datagram_buf[0] = epoch.as_u8();
-        self.datagram_buf[1] = moves_len as u8;
-        if moves_len > 0 {
-            self.datagram_buf[2..2 + moves_len].copy_from_slice(&moves_record[..moves_len]);
-        }
-
+        // 6. Делим изменённые тайлы между обычными тайлами (`send_mask`) и полосами (`strip_mask`).
+        //    При перегрузке канала всё новое уходит в half-res полосы и ставится в очередь повторов.
         let mut send_mask = plan.send_mask.clone();
         let mut strip_mask = TileDirtyMask::new();
         let scale = match opts.max_frame_wire_bytes {
@@ -315,8 +315,27 @@ impl TileEncoderSession {
             }
         }
 
-        let mut batch = TileBatchWriter::new(&mut self.datagram_buf[header_prefix_len..dgram_cap]);
+        // 7. Пишем заголовок кадра, сдвиги и резервируем 4 байта под длину секции тайлов.
+        let header = FrameHeader::new(
+            is_keyframe,
+            frame_id,
+            epoch,
+            self.width,
+            self.height,
+            moves_len as u8,
+        );
+        out.extend_from_slice(&header.to_bytes());
+        if moves_len > 0 {
+            out.extend_from_slice(&moves_record[..moves_len]);
+        }
 
+        let tiles_len_pos = out.len();
+        out.extend_from_slice(&0u32.to_le_bytes());
+        let tiles_start = out.len();
+
+        // 8. Собираем порядок обхода: сначала обязательные тайлы, затем повторы (RIR / доводка).
+        //    При скролле вверх идём снизу вверх и вращаем список от `repeat_cursor`, чтобы экран
+        //    уточнялся равномерно и без мыльного шва.
         let scroll_up = plan.moves.as_slice().iter().any(|m| m.dy < 0);
         let mut repeat_order = std::mem::take(&mut self.repeat_order);
         repeat_order.clear();
@@ -345,6 +364,7 @@ impl TileEncoderSession {
         });
         let mut repeat_spent = 0usize;
 
+        // 9. Кодируем тайлы напрямую в `out`, отслеживая квоту повторов и ранний уход в H264Hw.
         for idx in order {
             let payload_before = payload_bytes;
             let Some(coord) = self.grid.index_to_coord(idx) else {
@@ -374,21 +394,16 @@ impl TileEncoderSession {
             on_tile_size(enc.payload_len);
 
             let payload = &self.enc_scratch.compressed[..enc.payload_len];
-            if !batch.try_push(enc.subheader, payload) {
-                let batch_len = batch.len();
-                drop(batch);
-                let dgram_wire = (DATAGRAM_HEADER_BYTES + header_prefix_len + batch_len) as u32;
-                stats.datagram_count = stats.datagram_count.saturating_add(1);
-                stats.wire_bytes = stats.wire_bytes.saturating_add(dgram_wire);
-                if plan.diff_dirty > 0 {
-                    diff_stats.wire_bytes = stats.wire_bytes;
-                }
-                on_datagram(&self.datagram_buf[..header_prefix_len + batch_len]);
+            let mut batch = TileBatchWriter::new(&mut self.tile_buf);
+            let pushed = batch.try_push(enc.subheader, payload);
+            debug_assert!(pushed);
+            let n = batch.len();
+            out.extend_from_slice(&self.tile_buf[..n]);
 
-                batch = TileBatchWriter::new(&mut self.datagram_buf[header_prefix_len..dgram_cap]);
-                let pushed = batch.try_push(enc.subheader, payload);
-                debug_assert!(pushed);
+            if plan.diff_dirty > 0 {
+                diff_stats.wire_bytes = out.len() as u32;
             }
+
             self.pending.clear_bit(idx);
             let is_repeat = plan.repeat_mask.is_set(idx);
             if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
@@ -427,7 +442,9 @@ impl TileEncoderSession {
 
         self.repeat_order = repeat_order;
 
+        // 10. Если сработал early abort — очищаем `out` и переключаемся на H264Hw.
         if let Some(reason) = early_abort {
+            out.clear();
             self.adaptive.abort_to_hw();
             self.need_full_frame = true;
             self.pending.clear();
@@ -455,31 +472,26 @@ impl TileEncoderSession {
             });
         }
 
-        let batch_len = batch.len();
-        drop(batch);
-        if batch_len > 0 || moves_len > 0 {
-            let dgram_wire = (DATAGRAM_HEADER_BYTES + header_prefix_len + batch_len) as u32;
-            stats.datagram_count = stats.datagram_count.saturating_add(1);
-            stats.wire_bytes = stats.wire_bytes.saturating_add(dgram_wire);
-            if plan.diff_dirty > 0 {
-                diff_stats.wire_bytes = stats.wire_bytes;
-            }
-            on_datagram(&self.datagram_buf[..header_prefix_len + batch_len]);
-        }
+        // 11. Записываем фактический размер секции тайлов и дописываем полосы (strips) в хвост.
+        let tiles_bytes_len = out.len() - tiles_start;
+        out[tiles_len_pos..tiles_len_pos + 4]
+            .copy_from_slice(&(tiles_bytes_len as u32).to_le_bytes());
 
         if !strip_mask.is_empty() {
             let t_enc = Instant::now();
-            payload_bytes += self.send_strips(
-                &plan,
-                &strip_mask,
-                scale,
-                &moves_record[..moves_len],
-                frame_id,
-                dgram_cap,
-                &mut stats,
-                &mut on_datagram,
-            );
+            payload_bytes += self.write_strips(&plan, &strip_mask, scale, out);
             enc_time += t_enc.elapsed();
+        }
+
+        // 12. Если в кадре не было данных — очищаем буфер; иначе списываем бюджет и оцениваем кодек.
+        if tiles_bytes_len == 0 && strip_mask.is_empty() && moves_len == 0 {
+            out.clear();
+        } else {
+            stats.wire_bytes = out.len() as u32;
+            stats.datagram_count = 1;
+            if plan.diff_dirty > 0 {
+                diff_stats.wire_bytes = stats.wire_bytes;
+            }
         }
 
         if opts.max_frame_wire_bytes.is_some() {

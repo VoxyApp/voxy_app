@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use image::{ImageBuffer, Rgba};
 
+use lib_protocol::bytes::BytesMut;
 use video_concept::control::{PowerProfile, VideoEncoderConfig};
 use video_concept::shadow::TileShadowBuffer;
 use video_concept::tile::session::{EncodeOptions, TileDecoderSession, TileEncoderSession};
@@ -131,6 +132,7 @@ struct StreamSession {
     dec: TileDecoderSession,
     shadow: TileShadowBuffer,
     out_bgra: Vec<u8>,
+    frame_buf: BytesMut,
 }
 
 impl StreamSession {
@@ -144,6 +146,7 @@ impl StreamSession {
             dec: TileDecoderSession::new(),
             shadow,
             out_bgra: vec![0u8; buf_len],
+            frame_buf: BytesMut::with_capacity(256 * 1024),
         }
     }
 
@@ -187,16 +190,18 @@ impl StreamSession {
                 FrameRef::dense(bgra, w),
                 cfg,
                 enc_opts,
-                |dgram| {
-                    let t_dec = Instant::now();
-                    self.dec
-                        .decode_datagram(dgram, &mut self.shadow)
-                        .expect("valid datagram");
-                    dec_time += t_dec.elapsed();
-                },
+                &mut self.frame_buf,
                 |sz| sizes.push(sz),
             )
-            .expect("MTU fits 32x16 tile");
+            .expect("encode frame");
+
+        if !self.frame_buf.is_empty() {
+            let t_dec = Instant::now();
+            self.dec
+                .decode_frame(&self.frame_buf, &mut self.shadow)
+                .expect("valid frame");
+            dec_time += t_dec.elapsed();
+        }
 
         if rep.hw_bypassed {
             let codec_note = match rep.switched_to {

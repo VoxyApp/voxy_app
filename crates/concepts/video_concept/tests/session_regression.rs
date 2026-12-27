@@ -1,3 +1,4 @@
+use lib_protocol::bytes::BytesMut;
 use video_concept::control::{PowerProfile, VideoEncoderConfig};
 use video_concept::shadow::TileShadowBuffer;
 use video_concept::tile::session::{EncodeOptions, TileDecoderSession, TileEncoderSession};
@@ -66,6 +67,8 @@ fn count_wrong_y(
 #[test]
 fn shadow_matches_source_across_resolutions_and_fixed_panels() {
     let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+    let mut buf = BytesMut::new();
+
     for (w, h) in [(366usize, 250usize), (640, 480), (800, 450)] {
         let mut enc =
             TileEncoderSession::new(w as u16, h as u16, MediaEpoch::default(), &cfg).unwrap();
@@ -88,12 +91,14 @@ fn shadow_matches_source_across_resolutions_and_fixed_panels() {
                 FrameRef::dense(&frame, w as u16),
                 &cfg,
                 opts,
-                |d| {
-                    dec.decode_datagram_at(d, &mut shadow, tick * 16).unwrap();
-                },
+                &mut buf,
                 |_| {},
             )
             .unwrap();
+            if !buf.is_empty() {
+                dec.decode_frame_at(&buf, &mut shadow, tick * 16).unwrap();
+            }
+
             assert_eq!(
                 count_wrong_y(&shadow, &frame, w, 0..h),
                 0,
@@ -114,6 +119,7 @@ fn coarse_scroll_refines_to_exact_after_stop() {
     let mut dec = TileDecoderSession::new();
     let mut shadow = TileShadowBuffer::new(enc.grid(), MediaEpoch::default()).unwrap();
     let mut frame = make_gray_noise(w, h, 77);
+    let mut buf = BytesMut::new();
 
     let opts = EncodeOptions {
         dt: Millis(16),
@@ -133,12 +139,13 @@ fn coarse_scroll_refines_to_exact_after_stop() {
             FrameRef::dense(&frame, w as u16),
             &cfg,
             opts,
-            |d| {
-                dec.decode_datagram_at(d, &mut shadow, tick * 16).unwrap();
-            },
+            &mut buf,
             |_| {},
         )
         .unwrap();
+        if !buf.is_empty() {
+            dec.decode_frame_at(&buf, &mut shadow, tick * 16).unwrap();
+        }
     }
     assert_eq!(count_wrong_y(&shadow, &frame, w, 0..h), 0);
 }
@@ -152,6 +159,7 @@ fn slow_continuous_scroll_refines_in_motion() {
     let mut dec = TileDecoderSession::new();
     let mut shadow = TileShadowBuffer::new(enc.grid(), MediaEpoch::default()).unwrap();
     let mut frame = make_gray_noise(w, h, 99);
+    let mut buf = BytesMut::new();
 
     let opts = EncodeOptions {
         dt: Millis(16),
@@ -173,12 +181,13 @@ fn slow_continuous_scroll_refines_in_motion() {
             FrameRef::dense(&frame, w as u16),
             &cfg,
             opts,
-            |d| {
-                dec.decode_datagram_at(d, &mut shadow, tick * 16).unwrap();
-            },
+            &mut buf,
             |_| {},
         )
         .unwrap();
+        if !buf.is_empty() {
+            dec.decode_frame_at(&buf, &mut shadow, tick * 16).unwrap();
+        }
     }
     assert_eq!(
         count_wrong_y(&shadow, &frame, w, 0..h / 2),

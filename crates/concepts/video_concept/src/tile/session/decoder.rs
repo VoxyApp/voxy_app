@@ -1,13 +1,15 @@
 use crate::scroll::{CopyAction, CopySequence, decode_moves};
 use crate::shadow::TileShadowBuffer;
-use crate::strip::{STRIP_MARKER, STRIP_RAW_MAX, StripRect};
+use crate::strip::{STRIP_RAW_MAX, StripRect};
 use crate::tile::batch::TileBatchIter;
 use crate::tile::codec::VoxyTileDecoder;
 use crate::tile::{TileDirtyMask, TileScratch};
 use crate::types::{FrameId, MediaEpoch};
 use lib_utils::time::Instant;
 
-use super::{EPOCH_TIMEOUT_MS, SessionDecodeError};
+use super::{
+    DecodedFrame, EPOCH_TIMEOUT_MS, FrameHeader, SessionDecodeError, header::FRAME_HEADER_SIZE,
+};
 
 pub struct TileDecoderSession {
     dec_scratch: Box<TileScratch>,
@@ -50,27 +52,24 @@ impl TileDecoderSession {
         Some(std::mem::take(&mut self.refresh))
     }
 
-    /// Декодирует одну датаграмму сессии `[epoch][moves_len][moves?][tile_batch]` в `shadow`
+    /// Декодирует единое сообщение кадра в `shadow`
     /// с монотонным временем от старта сессии (совместимо с `wasm32`).
-    pub fn decode_datagram(
+    pub fn decode_frame(
         &mut self,
-        datagram: &[u8],
+        frame: &[u8],
         shadow: &mut TileShadowBuffer,
-    ) -> Result<usize, SessionDecodeError> {
+    ) -> Result<DecodedFrame, SessionDecodeError> {
         let now_ms = self.started_at.elapsed().as_millis() as u64;
-        self.decode_datagram_at(datagram, shadow, now_ms)
+        self.decode_frame_at(frame, shadow, now_ms)
     }
 
     fn decode_strips(
         &mut self,
-        bytes: &[u8],
+        mut rest: &[u8],
+        frame_id: FrameId,
         shadow: &mut TileShadowBuffer,
         now_ms: u64,
     ) -> Result<(), SessionDecodeError> {
-        let (id, mut rest) = bytes
-            .split_first_chunk::<2>()
-            .ok_or(SessionDecodeError::InvalidStrip)?;
-        let frame_id = FrameId::new_masked(u16::from_le_bytes(*id));
         while !rest.is_empty() {
             let (rect, data, tail) =
                 StripRect::parse(rest).ok_or(SessionDecodeError::InvalidStrip)?;
@@ -90,39 +89,53 @@ impl TileDecoderSession {
     }
 
     /// Детерминированный вариант с явным `now_ms` (для тестов и ручного контроля времени).
-    pub fn decode_datagram_at(
+    pub fn decode_frame_at(
         &mut self,
-        datagram: &[u8],
+        frame: &[u8],
         shadow: &mut TileShadowBuffer,
         now_ms: u64,
-    ) -> Result<usize, SessionDecodeError> {
-        let [epoch_raw, marker, rest @ ..] = datagram else {
-            return Err(SessionDecodeError::EmptyDatagram);
-        };
-        let is_strip = *marker == STRIP_MARKER;
-        let (moves_len_u8, rest) = if is_strip {
-            rest.split_first().ok_or(SessionDecodeError::InvalidStrip)?
-        } else {
-            (marker, rest)
-        };
-        let moves_len = usize::from(*moves_len_u8);
-        let (moves_bytes, batch_bytes) = rest
+    ) -> Result<DecodedFrame, SessionDecodeError> {
+        if frame.is_empty() {
+            return Err(SessionDecodeError::EmptyFrame);
+        }
+
+        // 1. Разбираем заголовок кадра и режем буфер на секции: [moves][tiles][strips].
+        let header = FrameHeader::from_bytes(frame)?;
+        let rest = &frame[FRAME_HEADER_SIZE..];
+        let moves_len = usize::from(header.moves_len);
+
+        let (moves_bytes, rest) = rest
             .split_at_checked(moves_len)
             .ok_or(SessionDecodeError::InvalidMovesRecord)?;
+        let (tiles_len_bytes, rest) = rest
+            .split_first_chunk::<4>()
+            .ok_or(SessionDecodeError::TruncatedFrame)?;
+        let tiles_len = u32::from_le_bytes(*tiles_len_bytes) as usize;
+        let (tiles_bytes, strips_bytes) = rest
+            .split_at_checked(tiles_len)
+            .ok_or(SessionDecodeError::TruncatedFrame)?;
 
-        // Сбрасываем shadow только на более новую эпоху; запоздавшие датаграммы отбрасываем.
-        let epoch = MediaEpoch::new_masked(*epoch_raw);
-        if epoch != shadow.active_epoch() {
+        // 2. Проверяем эпоху: сбрасываем shadow только на более новую, устаревшие кадры игнорируем.
+        if header.epoch != shadow.active_epoch() {
             let silent = now_ms.saturating_sub(self.last_current_ms) >= EPOCH_TIMEOUT_MS;
-            if !epoch.is_newer_than(shadow.active_epoch()) && !silent {
-                return Ok(0);
+            if !header.epoch.is_newer_than(shadow.active_epoch()) && !silent {
+                return Ok(DecodedFrame {
+                    is_keyframe: header.flags.is_keyframe(),
+                    frame_id: header.frame_id,
+                    epoch: header.epoch,
+                    width: header.width,
+                    height: header.height,
+                    decoded_tiles: 0,
+                    stale_epoch: true,
+                });
             }
-            self.reset_epoch(shadow, epoch);
+            self.reset_epoch(shadow, header.epoch);
         }
         self.last_current_ms = now_ms;
 
+        // 3. Применяем сдвиги (CopyRect), если они есть в кадре.
         if moves_len > 0 {
-            let (seq, frame_id_raw, moves, used) =
+            let (seq, move_frame_id, moves, used) =
                 decode_moves(moves_bytes).ok_or(SessionDecodeError::InvalidMovesRecord)?;
             if used != moves_len {
                 return Err(SessionDecodeError::InvalidMovesRecord);
@@ -130,7 +143,7 @@ impl TileDecoderSession {
             let action = self.copy_rx.accept(seq);
             if action != CopyAction::Ignore {
                 shadow
-                    .apply_moves(moves.as_slice(), FrameId::new_masked(frame_id_raw), now_ms)
+                    .apply_moves(moves.as_slice(), FrameId::new_masked(move_frame_id), now_ms)
                     .ok_or(SessionDecodeError::MovesOutOfBounds)?;
             }
             if action == CopyAction::Resync {
@@ -143,18 +156,28 @@ impl TileDecoderSession {
             }
         }
 
-        if is_strip {
-            self.decode_strips(batch_bytes, shadow, now_ms)?;
-            return Ok(0);
-        }
-
+        // 4. Декодируем тайлы.
         let mut decoded_tiles = 0usize;
-        for item in TileBatchIter::new(batch_bytes) {
+        for item in TileBatchIter::new(tiles_bytes) {
             let (sub, payload) = item.map_err(SessionDecodeError::Batch)?;
             VoxyTileDecoder::decode_tile(sub, payload, shadow, &mut self.dec_scratch, now_ms)
                 .map_err(SessionDecodeError::Tile)?;
             decoded_tiles += 1;
         }
-        Ok(decoded_tiles)
+
+        // 5. Декодируем полосы (strips), если они присутствуют в хвосте кадра.
+        if !strips_bytes.is_empty() {
+            self.decode_strips(strips_bytes, header.frame_id, shadow, now_ms)?;
+        }
+
+        Ok(DecodedFrame {
+            is_keyframe: header.flags.is_keyframe(),
+            frame_id: header.frame_id,
+            epoch: header.epoch,
+            width: header.width,
+            height: header.height,
+            decoded_tiles,
+            stale_epoch: false,
+        })
     }
 }

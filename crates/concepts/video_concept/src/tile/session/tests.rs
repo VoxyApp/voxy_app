@@ -1,57 +1,11 @@
+use lib_protocol::bytes::BytesMut;
+
 use super::*;
 use crate::control::{PowerProfile, VideoEncoderConfig};
 use crate::format::VideoCodecId;
 use crate::shadow::{TILE_STALE_TIMEOUT_MS, TileShadowBuffer};
 use crate::tile::TileGrid;
 use crate::types::{FrameId, FrameRef, MediaEpoch, Millis, Pixels, Stride, TileIndex};
-
-struct SimChannel {
-    rng: u64,
-    loss_pct: u8,
-    dup_pct: u8,
-    reorder: bool,
-    queue: Vec<Vec<u8>>,
-}
-
-impl SimChannel {
-    fn new(seed: u64, loss_pct: u8, dup_pct: u8, reorder: bool) -> Self {
-        Self {
-            rng: seed | 1,
-            loss_pct,
-            dup_pct,
-            reorder,
-            queue: Vec::new(),
-        }
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.rng ^= self.rng << 13;
-        self.rng ^= self.rng >> 7;
-        self.rng ^= self.rng << 17;
-        self.rng
-    }
-
-    fn send(&mut self, datagram: &[u8]) {
-        if (self.next_u64() % 100) < u64::from(self.loss_pct) {
-            return;
-        }
-        self.queue.push(datagram.to_vec());
-        if (self.next_u64() % 100) < u64::from(self.dup_pct) {
-            self.queue.push(datagram.to_vec());
-        }
-    }
-
-    fn drain(&mut self) -> Vec<Vec<u8>> {
-        let mut out = std::mem::take(&mut self.queue);
-        if self.reorder && out.len() > 1 {
-            for i in (1..out.len()).rev() {
-                let j = (self.next_u64() as usize) % (i + 1);
-                out.swap(i, j);
-            }
-        }
-        out
-    }
-}
 
 fn make_frame(w: usize, h: usize, scroll_px: usize) -> Vec<u8> {
     let mut bgra = vec![0u8; w * h * 4];
@@ -78,6 +32,47 @@ fn make_solid_frame(w: usize, h: usize, bgr: [u8; 3]) -> Vec<u8> {
     bgra
 }
 
+fn encode_and_decode(
+    enc: &mut TileEncoderSession,
+    dec: &mut TileDecoderSession,
+    shadow: &mut TileShadowBuffer,
+    frame: FrameRef<'_>,
+    cfg: &VideoEncoderConfig,
+    opts: EncodeOptions,
+    now_ms: u64,
+) -> FrameReport {
+    let mut buf = BytesMut::new();
+    let rep = enc
+        .encode_frame(frame, cfg, opts, &mut buf, |_| {})
+        .unwrap();
+    if !buf.is_empty() {
+        dec.decode_frame_at(&buf, shadow, now_ms).unwrap();
+    }
+    rep
+}
+
+fn encode_scroll_frame(
+    enc: &mut TileEncoderSession,
+    cfg: &VideoEncoderConfig,
+    scroll: usize,
+    force_keyframe: bool,
+) -> Vec<u8> {
+    let opts = EncodeOptions {
+        dt: Millis(16),
+        hw_available: false,
+        force_420: false,
+        enable_rir: true,
+        enable_copy_rect: true,
+        force_keyframe,
+        max_frame_wire_bytes: None,
+    };
+    let mut buf = BytesMut::new();
+    let frame = make_frame(640, 480, scroll);
+    enc.encode_frame(FrameRef::dense(&frame, 640), cfg, opts, &mut buf, |_| {})
+        .expect("encode");
+    buf.to_vec()
+}
+
 #[test]
 fn big_change_uses_half_res_strips_and_refines() {
     let (w, h) = (320u16, 240u16);
@@ -102,44 +97,40 @@ fn big_change_uses_half_res_strips_and_refines() {
     };
 
     // 1. Базовый кадр A
-    enc.encode_frame(
+    encode_and_decode(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
         FrameRef::dense(&frame_a, w),
         &cfg,
         opts,
-        |d| {
-            dec.decode_datagram_at(d, &mut shadow, 0).unwrap();
-        },
-        |_| {},
-    )
-    .unwrap();
+        0,
+    );
 
     // 2. Резкая смена всего экрана на B -> уходит в half-res полосы
-    let rep = enc
-        .encode_frame(
-            FrameRef::dense(&frame_b, w),
-            &cfg,
-            opts,
-            |d| {
-                dec.decode_datagram_at(d, &mut shadow, 16).unwrap();
-            },
-            |_| {},
-        )
-        .unwrap();
+    let rep = encode_and_decode(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
+        FrameRef::dense(&frame_b, w),
+        &cfg,
+        opts,
+        16,
+    );
     assert!(!rep.skipped);
     assert!(shadow.is_full_for_switch());
 
     // 3. Дальше экран B статичен -> повторы досылают точную картинку
     for tick in 2..120u64 {
-        enc.encode_frame(
+        encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
             FrameRef::dense(&frame_b, w),
             &cfg,
             opts,
-            |d| {
-                dec.decode_datagram_at(d, &mut shadow, tick * 16).unwrap();
-            },
-            |_| {},
-        )
-        .unwrap();
+            tick * 16,
+        );
     }
     let mut decoded = vec![0u8; enc.grid().padded_height.as_usize() * enc.dst_stride().as_usize()];
     shadow.to_bgra8(&mut decoded, enc.dst_stride().as_usize());
@@ -155,14 +146,14 @@ fn big_change_uses_half_res_strips_and_refines() {
 }
 
 #[test]
-fn roundtrip_scroll_over_reordered_channel() {
+fn roundtrip_scroll_and_duplicate_frame() {
     let (w, h) = (640u16, 480u16);
     let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
     let epoch = MediaEpoch::new_masked(1);
     let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).unwrap();
     let mut dec = TileDecoderSession::new();
     let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).unwrap();
-    let mut ch = SimChannel::new(42, 0, 15, true);
+    let mut buf = BytesMut::new();
 
     let f0 = make_frame(w as usize, h as usize, 0);
     let opts = EncodeOptions {
@@ -174,11 +165,9 @@ fn roundtrip_scroll_over_reordered_channel() {
         force_keyframe: true,
         max_frame_wire_bytes: None,
     };
-    enc.encode_frame(FrameRef::dense(&f0, w), &cfg, opts, |d| ch.send(d), |_| {})
+    enc.encode_frame(FrameRef::dense(&f0, w), &cfg, opts, &mut buf, |_| {})
         .unwrap();
-    for pkt in ch.drain() {
-        dec.decode_datagram_at(&pkt, &mut shadow, 0).unwrap();
-    }
+    dec.decode_frame_at(&buf, &mut shadow, 0).unwrap();
     assert!(shadow.is_full_for_switch());
 
     let f1 = make_frame(w as usize, h as usize, 32);
@@ -190,15 +179,15 @@ fn roundtrip_scroll_over_reordered_channel() {
                 force_keyframe: false,
                 ..opts
             },
-            |d| ch.send(d),
+            &mut buf,
             |_| {},
         )
         .unwrap();
     assert!(rep.copy_moves > 0);
 
-    for pkt in ch.drain() {
-        dec.decode_datagram_at(&pkt, &mut shadow, 16).unwrap();
-    }
+    dec.decode_frame_at(&buf, &mut shadow, 16).unwrap();
+    // Повторная доставка того же кадра безопасна (CopyRect игнорируется).
+    dec.decode_frame_at(&buf, &mut shadow, 16).unwrap();
 }
 
 #[test]
@@ -209,6 +198,7 @@ fn codec_switch_returns_with_full_frame() {
     let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).unwrap();
     let mut dec = TileDecoderSession::new();
     let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).unwrap();
+    let mut buf = BytesMut::new();
 
     let frame_a = make_solid_frame(w as usize, h as usize, [40, 80, 120]);
     let frame_noise = make_frame(w as usize, h as usize, 7);
@@ -225,16 +215,15 @@ fn codec_switch_returns_with_full_frame() {
     };
 
     // 1. Экран A в VoxyTile
-    enc.encode_frame(
+    encode_and_decode(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
         FrameRef::dense(&frame_a, w),
         &cfg,
         base_opts,
-        |d| {
-            dec.decode_datagram_at(d, &mut shadow, 0).unwrap();
-        },
-        |_| {},
-    )
-    .unwrap();
+        0,
+    );
     assert_eq!(enc.active_codec(), VideoCodecId::VoxyTile);
 
     // 2. Шумный кадр -> уход в H264Hw
@@ -242,7 +231,7 @@ fn codec_switch_returns_with_full_frame() {
         FrameRef::dense(&frame_noise, w),
         &cfg,
         base_opts,
-        |_| {},
+        &mut buf,
         |_| {},
     )
     .unwrap();
@@ -251,18 +240,15 @@ fn codec_switch_returns_with_full_frame() {
     // 3. Экран меняется на B и замирает -> возврат в VoxyTile
     let mut returned = false;
     for step in 0..30 {
-        let rep = enc
-            .encode_frame(
-                FrameRef::dense(&frame_b, w),
-                &cfg,
-                base_opts,
-                |d| {
-                    dec.decode_datagram_at(d, &mut shadow, 1000 + step * 250)
-                        .unwrap();
-                },
-                |_| {},
-            )
-            .unwrap();
+        let rep = encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            FrameRef::dense(&frame_b, w),
+            &cfg,
+            base_opts,
+            1000 + step * 250,
+        );
         if rep.active_codec == VideoCodecId::VoxyTile && !rep.hw_bypassed {
             assert!(rep.is_keyframe);
             returned = true;
@@ -305,6 +291,7 @@ fn rir_does_not_trigger_hw_switch() {
     let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::MobileEco);
     let epoch = MediaEpoch::new_masked(1);
     let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).unwrap();
+    let mut buf = BytesMut::new();
 
     let noise = make_frame(w as usize, h as usize, 0);
     // Первый кадр без HW (загрузили картинку)
@@ -320,7 +307,7 @@ fn rir_does_not_trigger_hw_switch() {
             force_keyframe: true,
             max_frame_wire_bytes: None,
         },
-        |_| {},
+        &mut buf,
         |_| {},
     )
     .unwrap();
@@ -340,7 +327,7 @@ fn rir_does_not_trigger_hw_switch() {
                     force_keyframe: false,
                     max_frame_wire_bytes: None,
                 },
-                |_| {},
+                &mut buf,
                 |_| {},
             )
             .unwrap();
@@ -366,18 +353,15 @@ fn frames_are_atomic_and_budget_skips_whole_frames() {
             force_keyframe: false,
             max_frame_wire_bytes: Some(2 * 1024),
         };
-        let rep = enc
-            .encode_frame(
-                FrameRef::dense(&frame, 640),
-                &cfg,
-                opts,
-                |d| {
-                    dec.decode_datagram_at(d, &mut shadow, tick as u64 * 16)
-                        .expect("decode");
-                },
-                |_| {},
-            )
-            .expect("encode");
+        let rep = encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            FrameRef::dense(&frame, 640),
+            &cfg,
+            opts,
+            tick as u64 * 16,
+        );
         assert_eq!(rep.pending_remaining, 0, "frame was cut at tick {tick}");
         if rep.skipped {
             skipped += 1;
@@ -397,7 +381,7 @@ fn nack_recovers_lost_tiles() {
     let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).unwrap();
     let mut dec = TileDecoderSession::new();
     let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).unwrap();
-    let mut lossy = SimChannel::new(7, 25, 0, true);
+    let mut buf = BytesMut::new();
 
     let frame = make_frame(w as usize, h as usize, 0);
     let opts = EncodeOptions {
@@ -410,17 +394,9 @@ fn nack_recovers_lost_tiles() {
         max_frame_wire_bytes: None,
     };
 
-    enc.encode_frame(
-        FrameRef::dense(&frame, w),
-        &cfg,
-        opts,
-        |d| lossy.send(d),
-        |_| {},
-    )
-    .unwrap();
-    for pkt in lossy.drain() {
-        dec.decode_datagram_at(&pkt, &mut shadow, 0).unwrap();
-    }
+    // Первый кадр «потерялся» — не передаём его в декодер.
+    enc.encode_frame(FrameRef::dense(&frame, w), &cfg, opts, &mut buf, |_| {})
+        .unwrap();
     assert!(!shadow.is_full_for_switch());
 
     // Собираем недостающие тайлы и запрашиваем точечный ретрансмит (NACK).
@@ -430,48 +406,19 @@ fn nack_recovers_lost_tiles() {
     enc.request_retransmit(&missing[..n]);
 
     // Следующий кадр статичный и без RIR — уедут только запрошенные тайлы.
-    enc.encode_frame(
+    encode_and_decode(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
         FrameRef::dense(&frame, w),
         &cfg,
         EncodeOptions {
             force_keyframe: false,
             ..opts
         },
-        |d| {
-            dec.decode_datagram_at(d, &mut shadow, 16).unwrap();
-        },
-        |_| {},
-    )
-    .unwrap();
+        16,
+    );
     assert!(shadow.is_full_for_switch());
-}
-
-fn frame_datagrams(
-    enc: &mut TileEncoderSession,
-    cfg: &VideoEncoderConfig,
-    scroll: usize,
-    force_keyframe: bool,
-) -> Vec<Vec<u8>> {
-    let opts = EncodeOptions {
-        dt: Millis(16),
-        hw_available: false,
-        force_420: false,
-        enable_rir: true,
-        enable_copy_rect: true,
-        force_keyframe,
-        max_frame_wire_bytes: None,
-    };
-    let mut out = Vec::new();
-    let frame = make_frame(640, 480, scroll);
-    enc.encode_frame(
-        FrameRef::dense(&frame, 640),
-        cfg,
-        opts,
-        |d| out.push(d.to_vec()),
-        |_| {},
-    )
-    .expect("encode");
-    out
 }
 
 #[test]
@@ -481,15 +428,13 @@ fn lost_scroll_frame_does_not_stall_decoder() {
     let mut dec = TileDecoderSession::new();
     let mut shadow = TileShadowBuffer::new(enc.grid(), MediaEpoch::default()).expect("shadow");
     for scroll in [0, 11] {
-        for d in frame_datagrams(&mut enc, &cfg, scroll, false) {
-            dec.decode_datagram(&d, &mut shadow).expect("decode");
-        }
+        let f = encode_scroll_frame(&mut enc, &cfg, scroll, false);
+        dec.decode_frame(&f, &mut shadow).expect("decode");
     }
-    let _lost = frame_datagrams(&mut enc, &cfg, 22, false);
-    for d in frame_datagrams(&mut enc, &cfg, 33, false) {
-        dec.decode_datagram(&d, &mut shadow)
-            .expect("decode after gap");
-    }
+    let _lost = encode_scroll_frame(&mut enc, &cfg, 22, false);
+    let f33 = encode_scroll_frame(&mut enc, &cfg, 33, false);
+    dec.decode_frame(&f33, &mut shadow)
+        .expect("decode after gap");
     let refresh = dec.take_refresh().expect("refresh requested");
     assert!(dec.take_refresh().is_none());
     enc.request_retransmit_mask(&refresh);
@@ -497,20 +442,20 @@ fn lost_scroll_frame_does_not_stall_decoder() {
 }
 
 #[test]
-fn late_datagram_of_old_epoch_is_dropped() {
+fn late_frame_of_old_epoch_is_dropped() {
     let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
     let mut enc = TileEncoderSession::new(640, 480, MediaEpoch::default(), &cfg).expect("enc");
     let mut dec = TileDecoderSession::new();
     let mut shadow = TileShadowBuffer::new(enc.grid(), MediaEpoch::default()).expect("shadow");
-    let old = frame_datagrams(&mut enc, &cfg, 0, false);
-    for d in &old {
-        dec.decode_datagram(d, &mut shadow).expect("decode");
-    }
-    for d in frame_datagrams(&mut enc, &cfg, 0, true) {
-        dec.decode_datagram(&d, &mut shadow).expect("decode");
-    }
+    let old = encode_scroll_frame(&mut enc, &cfg, 0, false);
+    dec.decode_frame(&old, &mut shadow).expect("decode");
+    let newer = encode_scroll_frame(&mut enc, &cfg, 0, true);
+    dec.decode_frame(&newer, &mut shadow).expect("decode");
+
     let epoch = shadow.active_epoch();
-    assert_eq!(dec.decode_datagram(&old[0], &mut shadow), Ok(0));
+    let res = dec.decode_frame(&old, &mut shadow).expect("decode stale");
+    assert!(res.stale_epoch);
+    assert_eq!(res.decoded_tiles, 0);
     assert_eq!(shadow.active_epoch(), epoch);
     assert!(shadow.is_full_for_switch());
 }
@@ -519,10 +464,10 @@ fn late_datagram_of_old_epoch_is_dropped() {
 fn changed_tiles_are_repeated_then_go_silent() {
     let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
     let mut enc = TileEncoderSession::new(640, 480, MediaEpoch::default(), &cfg).expect("enc");
-    let _key = frame_datagrams(&mut enc, &cfg, 0, false);
+    let _key = encode_scroll_frame(&mut enc, &cfg, 0, false);
     // 2 с статики: повторы ключевого кадра уходят, дальше тишина.
     let sent: Vec<usize> = (0..125)
-        .map(|_| frame_datagrams(&mut enc, &cfg, 0, false).len())
+        .map(|_| encode_scroll_frame(&mut enc, &cfg, 0, false).len())
         .collect();
     assert!(sent.iter().any(|&n| n > 0));
     assert!(sent[60..].iter().all(|&n| n == 0));
@@ -558,17 +503,15 @@ fn scroll_strips_keep_shadow_exact_on_odd_width() {
             force_keyframe: false,
             max_frame_wire_bytes: None,
         };
-        enc.encode_frame(
+        encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
             FrameRef::dense(&frame, w as u16),
             &cfg,
             opts,
-            |d| {
-                dec.decode_datagram_at(d, &mut shadow, tick * 16)
-                    .expect("decode");
-            },
-            |_| {},
-        )
-        .expect("encode");
+            tick * 16,
+        );
         let stride = shadow.stride_bytes();
         for y in 0..h {
             for x in 0..w {
@@ -614,17 +557,15 @@ fn coarse_scroll_is_refined_after_stop() {
             force_keyframe: false,
             max_frame_wire_bytes: None,
         };
-        enc.encode_frame(
+        encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
             FrameRef::dense(&frame, w as u16),
             &cfg,
             opts,
-            |d| {
-                dec.decode_datagram_at(d, &mut shadow, tick * 16)
-                    .expect("decode");
-            },
-            |_| {},
-        )
-        .expect("encode");
+            tick * 16,
+        );
         let stride = shadow.stride_bytes();
         let wrong = (0..w * h)
             .filter(|&i| shadow.y_plane[i / w * stride + i % w] != frame[i * 4])
@@ -695,17 +636,15 @@ fn static_area_is_refined_while_video_keeps_moving() {
                 frame[(y * w + x) * 4..][..3].fill(g);
             }
         }
-        enc.encode_frame(
+        encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
             FrameRef::dense(&frame, w as u16),
             &cfg,
             limited(6 * 1024),
-            |d| {
-                dec.decode_datagram_at(d, &mut shadow, tick as u64 * 16)
-                    .expect("decode");
-            },
-            |_| {},
-        )
-        .expect("encode");
+            tick as u64 * 16,
+        );
     }
     assert_eq!(wrong_from_row(&shadow, &frame, w, 96), 0);
 }
@@ -726,18 +665,15 @@ fn text_stays_sharp_while_scrolling_on_narrow_channel() {
         if moving {
             frame.rotate_left(11 * w * 4);
         }
-        let rep = enc
-            .encode_frame(
-                FrameRef::dense(&frame, w as u16),
-                &cfg,
-                limited(2 * 1024),
-                |d| {
-                    dec.decode_datagram_at(d, &mut shadow, tick * 16)
-                        .expect("decode");
-                },
-                |_| {},
-            )
-            .expect("encode");
+        let rep = encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            FrameRef::dense(&frame, w as u16),
+            &cfg,
+            limited(2 * 1024),
+            tick * 16,
+        );
         if moving && !rep.skipped {
             scrolled += 1;
             assert_eq!(wrong_from_row(&shadow, &frame, w, 0), 0, "tick {tick}");
@@ -756,16 +692,15 @@ fn half_res_keyframe_fills_non_aligned_height() {
     let mut dec = TileDecoderSession::new();
     let mut shadow = TileShadowBuffer::new(enc.grid(), MediaEpoch::default()).expect("shadow");
     let frame = gray_frame(w, h, true);
-    enc.encode_frame(
+    encode_and_decode(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
         FrameRef::dense(&frame, w as u16),
         &cfg,
         limited(2 * 1024),
-        |d| {
-            dec.decode_datagram_at(d, &mut shadow, 0).expect("decode");
-        },
-        |_| {},
-    )
-    .expect("encode");
+        0,
+    );
     assert!(shadow.is_full_for_switch());
 }
 
@@ -795,16 +730,7 @@ fn non_dense_stride_ignores_row_padding() {
         let mut enc = TileEncoderSession::new(w as u16, h as u16, epoch, &cfg).unwrap();
         let mut dec = TileDecoderSession::new();
         let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).unwrap();
-        enc.encode_frame(
-            frame,
-            &cfg,
-            opts,
-            |d| {
-                dec.decode_datagram_at(d, &mut shadow, 0).unwrap();
-            },
-            |_| {},
-        )
-        .unwrap();
+        encode_and_decode(&mut enc, &mut dec, &mut shadow, frame, &cfg, opts, 0);
         let mut out = vec![0u8; enc.grid().padded_height.as_usize() * enc.dst_stride().as_usize()];
         shadow.to_bgra8(&mut out, enc.dst_stride().as_usize());
         out

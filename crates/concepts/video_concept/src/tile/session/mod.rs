@@ -1,5 +1,6 @@
 mod decoder;
 mod encoder;
+mod header;
 mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 mod pool;
@@ -9,6 +10,8 @@ mod tests;
 
 pub use decoder::TileDecoderSession;
 pub use encoder::TileEncoderSession;
+pub use header::FrameHeader;
+
 #[cfg(not(target_arch = "wasm32"))]
 use strips::StripCtx;
 
@@ -32,6 +35,21 @@ pub(super) const REPEAT_COUNT: u8 = 1;
 pub(super) const REPEAT_DELAY_MS: u32 = 200;
 /// Если текущей эпохи не видно так долго, принимаем любую (защита от переполнения 4 бит).
 pub(super) const EPOCH_TIMEOUT_MS: u64 = 2_000;
+
+pub const FRAME_VERSION: u8 = 1;
+pub const FRAME_FLAG_KEYFRAME: u8 = 0x01;
+pub(super) const FRAME_HEADER_BYTES: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecodedFrame {
+    pub is_keyframe: bool,
+    pub frame_id: FrameId,
+    pub epoch: MediaEpoch,
+    pub width: u16,
+    pub height: u16,
+    pub decoded_tiles: usize,
+    pub stale_epoch: bool,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct EncodeOptions {
@@ -77,7 +95,9 @@ pub struct FrameReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionDecodeError {
-    EmptyDatagram,
+    EmptyFrame,
+    UnsupportedVersion(u8),
+    TruncatedFrame,
     InvalidMovesRecord,
     InvalidStrip,
     MovesOutOfBounds,

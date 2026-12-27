@@ -6,6 +6,7 @@ use std::{env, fs};
 
 use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
+use lib_protocol::bytes::BytesMut;
 use video_concept::consts::{TILE_H, TILE_W};
 use video_concept::control::{
     EarlyAbortReason, FrameEncodeStats, PowerProfile, VideoEncoderConfig,
@@ -521,6 +522,7 @@ struct PipelineState {
     work_bgra: Vec<u8>,
     sim_tick: u64,
     metrics: FrameMetrics,
+    frame_buf: BytesMut,
 }
 
 impl PipelineState {
@@ -532,6 +534,7 @@ impl PipelineState {
             work_bgra: vec![0u8; w as usize * h as usize * 4],
             sim_tick: 0,
             metrics: FrameMetrics::default(),
+            frame_buf: BytesMut::with_capacity(256 * 1024),
         }
     }
 }
@@ -777,17 +780,19 @@ impl ViewerApp {
                 FrameRef::dense(&self.pipeline.work_bgra, img.width),
                 &cfg,
                 opts,
-                |dgram| {
-                    let t_dec = Instant::now();
-                    self.pipeline
-                        .dec
-                        .decode_datagram(dgram, &mut gpu.shadow)
-                        .expect("valid datagram");
-                    dec_time += t_dec.elapsed();
-                },
+                &mut self.pipeline.frame_buf,
                 |_| {},
             )
-            .expect("MTU fits 32x16 tile");
+            .expect("encode frame");
+
+        if !self.pipeline.frame_buf.is_empty() {
+            let t_dec = Instant::now();
+            self.pipeline
+                .dec
+                .decode_frame(&self.pipeline.frame_buf, &mut gpu.shadow)
+                .expect("valid frame");
+            dec_time = t_dec.elapsed();
+        }
 
         if rep.skipped {
             // Канал занят: на экране остаётся прошлый целый кадр.
