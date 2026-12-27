@@ -7,7 +7,8 @@ use crate::scroll::{
 };
 use crate::shadow::TileShadowBuffer;
 use crate::strip::{
-    STRIP_HEADER_BYTES, STRIP_MARKER, STRIP_RAW_MAX, StripEncoder, StripRect, StripScale,
+    STRIP_HEADER_BYTES, STRIP_MARKER, STRIP_MAX_W, STRIP_RAW_MAX, StripEncoder, StripRect,
+    StripScale, next_hint_w,
 };
 use crate::tile::batch::{TileBatchError, TileBatchIter, TileBatchWriter};
 use crate::tile::codec::{VoxyTileDecoder, VoxyTileEncoder};
@@ -27,10 +28,21 @@ const HALF_PHOTOS_BUDGETS: usize = 2;
 /// Тяжелее этого: в половинном разрешении идёт всё.
 const HALF_ALL_BUDGETS: usize = 6;
 /// Сколько раз повторить изменённый тайл и через какую паузу после отправки.
-const REPEAT_COUNT: u8 = 2;
+const REPEAT_COUNT: u8 = 1;
 const REPEAT_DELAY_MS: u32 = 200;
 /// Если текущей эпохи не видно так долго, принимаем любую (защита от переполнения 4 бит).
 const EPOCH_TIMEOUT_MS: u64 = 2_000;
+
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_STRIP_ROWS: usize = 16;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct StripWorker {
+    enc: StripEncoder,
+    dgram_buf: Vec<u8>,
+    /// Упакованные датаграммы: подряд `[u16 len][bytes...]`.
+    out: Vec<u8>,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct EncodeOptions {
@@ -88,6 +100,123 @@ pub struct FrameReport {
     pub skipped: bool,
 }
 
+struct StripCtx<'a> {
+    grid: TileGrid,
+    width: usize,
+    height: usize,
+    stride: usize,
+    prev_padded: &'a [u8],
+    curr_padded: &'a [u8],
+    motion_y_bits: u8,
+    plan: &'a SendPlan,
+    strip_mask: &'a TileDirtyMask,
+    scale: StripScale,
+}
+
+impl StripCtx<'_> {
+    fn strip_rows(&self, idx: TileIndex) -> Option<(usize, usize)> {
+        let tiles_x = self.grid.tiles_x.as_usize();
+        let (tx, ty) = (idx.as_usize() % tiles_x, idx.as_usize() / tiles_x);
+        let (r0, r1) = changed_rows(
+            self.prev_padded,
+            self.curr_padded,
+            self.stride,
+            self.grid.padded_width.as_usize(),
+            self.plan.moves.as_slice(),
+            tx,
+            ty,
+        )?;
+        let visible = self.height.saturating_sub(ty * TILE_H);
+        let (r0, r1) = (r0, r1.min(visible));
+        (r0 < r1 && r1 - r0 < TILE_H).then_some((r0, r1))
+    }
+
+    fn rows_for(&self, idx: TileIndex) -> Option<(usize, usize)> {
+        if !self.strip_mask.is_set(idx) {
+            return None;
+        }
+        if self.scale == StripScale::Full {
+            return self.strip_rows(idx);
+        }
+        let rows = (!self.plan.moves.as_slice().is_empty()
+            && !self.plan.older_pending.is_set(idx)
+            && self.plan.diff_mask.is_set(idx))
+        .then(|| self.strip_rows(idx))
+        .flatten();
+        Some(rows.unwrap_or((0, TILE_H)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_row<F: FnMut(&[u8])>(
+        &self,
+        ty: usize,
+        prefix: usize,
+        dgram_cap: usize,
+        enc: &mut StripEncoder,
+        dgram_buf: &mut [u8],
+        at: &mut usize,
+        hint_w: &mut usize,
+        flush: &mut F,
+    ) -> usize {
+        let tiles_x = self.grid.tiles_x.as_usize();
+        let max_len = dgram_cap.saturating_sub(prefix + STRIP_HEADER_BYTES);
+        let mut payload_total = 0;
+
+        let mut tx = 0;
+        while tx < tiles_x {
+            let idx = |tx: usize| TileIndex((ty * tiles_x + tx) as u16);
+            let Some((r0, r1)) = self.rows_for(idx(tx)) else {
+                tx += 1;
+                continue;
+            };
+            let mut end = tx + 1;
+            while end < tiles_x && self.rows_for(idx(end)) == Some((r0, r1)) {
+                end += 1;
+            }
+            let mut x = tx * TILE_W;
+            let right = if (r0, r1) == (0, TILE_H) {
+                end * TILE_W
+            } else {
+                (end * TILE_W).min(self.width)
+            };
+            while x < right {
+                let rect = StripRect {
+                    x,
+                    y: ty * TILE_H + r0,
+                    w: right - x,
+                    h: r1 - r0,
+                    half: false,
+                };
+                let room = dgram_cap.saturating_sub(*at + STRIP_HEADER_BYTES);
+                let Some((chunk, data)) = enc.encode_chunk(
+                    self.curr_padded,
+                    self.stride,
+                    rect,
+                    max_len,
+                    self.motion_y_bits,
+                    self.scale,
+                    *hint_w,
+                ) else {
+                    break;
+                };
+                *hint_w = next_hint_w(chunk.w, data.len(), max_len);
+                if data.len() > room {
+                    flush(&dgram_buf[..*at]);
+                    *at = prefix;
+                }
+                let body = *at + STRIP_HEADER_BYTES;
+                chunk.write_header(data.len(), &mut dgram_buf[*at..body]);
+                dgram_buf[body..body + data.len()].copy_from_slice(data);
+                *at = body + data.len();
+                payload_total += data.len();
+                x += chunk.w;
+            }
+            tx = end;
+        }
+        payload_total
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionDecodeError {
     EmptyDatagram,
@@ -130,6 +259,9 @@ pub struct TileEncoderSession {
     repeat_cursor: u16,
     /// Бит яркости для "картинок" в движении; 8 = без потерь.
     motion_y_bits: u8,
+
+    #[cfg(not(target_arch = "wasm32"))]
+    strip_workers: Vec<StripWorker>,
 }
 
 impl TileEncoderSession {
@@ -175,6 +307,9 @@ impl TileEncoderSession {
             strip_enc: StripEncoder::default(),
             repeat_cursor: 0,
             motion_y_bits: 8,
+
+            #[cfg(not(target_arch = "wasm32"))]
+            strip_workers: Vec::new(),
         })
     }
 
@@ -397,22 +532,39 @@ impl TileEncoderSession {
 
         // Сначала обязательные тайлы, затем повторы. Из повторов первыми идут ещё ни разу
         // не уточнённые, по кругу: иначе верх чинится дважды раньше, чем низ хоть раз.
-        let mut first_pass = TileDirtyMask::new();
-        let mut second_pass = TileDirtyMask::new();
+        // При скролле вверх (dy < 0) идём снизу вверх, чтобы в верхний тайл въезжали
+        // уже уточнённые пиксели, а не мыльный шов.
+        let scroll_up = plan.moves.as_slice().iter().any(|m| m.dy < 0);
+        let mut first_pass = Vec::new();
+        let mut second_pass = Vec::new();
         for idx in plan.repeat_mask.iter_dirty() {
             if self.repeats.get(idx.as_usize()) >= Some(&REPEAT_COUNT) {
-                first_pass.set(idx);
+                first_pass.push(idx);
             } else {
-                second_pass.set(idx);
+                second_pass.push(idx);
             }
         }
+        if scroll_up {
+            first_pass.reverse();
+            second_pass.reverse();
+        }
+
         let cursor = self.repeat_cursor;
-        let order = send_mask
-            .iter_dirty()
-            .chain(first_pass.iter_dirty().filter(move |i| i.0 >= cursor))
-            .chain(first_pass.iter_dirty().filter(move |i| i.0 < cursor))
-            .chain(second_pass.iter_dirty().filter(move |i| i.0 >= cursor))
-            .chain(second_pass.iter_dirty().filter(move |i| i.0 < cursor));
+        let split = |list: Vec<TileIndex>| {
+            let pos = if scroll_up {
+                list.partition_point(|i| i.0 > cursor)
+            } else {
+                list.partition_point(|i| i.0 < cursor)
+            };
+            let mut rotated = list;
+            rotated.rotate_left(pos);
+            rotated
+        };
+        let first_pass = split(first_pass);
+        let second_pass = split(second_pass);
+
+        let order = send_mask.iter_dirty().chain(first_pass).chain(second_pass);
+
         // Пока есть новое, повторам гарантирована доля бюджета; в покое им отдаётся весь.
         let idle = send_mask.is_empty() && strip_mask.is_empty();
         let repeat_quota = opts.max_frame_wire_bytes.map(|limit| {
@@ -491,7 +643,15 @@ impl TileEncoderSession {
             if is_repeat {
                 repeat_spent += payload_bytes - payload_before + 6;
                 if repeat_quota.is_some_and(|quota| repeat_spent >= quota) {
-                    self.repeat_cursor = idx.0.saturating_add(1);
+                    self.repeat_cursor = if scroll_up {
+                        if idx.0 == 0 {
+                            self.grid.total_tiles.as_u16().saturating_sub(1)
+                        } else {
+                            idx.0 - 1
+                        }
+                    } else {
+                        idx.0.saturating_add(1)
+                    };
                     break;
                 }
             }
@@ -636,12 +796,119 @@ impl TileEncoderSession {
         self.datagram_buf[3..frame_at].copy_from_slice(moves_record);
         self.datagram_buf[frame_at..prefix].copy_from_slice(&frame_id.as_u16().to_le_bytes());
 
-        let tiles_x = self.grid.tiles_x.as_usize();
-        let width = usize::from(self.width);
-        let stride = self.dst_stride.as_usize();
+        let ctx = StripCtx {
+            grid: self.grid,
+            width: usize::from(self.width),
+            height: usize::from(self.height),
+            stride: self.dst_stride.as_usize(),
+            prev_padded: &self.prev_padded,
+            curr_padded: &self.curr_padded,
+            motion_y_bits: self.motion_y_bits,
+            plan,
+            strip_mask,
+            scale,
+        };
+        let tiles_y = self.grid.tiles_y.as_usize();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tiles_x = self.grid.tiles_x.as_usize();
+            let dirty_rows: Vec<usize> = (0..tiles_y)
+                .filter(|&ty| {
+                    (0..tiles_x).any(|tx| strip_mask.is_set(TileIndex((ty * tiles_x + tx) as u16)))
+                })
+                .collect();
+
+            if dirty_rows.len() >= PARALLEL_STRIP_ROWS {
+                let n_workers = lib_utils::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .min(8)
+                    .min(dirty_rows.len() / 4);
+
+                if n_workers > 1 {
+                    let header = &self.datagram_buf[..prefix];
+                    while self.strip_workers.len() < n_workers {
+                        self.strip_workers.push(StripWorker {
+                            enc: StripEncoder::default(),
+                            dgram_buf: vec![0u8; dgram_cap],
+                            out: Vec::new(),
+                        });
+                    }
+                    let chunk_rows = dirty_rows.len().div_ceil(n_workers);
+                    let active = dirty_rows.chunks(chunk_rows).len();
+                    let mut payload_total = 0usize;
+
+                    lib_utils::thread::scope(|s| {
+                        let mut handles = Vec::with_capacity(active);
+                        for (worker, rows) in self
+                            .strip_workers
+                            .iter_mut()
+                            .zip(dirty_rows.chunks(chunk_rows))
+                        {
+                            let ctx = &ctx;
+                            handles.push(s.spawn(move || {
+                                worker.out.clear();
+                                if worker.dgram_buf.len() < dgram_cap {
+                                    worker.dgram_buf.resize(dgram_cap, 0);
+                                }
+                                worker.dgram_buf[..prefix].copy_from_slice(header);
+                                let mut at = prefix;
+                                let mut hint_w = STRIP_MAX_W;
+                                let mut local_payload = 0usize;
+                                let mut push_dgram = |buf: &[u8]| {
+                                    worker
+                                        .out
+                                        .extend_from_slice(&(buf.len() as u16).to_le_bytes());
+                                    worker.out.extend_from_slice(buf);
+                                };
+                                for &ty in rows {
+                                    local_payload += ctx.encode_row(
+                                        ty,
+                                        prefix,
+                                        dgram_cap,
+                                        &mut worker.enc,
+                                        &mut worker.dgram_buf,
+                                        &mut at,
+                                        &mut hint_w,
+                                        &mut push_dgram,
+                                    );
+                                }
+                                if at > prefix {
+                                    push_dgram(&worker.dgram_buf[..at]);
+                                }
+                                local_payload
+                            }));
+                        }
+                        for h in handles {
+                            payload_total += h.join().unwrap_or(0);
+                        }
+                    });
+
+                    for worker in self.strip_workers.iter().take(active) {
+                        let mut rest = worker.out.as_slice();
+                        while let Some((len_bytes, tail)) = rest.split_first_chunk::<2>() {
+                            let len = usize::from(u16::from_le_bytes(*len_bytes));
+                            let (dgram, next) = tail.split_at(len);
+                            stats.datagram_count = stats.datagram_count.saturating_add(1);
+                            stats.wire_bytes = stats
+                                .wire_bytes
+                                .saturating_add((DATAGRAM_HEADER_BYTES + dgram.len()) as u32);
+                            on_datagram(dgram);
+                            rest = next;
+                        }
+                    }
+
+                    return payload_total;
+                }
+            }
+        }
+
+        // Однопоточный путь (wasm32 и небольшие скролл-полосы), без аллокаций.
         let mut at = prefix;
+        let mut hint_w = STRIP_MAX_W;
         let mut payload_total = 0;
-        let mut flush = |buf: &[u8], stats: &mut FrameEncodeStats| {
+        let mut flush = |buf: &[u8]| {
             stats.datagram_count = stats.datagram_count.saturating_add(1);
             stats.wire_bytes = stats
                 .wire_bytes
@@ -649,79 +916,20 @@ impl TileEncoderSession {
             on_datagram(buf);
         };
 
-        let rows_for = |this: &Self, idx: TileIndex| -> Option<(usize, usize)> {
-            if !strip_mask.is_set(idx) {
-                return None;
-            }
-            if scale == StripScale::Full {
-                return this.strip_rows(plan, idx);
-            }
-            // Только изменившиеся строки имеют смысл при скролле; без сдвига, в том
-            // числе в ключевом кадре, шлём тайл целиком. Тайлы из pending тоже.
-            let rows = (!plan.moves.as_slice().is_empty()
-                && !plan.older_pending.is_set(idx)
-                && plan.diff_mask.is_set(idx))
-            .then(|| this.strip_rows(plan, idx))
-            .flatten();
-            Some(rows.unwrap_or((0, TILE_H)))
-        };
-
-        for ty in 0..self.grid.tiles_y.as_usize() {
-            let mut tx = 0;
-            while tx < tiles_x {
-                let idx = |tx: usize| TileIndex((ty * tiles_x + tx) as u16);
-                let Some((r0, r1)) = rows_for(self, idx(tx)) else {
-                    tx += 1;
-                    continue;
-                };
-                let mut end = tx + 1;
-                while end < tiles_x && rows_for(self, idx(end)) == Some((r0, r1)) {
-                    end += 1;
-                }
-                let mut x = tx * TILE_W;
-                // Полные тайлы шлём вместе с выравниванием, чтобы приёмник считал их заполненными.
-                let right = if (r0, r1) == (0, TILE_H) {
-                    end * TILE_W
-                } else {
-                    (end * TILE_W).min(width)
-                };
-                while x < right {
-                    let rect = StripRect {
-                        x,
-                        y: ty * TILE_H + r0,
-                        w: right - x,
-                        h: r1 - r0,
-                        half: false,
-                    };
-                    let room = dgram_cap.saturating_sub(at + STRIP_HEADER_BYTES);
-                    let max_len = dgram_cap.saturating_sub(prefix + STRIP_HEADER_BYTES);
-                    let Some((chunk, data)) = self.strip_enc.encode_chunk(
-                        &self.curr_padded,
-                        stride,
-                        rect,
-                        max_len,
-                        self.motion_y_bits,
-                        scale,
-                    ) else {
-                        // Недостижимо при разумном MTU; тайл дошлётся повтором.
-                        break;
-                    };
-                    if data.len() > room {
-                        flush(&self.datagram_buf[..at], stats);
-                        at = prefix;
-                    }
-                    let body = at + STRIP_HEADER_BYTES;
-                    chunk.write_header(data.len(), &mut self.datagram_buf[at..body]);
-                    self.datagram_buf[body..body + data.len()].copy_from_slice(data);
-                    at = body + data.len();
-                    payload_total += data.len();
-                    x += chunk.w;
-                }
-                tx = end;
-            }
+        for ty in 0..tiles_y {
+            payload_total += ctx.encode_row(
+                ty,
+                prefix,
+                dgram_cap,
+                &mut self.strip_enc,
+                &mut self.datagram_buf,
+                &mut at,
+                &mut hint_w,
+                &mut flush,
+            );
         }
         if at > prefix {
-            flush(&self.datagram_buf[..at], stats);
+            flush(&self.datagram_buf[..at]);
         }
         payload_total
     }
@@ -904,13 +1112,21 @@ impl TileEncoderSession {
             }
         }
         if !moves.as_slice().is_empty() {
-            // Неотправленные тайлы переезжают вместе со скроллом.
+            // Неотправленные тайлы и таймеры повторов переезжают вместе со скроллом.
             let tiles_x = self.grid.tiles_x.as_usize();
             self.pending.mutate_bits(|bits| {
                 for &m in moves.as_slice() {
                     crate::scroll::propagate_pending(m, tiles_x, bits);
                 }
             });
+            for &m in moves.as_slice() {
+                crate::scroll::propagate_repeats(
+                    m,
+                    tiles_x,
+                    &mut self.repeats,
+                    &mut self.repeat_due_ms,
+                );
+            }
             // prev не сдвигаем: проверенные детектором строки просто пропускаются.
             diff_bgra_moved(
                 &self.prev_padded,
@@ -928,16 +1144,9 @@ impl TileEncoderSession {
         let older_pending = self.pending.clone();
         self.pending.union_with(&diff_mask);
 
-        // Изменённые и сдвинутые тайлы повторим позже, когда они перестанут меняться.
-        let mut changed = diff_mask.clone();
-        let tiles_x = self.grid.tiles_x.as_usize();
-        changed.mutate_bits(|bits| {
-            for &m in moves.as_slice() {
-                crate::scroll::mark_tiles(m, tiles_x, bits);
-            }
-        });
+        // Только реально изменившиеся тайлы (открывшиеся строки) ставим в очередь доводки.
         let due = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
-        for idx in changed.iter_dirty() {
+        for idx in diff_mask.iter_dirty() {
             if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
                 *left = REPEAT_COUNT;
                 self.repeat_due_ms[idx.as_usize()] = due;

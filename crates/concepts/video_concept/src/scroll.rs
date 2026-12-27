@@ -303,6 +303,72 @@ pub fn mark_tiles(m: MoveRect, tiles_x: usize, bits: &mut [u64; TILE_MASK_WORDS_
     }
 }
 
+/// Переносит счётчики повторов и их дедлайны вместе со сдвигом, не сбрасывая таймер.
+/// Уже уточнённые тайлы (`repeats == 0`) остаются 0; «мыльные» едут со своим старым `due_ms`.
+pub fn propagate_repeats(m: MoveRect, tiles_x: usize, repeats: &mut [u8], due_ms: &mut [u32]) {
+    let (x, y, w, h) = (
+        usize::from(m.x),
+        usize::from(m.y),
+        usize::from(m.w),
+        usize::from(m.h),
+    );
+    if w == 0 || h == 0 || m.dy == 0 {
+        return;
+    }
+
+    let ty_start = y / TILE_H;
+    let ty_end = (y + h - 1) / TILE_H;
+    let tx_start = x / TILE_W;
+    let tx_end = (x + w - 1) / TILE_W;
+    let ty_count = ty_end - ty_start + 1;
+
+    for step in 0..ty_count {
+        // При сдвиге вниз (dy > 0) идём снизу вверх, чтобы не затереть ещё не прочитанный источник.
+        let ty = if m.dy > 0 {
+            ty_end - step
+        } else {
+            ty_start + step
+        };
+        let top = (ty * TILE_H).max(y);
+        let bottom = ((ty + 1) * TILE_H).min(y + h) - 1;
+        let (Some(s0), Some(s1)) = (
+            top.checked_add_signed(-isize::from(m.dy)),
+            bottom.checked_add_signed(-isize::from(m.dy)),
+        ) else {
+            continue;
+        };
+        let full_y = top == ty * TILE_H && bottom + 1 == (ty + 1) * TILE_H;
+
+        for tx in tx_start..=tx_end {
+            let dst = ty * tiles_x + tx;
+            let Some(&cur_r) = repeats.get(dst) else {
+                continue;
+            };
+            let full_x = tx * TILE_W >= x && (tx + 1) * TILE_W <= x + w;
+            let (mut best_r, mut best_d) = if full_y && full_x {
+                (0u8, u32::MAX)
+            } else {
+                (cur_r, if cur_r > 0 { due_ms[dst] } else { u32::MAX })
+            };
+
+            for sy in s0 / TILE_H..=s1 / TILE_H {
+                let src = sy * tiles_x + tx;
+                if let (Some(&r), Some(&d)) = (repeats.get(src), due_ms.get(src))
+                    && r > 0
+                {
+                    best_r = best_r.max(r);
+                    best_d = best_d.min(d);
+                }
+            }
+
+            repeats[dst] = best_r;
+            if best_r > 0 {
+                due_ms[dst] = best_d;
+            }
+        }
+    }
+}
+
 /// Если исходный тайл ещё не доставлен, тайл назначения тоже надо дослать.
 pub fn propagate_pending(m: MoveRect, tiles_x: usize, pending: &mut [u64; TILE_MASK_WORDS_4K]) {
     let before = *pending; // 2 КБ на стеке: источник и назначение пересекаются

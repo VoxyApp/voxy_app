@@ -25,6 +25,18 @@ const CHROMA_STEP: u16 = 16;
 /// Больший разброс цветности в блоке 2x2 означает край: такой блок не прореживаем.
 const CHROMA_EDGE: u8 = 24;
 
+/// Обновляет подсказку ширины следующего куска по результату текущего.
+#[inline]
+pub fn next_hint_w(chunk_w: usize, data_len: usize, max_len: usize) -> usize {
+    if data_len * 2 < max_len {
+        (chunk_w * 2).min(STRIP_MAX_W)
+    } else if data_len * 4 <= max_len * 3 {
+        chunk_w.saturating_add(TILE_W).min(STRIP_MAX_W)
+    } else {
+        chunk_w
+    }
+}
+
 /// Грубая копия плоскостей на месте. Формат не меняется, декодеру всё равно.
 ///
 /// Ровный фон и края остаются точными: упрощается только то, что и так "шумит".
@@ -224,8 +236,13 @@ impl StripEncoder {
         max_len: usize,
         photo_y_bits: u8,
         scale: StripScale,
+        hint_w: usize,
     ) -> Option<(StripRect, &[u8])> {
-        let mut w = rect.w.min(STRIP_MAX_W);
+        let mut w = rect.w.min(STRIP_MAX_W).min(hint_w.max(MIN_CHUNK_W));
+        if w >= TILE_W && w < rect.w {
+            w -= w % TILE_W;
+        }
+
         loop {
             let mut chunk = StripRect {
                 w,
