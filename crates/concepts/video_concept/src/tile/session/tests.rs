@@ -748,3 +748,111 @@ fn non_dense_stride_ignores_row_padding() {
     }
     assert_eq!(decoded_padded.len(), decoded_dense.len());
 }
+
+#[test]
+fn motion_y_bits_5_refines_to_444_after_stop() {
+    let (w, h) = (320u16, 240u16);
+    let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+    let epoch = MediaEpoch::new_masked(1);
+    let mut enc = TileEncoderSession::new(w, h, epoch, &cfg).expect("enc");
+    let mut dec = TileDecoderSession::new();
+    let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).expect("shadow");
+
+    enc.set_motion_quality(5);
+
+    let base_opts = EncodeOptions {
+        dt: Millis(16),
+        hw_available: false,
+        force_420: false,
+        enable_rir: true,
+        enable_copy_rect: true,
+        force_keyframe: true,
+        max_frame_wire_bytes: Some(4 * 1024),
+    };
+
+    let mut now_ms = 0u64;
+    let f0 = make_frame(w as usize, h as usize, 0);
+    encode_and_decode(
+        &mut enc,
+        &mut dec,
+        &mut shadow,
+        FrameRef::dense(&f0, w),
+        &cfg,
+        base_opts,
+        now_ms,
+    );
+
+    let scroll_opts = EncodeOptions {
+        force_keyframe: false,
+        ..base_opts
+    };
+
+    // 1. Движение/скролл с огрублением и лимитом бюджета.
+    let mut last_frame = f0;
+    for step in 1..=25u64 {
+        now_ms = step * 16;
+        let scroll = (step as usize * 11) % (h as usize);
+        last_frame = make_frame(w as usize, h as usize, scroll);
+        encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            FrameRef::dense(&last_frame, w),
+            &cfg,
+            scroll_opts,
+            now_ms,
+        );
+    }
+
+    let expected_y = |b: u8, g: u8, r: u8| -> u8 { crate::tile::ycocg::bgr_to_ycocg(b, g, r).0 };
+    let count_wrong_y = |shadow: &TileShadowBuffer, frame: &[u8]| -> usize {
+        let stride = shadow.stride_bytes();
+        (0..usize::from(w) * usize::from(h))
+            .filter(|&i| {
+                let x = i % usize::from(w);
+                let y = i / usize::from(w);
+                let p = &frame[i * 4..i * 4 + 3];
+                shadow.y_plane[y * stride + x] != expected_y(p[0], p[1], p[2])
+            })
+            .count()
+    };
+
+    // 2. Остановка и статика: ждём доводку полос/тайлов до 4:4:4.
+    let mut wrong_y = usize::MAX;
+    let mut non_444 = usize::MAX;
+    for tick in 1..=180u64 {
+        now_ms += 16;
+        encode_and_decode(
+            &mut enc,
+            &mut dec,
+            &mut shadow,
+            FrameRef::dense(&last_frame, w),
+            &cfg,
+            scroll_opts,
+            now_ms,
+        );
+
+        wrong_y = count_wrong_y(&shadow, &last_frame);
+        non_444 = enc
+            .tile_modes()
+            .iter()
+            .filter(|&&m| m != crate::format::TileMode::Sub444)
+            .count();
+
+        if wrong_y == 0 && non_444 == 0 {
+            break;
+        }
+        if tick == 180 {
+            panic!(
+                "static refinement did not finish in time: wrong_y={wrong_y}, non_444={non_444}, codec={:?}",
+                enc.active_codec()
+            );
+        }
+    }
+
+    assert_eq!(wrong_y, 0, "y_plane mismatch after stop");
+    assert_eq!(
+        non_444, 0,
+        "expected all tiles to return to Sub444 after static refinement"
+    );
+}

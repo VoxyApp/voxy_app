@@ -70,6 +70,8 @@ impl TileEncoderSession {
             }
             self.rir = RirCursor::new();
             self.repeats.fill(1);
+            self.repeat_due_ms.fill(0);
+
             let diff_mask = self.pending.clone();
             let send_mask = self.pending.clone();
             return SendPlan {
@@ -157,9 +159,11 @@ impl TileEncoderSession {
         let send_mask = self.pending.clone();
         let mut repeat_mask = TileDirtyMask::new();
         if opts.enable_rir {
+            let static_stop = diff_mask.is_empty() && moves.as_slice().is_empty();
             for (i, (&left, &due)) in self.repeats.iter().zip(&self.repeat_due_ms).enumerate() {
                 let idx = TileIndex(i as u16);
-                if left > 0 && self.clock_ms >= due && !send_mask.is_set(idx) {
+                let ready = self.clock_ms >= due || (static_stop && self.motion_y_bits < 8);
+                if left > 0 && ready && !send_mask.is_set(idx) {
                     repeat_mask.set(idx);
                 }
             }

@@ -147,6 +147,8 @@ impl TileEncoderSession {
         self.pending.clear();
         self.scroll.clear_hints();
         self.repeats.fill(0);
+        self.repeat_due_ms.fill(0);
+        self.repeat_cursor = 0;
         self.credit = 0;
         self.skipped_since_send = false;
     }
@@ -306,11 +308,18 @@ impl TileEncoderSession {
             }
             send_mask.clear();
         } else if !plan.moves.as_slice().is_empty() {
+            let due = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
             for idx in plan.diff_mask.iter_dirty() {
                 if !plan.older_pending.is_set(idx) && self.strip_rows(&plan, idx).is_some() {
                     strip_mask.set(idx);
                     send_mask.clear_bit(idx);
                     self.pending.clear_bit(idx);
+                    if opts.enable_rir {
+                        if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
+                            *left = (*left).max(REPEAT_COUNT);
+                            self.repeat_due_ms[idx.as_usize()] = due;
+                        }
+                    }
                 }
             }
         }
@@ -356,10 +365,11 @@ impl TileEncoderSession {
         let order = send_mask.iter_dirty().chain(repeat_order.iter().copied());
         let idle = send_mask.is_empty() && strip_mask.is_empty();
         let repeat_quota = opts.max_frame_wire_bytes.map(|limit| {
+            let floor = limit as usize / REPEAT_QUOTA_DIVISOR;
             if idle {
-                usize::try_from(self.credit).unwrap_or(0)
+                usize::try_from(self.credit).unwrap_or(0).max(floor)
             } else {
-                limit as usize / REPEAT_QUOTA_DIVISOR
+                floor
             }
         });
         let mut repeat_spent = 0usize;

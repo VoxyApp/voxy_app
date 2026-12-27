@@ -1,15 +1,16 @@
 //! Полосы: только изменившиеся строки (обычно открывшиеся при скролле), без потерь,
 //! вместо целых тайлов высотой 16 px.
 //!
-//! Датаграмма: [epoch][0xFF][moves_len][moves][frame_id u16] и записи
-//! [x u16][y u16][w u16][h u8][len u16][lz4: плоскости Y, Co, Cg].
+//! Внутри кадра `BytesMut` полосы идут в хвостовой секции записями
+//! `[x u16][y u16][w u16][h|half u8][len u16][lz4: плоскости Y, Co, Cg]`.
 
 use lz4_flex::block::CompressTable;
 
 use crate::consts::{TILE_H, TILE_W};
 use crate::tile::ycocg::bgr_to_ycocg;
 
-/// Значение на месте `moves_len`, отличающее датаграмму с полосами (настоящая длина <= 165).
+/// Устаревший маркер датаграммного режима (сохранён для совместимости/тестов).
+#[allow(dead_code)]
 pub const STRIP_MARKER: u8 = 0xFF;
 pub const STRIP_HEADER_BYTES: usize = 9;
 pub const STRIP_MAX_W: usize = 512;
@@ -251,21 +252,24 @@ impl StripEncoder {
             };
             let mut len = self.compress_planes(bgra, stride, chunk, photo_y_bits)?;
             let is_photo = len * 8 > chunk.w * chunk.h * PHOTO_BPP;
-            if scale == StripScale::HalfPhotos && is_photo {
-                chunk.half = true;
-                len = self.compress_planes(bgra, stride, chunk, photo_y_bits)?;
-            } else if !chunk.half && photo_y_bits < 8 && is_photo {
-                coarsen(
-                    &mut self.raw[..chunk.w * chunk.h * 3],
-                    chunk.w,
-                    photo_y_bits,
-                );
-                len = self.compress(chunk.w * chunk.h)?;
+            if is_photo {
+                if scale == StripScale::HalfPhotos {
+                    chunk.half = true;
+                    len = self.compress_planes(bgra, stride, chunk, photo_y_bits)?;
+                } else if !chunk.half && photo_y_bits < 8 {
+                    coarsen(
+                        &mut self.raw[..chunk.w * chunk.h * 3],
+                        chunk.w,
+                        photo_y_bits,
+                    );
+                    len = self.compress(chunk.w * chunk.h)?;
+                }
             }
 
             if len <= max_len {
                 return Some((chunk, &self.out[..len]));
             }
+
             if w <= MIN_CHUNK_W {
                 return None;
             }
