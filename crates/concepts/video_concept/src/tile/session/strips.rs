@@ -1,14 +1,13 @@
 use lib_protocol::bytes::BytesMut;
 
-use crate::consts::{DATAGRAM_HEADER_BYTES, TILE_H, TILE_W};
-use crate::control::FrameEncodeStats;
+use crate::consts::{TILE_H, TILE_W};
 use crate::scroll::MoveRect;
 use crate::strip::{
-    STRIP_HEADER_BYTES, STRIP_MARKER, STRIP_MAX_W, StripEncoder, StripRect, StripScale, next_hint_w,
+    STRIP_HEADER_BYTES, STRIP_MAX_W, StripEncoder, StripRect, StripScale, next_hint_w,
 };
 use crate::tile::diff::changed_rows;
 use crate::tile::{TileDirtyMask, TileGrid};
-use crate::types::{FrameId, TileIndex};
+use crate::types::TileIndex;
 
 use super::encoder::TileEncoderSession;
 use super::plan::SendPlan;
@@ -178,8 +177,10 @@ impl TileEncoderSession {
                     n_dirty += 1;
                 }
             }
-            if n_dirty >= pool::PARALLEL_STRIP_ROWS {
-                return pool.run(&ctx, &dirty_rows[..n_dirty], out);
+            if n_dirty >= pool::PARALLEL_STRIP_ROWS
+                && let Some(total) = pool.run(&ctx, &dirty_rows[..n_dirty], out)
+            {
+                return total;
             }
         }
 

@@ -221,8 +221,8 @@ pub fn coalesce_dirty_rects(grid: TileGrid, mask: &TileDirtyMask) -> DirtyRectLi
     );
 
     result.len = count;
-    for i in 0..count {
-        result.rects[i] = boxes[i].to_pixel_rect();
+    for (rect, bounds) in result.rects.iter_mut().zip(&boxes).take(count) {
+        *rect = bounds.to_pixel_rect();
     }
     result
 }

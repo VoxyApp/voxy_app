@@ -1,3 +1,4 @@
+use crate::tile::session::SessionDecodeError;
 use lib_protocol::bytes::BytesMut;
 
 use super::*;
@@ -855,4 +856,85 @@ fn motion_y_bits_5_refines_to_444_after_stop() {
         non_444, 0,
         "expected all tiles to return to Sub444 after static refinement"
     );
+}
+
+#[test]
+fn colored_noise_is_exact_in_all_planes_after_stop() {
+    let (w, h) = (320usize, 240usize);
+    let mut v = 3u32;
+    let frame: Vec<u8> = (0..w * h)
+        .flat_map(|_| {
+            v ^= v << 13;
+            v ^= v >> 17;
+            v ^= v << 5;
+            [v as u8, (v >> 8) as u8, (v >> 16) as u8, 255]
+        })
+        .collect();
+    let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+    let epoch = MediaEpoch::default();
+    let mut enc = TileEncoderSession::new(320, 240, epoch, &cfg).expect("enc");
+    enc.set_motion_quality(5);
+    let mut dec = TileDecoderSession::new();
+    let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).expect("shadow");
+    let mut out = lib_protocol::bytes::BytesMut::new();
+    for tick in 0..400u64 {
+        let opts = EncodeOptions {
+            dt: Millis(17),
+            hw_available: false,
+            force_420: false,
+            enable_rir: true,
+            enable_copy_rect: true,
+            force_keyframe: false,
+            max_frame_wire_bytes: Some(30_000),
+        };
+        enc.encode_frame(FrameRef::dense(&frame, 320), &cfg, opts, &mut out, |_| {})
+            .expect("encode");
+        if !out.is_empty() {
+            dec.decode_frame_at(&out, &mut shadow, tick * 17)
+                .expect("decode");
+        }
+    }
+    assert!(!enc.has_backlog());
+    let stride = shadow.stride_bytes();
+    for (i, px) in frame.chunks_exact(4).enumerate() {
+        let want = crate::tile::ycocg::bgr_to_ycocg(px[0], px[1], px[2]);
+        let at = i / w * stride + i % w;
+        let got = (shadow.y_plane[at], shadow.co_plane[at], shadow.cg_plane[at]);
+        assert_eq!(got, want, "pixel {i}");
+    }
+}
+
+#[test]
+fn decoder_rejects_other_resolution_without_touching_shadow() {
+    let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+    let epoch = MediaEpoch::default();
+    let mut enc = TileEncoderSession::new(320, 240, epoch, &cfg).expect("enc");
+    let frame = vec![200u8; 320 * 240 * 4];
+    let opts = EncodeOptions {
+        dt: Millis(17),
+        hw_available: false,
+        force_420: false,
+        enable_rir: true,
+        enable_copy_rect: true,
+        force_keyframe: true,
+        max_frame_wire_bytes: None,
+    };
+    let mut out = lib_protocol::bytes::BytesMut::new();
+    enc.encode_frame(FrameRef::dense(&frame, 320), &cfg, opts, &mut out, |_| {})
+        .expect("encode");
+
+    let mut dec = TileDecoderSession::new();
+    let grid = TileEncoderSession::new(640, 480, epoch, &cfg)
+        .expect("other")
+        .grid();
+    let mut shadow = TileShadowBuffer::new(grid, epoch).expect("shadow");
+    assert_eq!(
+        dec.decode_frame_at(&out, &mut shadow, 0),
+        Err(SessionDecodeError::ResolutionMismatch {
+            width: 320,
+            height: 240
+        })
+    );
+    assert_eq!(shadow.active_epoch(), epoch);
+    assert!(shadow.y_plane.iter().all(|&y| y == shadow.y_plane[0]));
 }

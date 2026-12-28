@@ -112,6 +112,8 @@ impl TileX {
 pub struct TileY(u8);
 
 impl TileY {
+    // Сейчас TILE_Y_MAX = u8::MAX; проверка остаётся на случай смены формата.
+    #[allow(clippy::absurd_extreme_comparisons)]
     pub const fn try_new(raw: u8) -> Option<Self> {
         if raw <= TILE_Y_MAX {
             Some(Self(raw))

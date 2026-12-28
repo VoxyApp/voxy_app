@@ -1,7 +1,8 @@
+use crate::consts::{TILE_H, TILE_W};
 use crate::control::{AdaptiveController, EarlyAbortReason, FrameEncodeStats, VideoEncoderConfig};
 use crate::format::{TileMode, VideoCodecId};
 use crate::scroll::{MOVES_MAX_BYTES, ScrollDetector, encode_moves};
-use crate::strip::{StripEncoder, StripScale};
+use crate::strip::{STRIP_HEADER_BYTES, StripEncoder, StripRect, StripScale};
 use crate::tile::batch::TileBatchWriter;
 use crate::tile::codec::VoxyTileEncoder;
 use crate::tile::diff::{copy_bgra_padded, diff_bgra_frames};
@@ -314,11 +315,11 @@ impl TileEncoderSession {
                     strip_mask.set(idx);
                     send_mask.clear_bit(idx);
                     self.pending.clear_bit(idx);
-                    if opts.enable_rir {
-                        if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
-                            *left = (*left).max(REPEAT_COUNT);
-                            self.repeat_due_ms[idx.as_usize()] = due;
-                        }
+                    if opts.enable_rir
+                        && let Some(left) = self.repeats.get_mut(idx.as_usize())
+                    {
+                        *left = (*left).max(REPEAT_COUNT);
+                        self.repeat_due_ms[idx.as_usize()] = due;
                     }
                 }
             }
@@ -362,7 +363,6 @@ impl TileEncoderSession {
         };
         repeat_order.rotate_left(pos);
 
-        let order = send_mask.iter_dirty().chain(repeat_order.iter().copied());
         let idle = send_mask.is_empty() && strip_mask.is_empty();
         let repeat_quota = opts.max_frame_wire_bytes.map(|limit| {
             let floor = limit as usize / REPEAT_QUOTA_DIVISOR;
@@ -372,11 +372,9 @@ impl TileEncoderSession {
                 floor
             }
         });
-        let mut repeat_spent = 0usize;
 
-        // 9. Кодируем тайлы напрямую в `out`, отслеживая квоту повторов и ранний уход в H264Hw.
-        for idx in order {
-            let payload_before = payload_bytes;
+        // 9. Кодируем тайлы напрямую в `out`, следя за ранним уходом в H264Hw.
+        for idx in send_mask.iter_dirty() {
             let Some(coord) = self.grid.index_to_coord(idx) else {
                 continue;
             };
@@ -415,12 +413,9 @@ impl TileEncoderSession {
             }
 
             self.pending.clear_bit(idx);
-            let is_repeat = plan.repeat_mask.is_set(idx);
-            if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
-                if is_repeat {
-                    *left = left.saturating_sub(1);
-                }
-                self.repeat_due_ms[idx.as_usize()] = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
+            // Отсчёт паузы до точного повтора начинается с фактической отправки.
+            if let Some(due) = self.repeat_due_ms.get_mut(idx.as_usize()) {
+                *due = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
             }
 
             if let Some(reason) = self.adaptive.check_early_abort(
@@ -432,25 +427,24 @@ impl TileEncoderSession {
                 early_abort = Some(reason);
                 break;
             }
-
-            if is_repeat {
-                repeat_spent += payload_bytes - payload_before + 6;
-                if repeat_quota.is_some_and(|quota| repeat_spent >= quota) {
-                    self.repeat_cursor = if scroll_up {
-                        if idx.0 == 0 {
-                            self.grid.total_tiles.as_u16().saturating_sub(1)
-                        } else {
-                            idx.0 - 1
-                        }
-                    } else {
-                        idx.0.saturating_add(1)
-                    };
-                    break;
-                }
-            }
         }
 
-        self.repeat_order = repeat_order;
+        if early_abort.is_some() {
+            self.repeat_order = repeat_order;
+        } else {
+            // Длина секции тайлов известна: дальше идут только полосы.
+            let tiles_len = (out.len() - tiles_start) as u32;
+            out[tiles_len_pos..tiles_len_pos + 4].copy_from_slice(&tiles_len.to_le_bytes());
+
+            let t_enc = Instant::now();
+            if !strip_mask.is_empty() {
+                payload_bytes += self.write_strips(&plan, &strip_mask, scale, out);
+            }
+            payload_bytes +=
+                self.write_exact_repeats(&repeat_order, repeat_quota, scroll_up, &mut stats, out);
+            enc_time += t_enc.elapsed();
+            self.repeat_order = repeat_order;
+        }
 
         // 10. Если сработал early abort — очищаем `out` и переключаемся на H264Hw.
         if let Some(reason) = early_abort {
@@ -482,19 +476,9 @@ impl TileEncoderSession {
             });
         }
 
-        // 11. Записываем фактический размер секции тайлов и дописываем полосы (strips) в хвост.
-        let tiles_bytes_len = out.len() - tiles_start;
-        out[tiles_len_pos..tiles_len_pos + 4]
-            .copy_from_slice(&(tiles_bytes_len as u32).to_le_bytes());
-
-        if !strip_mask.is_empty() {
-            let t_enc = Instant::now();
-            payload_bytes += self.write_strips(&plan, &strip_mask, scale, out);
-            enc_time += t_enc.elapsed();
-        }
-
         // 12. Если в кадре не было данных — очищаем буфер; иначе списываем бюджет и оцениваем кодек.
-        if tiles_bytes_len == 0 && strip_mask.is_empty() && moves_len == 0 {
+        // Заголовок, сдвиги и 4 байта длины: больше ничего не добавилось.
+        if out.len() == tiles_start && moves_len == 0 {
             out.clear();
         } else {
             stats.wire_bytes = out.len() as u32;
@@ -544,6 +528,66 @@ impl TileEncoderSession {
             pending_remaining: self.pending.dirty_count().as_u16(),
             skipped: false,
         })
+    }
+
+    /// Повторы идут полосами в полном разрешении без потерь: тайловый кодек для "шумных"
+    /// тайлов выбирает 4:2:0, и точной картинки после остановки не было бы.
+    fn write_exact_repeats(
+        &mut self,
+        order: &[TileIndex],
+        quota: Option<usize>,
+        scroll_up: bool,
+        stats: &mut FrameEncodeStats,
+        out: &mut BytesMut,
+    ) -> usize {
+        let tiles_x = self.grid.tiles_x.as_usize();
+        let stride = self.dst_stride.as_usize();
+        let mut header = [0u8; STRIP_HEADER_BYTES];
+        let (mut payload_total, mut spent) = (0, 0);
+        for &idx in order {
+            let i = idx.as_usize();
+            // Тайл целиком вместе с выравниванием: приёмник считает его заполненным.
+            let rect = StripRect {
+                x: i % tiles_x * TILE_W,
+                y: i / tiles_x * TILE_H,
+                w: TILE_W,
+                h: TILE_H,
+                half: false,
+            };
+            let Some((chunk, data)) = self.strip_enc.encode_chunk(
+                &self.curr_padded,
+                stride,
+                rect,
+                usize::from(u16::MAX),
+                8,
+                StripScale::Full,
+                TILE_W,
+            ) else {
+                continue;
+            };
+            chunk.write_header(data.len(), &mut header);
+            out.extend_from_slice(&header);
+            out.extend_from_slice(data);
+            payload_total += data.len();
+            spent += data.len() + STRIP_HEADER_BYTES;
+
+            stats.record_tile(TileMode::Sub444);
+            self.tile_modes[i] = TileMode::Sub444;
+            self.pending.clear_bit(idx);
+            self.repeats[i] = self.repeats[i].saturating_sub(1);
+            self.repeat_due_ms[i] = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
+
+            if quota.is_some_and(|quota| spent >= quota) {
+                let total = self.grid.total_tiles.as_u16();
+                self.repeat_cursor = if scroll_up {
+                    idx.0.checked_sub(1).unwrap_or(total.saturating_sub(1))
+                } else {
+                    idx.0.saturating_add(1)
+                };
+                break;
+            }
+        }
+        payload_total
     }
 
     fn skipped_report(&self) -> FrameReport {

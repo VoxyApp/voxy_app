@@ -52,23 +52,24 @@ impl VoxyTileEncoder {
         );
 
         // 1. 4:4:4 + LZ4 (пропускаем на фото-тайлах для экономии CPU).
-        if !force_420 && novel <= FAST_SKIP_444_NOVEL_THRESHOLD {
-            if let Ok(len) = lz4_flex::block::compress_into_with_table(
+        if !force_420
+            && novel <= FAST_SKIP_444_NOVEL_THRESHOLD
+            && let Ok(len) = lz4_flex::block::compress_into_with_table(
                 &scratch.raw_pack[..TILE_RAW_444_BYTES],
                 &mut scratch.compressed,
                 &mut scratch.lz4_table,
-            ) && len <= max_payload
-            {
-                return Ok(EncodedTile {
-                    subheader: TileSubheader {
-                        frame_id,
-                        epoch,
-                        mode: TileMode::Sub444,
-                        coord,
-                    },
-                    payload_len: len,
-                });
-            }
+            )
+            && len <= max_payload
+        {
+            return Ok(EncodedTile {
+                subheader: TileSubheader {
+                    frame_id,
+                    epoch,
+                    mode: TileMode::Sub444,
+                    coord,
+                },
+                payload_len: len,
+            });
         }
 
         // 2. Переход в 4:2:0 на месте + LZ4.

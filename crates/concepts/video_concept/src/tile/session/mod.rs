@@ -38,7 +38,6 @@ pub(super) const EPOCH_TIMEOUT_MS: u64 = 2_000;
 
 pub const FRAME_VERSION: u8 = 1;
 pub const FRAME_FLAG_KEYFRAME: u8 = 0x01;
-pub(super) const FRAME_HEADER_BYTES: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodedFrame {
@@ -98,6 +97,11 @@ pub enum SessionDecodeError {
     EmptyFrame,
     UnsupportedVersion(u8),
     TruncatedFrame,
+    /// Размер кадра не совпадает с shadow: создайте новый и повторите этот же кадр.
+    ResolutionMismatch {
+        width: u16,
+        height: u16,
+    },
     InvalidMovesRecord,
     InvalidStrip,
     MovesOutOfBounds,

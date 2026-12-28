@@ -229,6 +229,7 @@ impl StripEncoder {
 
     /// Берёт из начала `rect` самый широкий кусок, чьи сжатые данные не больше `max_len`.
     /// Возвращает кусок и данные; `None`, если даже узкий кусок не влезает.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode_chunk(
         &mut self,
         bgra: &[u8],

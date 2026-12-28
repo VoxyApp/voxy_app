@@ -88,6 +88,7 @@ impl AlignedBuf {
     }
 
     /// SAFETY: вызывающий обязан гарантировать эксклюзивный доступ к этому слоту.
+    #[allow(clippy::mut_from_ref)] // unsafe fn: эксклюзивность обеспечивает вызывающий
     #[inline(always)]
     unsafe fn as_mut_slice(&self) -> &mut [u8] {
         // SAFETY: вызывающий гарантирует эксклюзивность; память валидна и выровнена по 64 Б.

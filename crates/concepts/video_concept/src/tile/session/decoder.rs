@@ -3,8 +3,8 @@ use crate::shadow::TileShadowBuffer;
 use crate::strip::{STRIP_RAW_MAX, StripRect};
 use crate::tile::batch::TileBatchIter;
 use crate::tile::codec::VoxyTileDecoder;
-use crate::tile::{TileDirtyMask, TileScratch};
-use crate::types::{FrameId, MediaEpoch};
+use crate::tile::{TileDirtyMask, TileGrid, TileScratch};
+use crate::types::{FrameId, MediaEpoch, Pixels};
 use lib_utils::time::Instant;
 
 use super::{
@@ -115,6 +115,13 @@ impl TileDecoderSession {
             .split_at_checked(tiles_len)
             .ok_or(SessionDecodeError::TruncatedFrame)?;
 
+        // Размер сверяем до любых изменений shadow. Устаревший кадр ниже просто игнорируется.
+        let fits = TileGrid::from_dimensions(Pixels(header.width), Pixels(header.height))
+            .is_some_and(|grid| {
+                grid.tiles_x.as_u16() == shadow.grid.tiles_x.as_u16()
+                    && grid.tiles_y.as_u16() == shadow.grid.tiles_y.as_u16()
+            });
+
         // 2. Проверяем эпоху: сбрасываем shadow только на более новую, устаревшие кадры игнорируем.
         if header.epoch != shadow.active_epoch() {
             let silent = now_ms.saturating_sub(self.last_current_ms) >= EPOCH_TIMEOUT_MS;
@@ -129,7 +136,15 @@ impl TileDecoderSession {
                     stale_epoch: true,
                 });
             }
-            self.reset_epoch(shadow, header.epoch);
+            if fits {
+                self.reset_epoch(shadow, header.epoch);
+            }
+        }
+        if !fits {
+            return Err(SessionDecodeError::ResolutionMismatch {
+                width: header.width,
+                height: header.height,
+            });
         }
         self.last_current_ms = now_ms;
 

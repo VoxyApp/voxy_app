@@ -215,7 +215,7 @@ fn session_scroll_and_screen_switch_zero_alloc() {
 
     let mut frame_buf = BytesMut::with_capacity(512 * 1024);
     let mut now_ms = 0u64;
-    let mut run_frame = |enc: &mut TileEncoderSession,
+    let run_frame = |enc: &mut TileEncoderSession,
                          dec: &mut TileDecoderSession,
                          shadow: &mut TileShadowBuffer,
                          buf: &mut BytesMut,
