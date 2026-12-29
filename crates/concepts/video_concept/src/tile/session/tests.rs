@@ -202,7 +202,16 @@ fn codec_switch_returns_with_full_frame() {
     let mut buf = BytesMut::new();
 
     let frame_a = make_solid_frame(w as usize, h as usize, [40, 80, 120]);
-    let frame_noise = make_frame(w as usize, h as usize, 7);
+    // Настоящий шум: полосы из make_frame хорошо сжимаются и идут как "текст".
+    let mut seed = 7u32;
+    let frame_noise: Vec<u8> = (0..w as usize * h as usize)
+        .flat_map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            [seed as u8, (seed >> 8) as u8, (seed >> 16) as u8, 255]
+        })
+        .collect();
     let frame_b = make_solid_frame(w as usize, h as usize, [200, 150, 50]);
 
     let base_opts = EncodeOptions {
@@ -462,16 +471,15 @@ fn late_frame_of_old_epoch_is_dropped() {
 }
 
 #[test]
-fn changed_tiles_are_repeated_then_go_silent() {
+fn exact_tiles_are_not_repeated() {
     let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
     let mut enc = TileEncoderSession::new(640, 480, MediaEpoch::default(), &cfg).expect("enc");
     let _key = encode_scroll_frame(&mut enc, &cfg, 0, false);
-    // 2 с статики: повторы ключевого кадра уходят, дальше тишина.
+    // Всё ушло точно с первого раза: на статике сразу тишина.
     let sent: Vec<usize> = (0..125)
         .map(|_| encode_scroll_frame(&mut enc, &cfg, 0, false).len())
         .collect();
-    assert!(sent.iter().any(|&n| n > 0));
-    assert!(sent[60..].iter().all(|&n| n == 0));
+    assert!(sent.iter().all(|&n| n == 0));
     assert!(!enc.has_backlog());
 }
 
@@ -937,4 +945,168 @@ fn decoder_rejects_other_resolution_without_touching_shadow() {
     );
     assert_eq!(shadow.active_epoch(), epoch);
     assert!(shadow.y_plane.iter().all(|&y| y == shadow.y_plane[0]));
+}
+
+/// Верхняя половина "картинка" (шум), нижняя "текст". После полной смены экрана на узком
+/// канале сначала уходит всё грубо, затем уточняется весь текст и только потом картинка,
+/// начиная от курсора.
+#[test]
+fn text_is_exact_first_and_pictures_refine_from_cursor() {
+    let (w, h) = (640usize, 320usize);
+    let mut v = 9u32;
+    let frame: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            v ^= v << 13;
+            v ^= v >> 17;
+            v ^= v << 5;
+            if i / w < h / 2 {
+                [v as u8, (v >> 8) as u8, (v >> 16) as u8, 255]
+            } else if v % 11 == 0 {
+                [220, 180, 90, 255]
+            } else {
+                [30, 30, 30, 255]
+            }
+        })
+        .collect();
+    let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+    let epoch = MediaEpoch::default();
+    let mut enc = TileEncoderSession::new(640, 320, epoch, &cfg).expect("enc");
+    enc.set_motion_quality(5);
+    enc.set_cursor(Some((620, 10)));
+    // Здесь проверяется порядок без горячей зоны: весь текст раньше картинок.
+    enc.set_hot_radius(0);
+    let mut dec = TileDecoderSession::new();
+    let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).expect("shadow");
+    let mut out = lib_protocol::bytes::BytesMut::new();
+
+    let wrong = |shadow: &TileShadowBuffer,
+                 xs: std::ops::Range<usize>,
+                 ys: std::ops::Range<usize>| {
+        let stride = shadow.stride_bytes();
+        ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = (y * w + x) * 4;
+                let want = crate::tile::ycocg::bgr_to_ycocg(frame[p], frame[p + 1], frame[p + 2]);
+                let at = y * stride + x;
+                (shadow.y_plane[at], shadow.co_plane[at], shadow.cg_plane[at]) != want
+            })
+            .count()
+    };
+
+    let (mut text_done, mut checked_order) = (false, false);
+    for tick in 0..900u64 {
+        let opts = EncodeOptions {
+            dt: Millis(17),
+            hw_available: false,
+            force_420: false,
+            enable_rir: true,
+            enable_copy_rect: true,
+            force_keyframe: false,
+            max_frame_wire_bytes: Some(12_000),
+        };
+        enc.encode_frame(FrameRef::dense(&frame, 640), &cfg, opts, &mut out, |_| {})
+            .expect("encode");
+        if out.is_empty() {
+            continue;
+        }
+        dec.decode_frame_at(&out, &mut shadow, tick * 17)
+            .expect("decode");
+        if tick == 0 {
+            assert!(wrong(&shadow, 0..w, 0..h / 2) > 0, "picture starts coarse");
+        }
+        if !text_done && wrong(&shadow, 0..w, h / 2..h) == 0 {
+            text_done = true;
+            assert!(
+                wrong(&shadow, 0..w, 0..h / 2) > w * h / 4,
+                "text must be refined before pictures"
+            );
+        }
+        if !checked_order && wrong(&shadow, 576..640, 0..32) == 0 {
+            checked_order = true;
+            assert!(text_done);
+            assert!(
+                wrong(&shadow, 0..64, 128..160) > 0,
+                "far corner of the picture comes after the cursor"
+            );
+        }
+    }
+    assert!(checked_order);
+    assert_eq!(wrong(&shadow, 0..w, 0..h), 0);
+}
+
+/// Картинка сверху (четверть кадра), ниже много текста, курсор на картинке. Картинки у
+/// курсора не ждут весь текст, текст при этом грузится фоном, а дальние картинки последние.
+#[test]
+fn hot_zone_pictures_do_not_wait_for_all_text() {
+    let (w, h) = (640usize, 640usize);
+    let mut v = 9u32;
+    let frame: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            v ^= v << 13;
+            v ^= v >> 17;
+            v ^= v << 5;
+            if i / w < h / 4 {
+                [v as u8, (v >> 8) as u8, (v >> 16) as u8, 255]
+            } else if v % 5 == 0 {
+                [(v >> 8) as u8, 180, 90, 255]
+            } else {
+                [30, 30, 30, 255]
+            }
+        })
+        .collect();
+    let cfg = VideoEncoderConfig::default_1080p60(PowerProfile::Desktop);
+    let epoch = MediaEpoch::default();
+    let mut enc = TileEncoderSession::new(640, 640, epoch, &cfg).expect("enc");
+    enc.set_motion_quality(5);
+    enc.set_cursor(Some((600, 20)));
+    enc.set_hot_radius(96);
+    let mut dec = TileDecoderSession::new();
+    let mut shadow = TileShadowBuffer::new(enc.grid(), epoch).expect("shadow");
+    let mut out = lib_protocol::bytes::BytesMut::new();
+
+    let wrong = |shadow: &TileShadowBuffer,
+                 xs: std::ops::Range<usize>,
+                 ys: std::ops::Range<usize>| {
+        let stride = shadow.stride_bytes();
+        ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = (y * w + x) * 4;
+                let want = crate::tile::ycocg::bgr_to_ycocg(frame[p], frame[p + 1], frame[p + 2]);
+                let at = y * stride + x;
+                (shadow.y_plane[at], shadow.co_plane[at], shadow.cg_plane[at]) != want
+            })
+            .count()
+    };
+
+    let (mut hot_done, mut far_done) = (false, false);
+    for tick in 0..1500u64 {
+        let opts = EncodeOptions {
+            dt: Millis(17),
+            hw_available: false,
+            force_420: false,
+            enable_rir: true,
+            enable_copy_rect: true,
+            force_keyframe: false,
+            max_frame_wire_bytes: Some(12_000),
+        };
+        enc.encode_frame(FrameRef::dense(&frame, 640), &cfg, opts, &mut out, |_| {})
+            .expect("encode");
+        if out.is_empty() {
+            continue;
+        }
+        dec.decode_frame_at(&out, &mut shadow, tick * 17)
+            .expect("decode");
+        if !hot_done && wrong(&shadow, 576..640, 0..48) == 0 {
+            hot_done = true;
+            let text_left = wrong(&shadow, 0..w, h / 4..h);
+            assert!(text_left > 0, "hot picture must not wait for all text");
+        }
+        if !far_done && wrong(&shadow, 0..64, 0..48) == 0 {
+            far_done = true;
+            assert!(hot_done);
+            assert_eq!(wrong(&shadow, 0..w, h / 4..h), 0, "far pictures come last");
+        }
+    }
+    assert!(far_done);
+    assert_eq!(wrong(&shadow, 0..w, 0..h), 0);
 }

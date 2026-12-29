@@ -550,6 +550,7 @@ struct ViewerApp {
     limit_bitrate: bool,
     bitrate_kbps: u32,
     motion_y_bits: u8,
+    hot_radius: u16,
     sim_mode: SimMode,
     sim_fps: u32,
     compare_mode: CompareMode,
@@ -608,6 +609,7 @@ impl ViewerApp {
             limit_bitrate: false,
             bitrate_kbps: 20_000,
             motion_y_bits: 5,
+            hot_radius: 384,
             sim_mode: SimMode::Paused,
             sim_fps: 60,
             compare_mode: CompareMode::Single,
@@ -773,6 +775,7 @@ impl ViewerApp {
 
         let mut dec_time = Duration::ZERO;
         self.pipeline.enc.set_motion_quality(self.motion_y_bits);
+        self.pipeline.enc.set_hot_radius(self.hot_radius);
         let rep = self
             .pipeline
             .enc
@@ -964,6 +967,18 @@ impl ViewerApp {
                 self.pan_px = egui::Vec2::ZERO;
             }
         }
+
+        // Курсор над кадром задаёт, откуда дорисовывать точную картинку.
+        let src_rect = self.compute_src_rect(viewport, self.zoom);
+        let dst_rect = self.fit_dst_rect_in_viewport(viewport, src_rect);
+        let cursor = pointer
+            .hover_pos()
+            .filter(|p| dst_rect.contains(*p))
+            .map(|p| {
+                let at = src_rect.min + (p - dst_rect.min) / dst_rect.size() * src_rect.size();
+                (at.x.max(0.0) as u16, at.y.max(0.0) as u16)
+            });
+        self.pipeline.enc.set_cursor(cursor);
 
         let pan_drag = pointer.button_down(egui::PointerButton::Middle)
             || (pointer.button_down(egui::PointerButton::Primary)
@@ -1312,6 +1327,9 @@ impl ViewerApp {
                     ui.add(
                         egui::Slider::new(&mut self.motion_y_bits, 4..=8)
                             .text("photo bits in motion (8 = lossless)"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.hot_radius, 0..=1200).text("hot radius, px"),
                     );
                     ui.add(
                         egui::Slider::new(&mut self.bitrate_kbps, 1000..=50_000)

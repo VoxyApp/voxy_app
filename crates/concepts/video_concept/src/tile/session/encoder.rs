@@ -1,3 +1,5 @@
+use super::plan::SendPlan;
+use super::priority::{self, Focus};
 use crate::consts::{TILE_H, TILE_W};
 use crate::control::{AdaptiveController, EarlyAbortReason, FrameEncodeStats, VideoEncoderConfig};
 use crate::format::{TileMode, VideoCodecId};
@@ -46,8 +48,12 @@ pub struct TileEncoderSession {
     /// Был пропуск: последнее изменение ещё не отправлено.
     pub(super) skipped_since_send: bool,
     pub(super) strip_enc: StripEncoder,
-    /// С какого тайла начинать повторы, чтобы низ кадра не голодал.
-    pub(super) repeat_cursor: u16,
+    pub(super) focus: Focus,
+    pub(super) hot_radius: u16,
+    /// Тайлы-картинки (по последнему содержимому): уточняются после текста.
+    pub(super) heavy: TileDirtyMask,
+    /// Что у приёмника пока не точно: грубое, половинное или 4:2:0.
+    pub(super) inexact: TileDirtyMask,
     /// Бит яркости для "картинок" в движении; 8 = без потерь.
     pub(super) motion_y_bits: u8,
     pub(super) repeat_order: Vec<TileIndex>,
@@ -97,7 +103,10 @@ impl TileEncoderSession {
             credit: 0,
             skipped_since_send: false,
             strip_enc: StripEncoder::default(),
-            repeat_cursor: 0,
+            focus: Focus::default(),
+            hot_radius: priority::DEFAULT_HOT_RADIUS,
+            heavy: TileDirtyMask::new(),
+            inexact: TileDirtyMask::new(),
             motion_y_bits: 8,
             repeat_order: Vec::with_capacity(total),
 
@@ -149,7 +158,7 @@ impl TileEncoderSession {
         self.scroll.clear_hints();
         self.repeats.fill(0);
         self.repeat_due_ms.fill(0);
-        self.repeat_cursor = 0;
+        self.inexact.clear();
         self.credit = 0;
         self.skipped_since_send = false;
     }
@@ -158,6 +167,16 @@ impl TileEncoderSession {
     /// Точная картинка досылается повторами после остановки (нужен `enable_rir`).
     pub fn set_motion_quality(&mut self, y_bits: u8) {
         self.motion_y_bits = y_bits;
+    }
+
+    /// Курсор в пикселях кадра: точная картинка дорисовывается от него наружу.
+    pub fn set_cursor(&mut self, cursor: Option<(u16, u16)>) {
+        self.focus.set_target(cursor);
+    }
+
+    /// Радиус вокруг курсора, где и текст, и картинки уточняются раньше остального. 0 выключает.
+    pub fn set_hot_radius(&mut self, radius_px: u16) {
+        self.hot_radius = radius_px;
     }
 
     /// Тайлы из `TileDecoderSession::take_refresh`.
@@ -255,6 +274,8 @@ impl TileEncoderSession {
         }
 
         let plan = self.prepare_send_plan(cfg, opts, is_keyframe);
+        self.focus.advance(opts.dt.0);
+        self.classify_and_carry(&plan);
         self.frame_id = self.frame_id.next();
         let frame_id = self.frame_id;
         let epoch = self.adaptive.epoch;
@@ -297,30 +318,38 @@ impl TileEncoderSession {
             _ => StripScale::Full,
         };
 
-        if scale != StripScale::Full {
-            let due = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
-            for idx in send_mask.iter_dirty() {
-                strip_mask.set(idx);
-                self.pending.clear_bit(idx);
-                if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
+        let due = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
+        for idx in plan.send_mask.iter_dirty() {
+            // Очень большое изменение: сначала быстро показать всё грубо, а текст
+            // уточнить первым. Иначе первый кадр втрое тяжелее и экран дольше пуст.
+            let light = !self.heavy.is_set(idx) && scale != StripScale::Half;
+            let partial = !plan.moves.as_slice().is_empty()
+                && plan.diff_mask.is_set(idx)
+                && !plan.older_pending.is_set(idx)
+                && self.strip_rows(&plan, idx).is_some();
+            // Текст идёт полосами без потерь и без лимита MTU. Картинки: полосами,
+            // только если кадр перегружен или изменилась часть строк.
+            if !(light || partial || scale != StripScale::Full) {
+                continue;
+            }
+            strip_mask.set(idx);
+            send_mask.clear_bit(idx);
+            self.pending.clear_bit(idx);
+            stats.record_tile(TileMode::Sub444);
+            self.tile_modes[idx.as_usize()] = TileMode::Sub444;
+
+            if light {
+                // Только полный тайл гарантирует, что у приёмника всё точно.
+                if !partial {
+                    self.inexact.clear_bit(idx);
+                }
+            } else if scale != StripScale::Full || self.motion_y_bits < 8 {
+                self.inexact.set(idx);
+                if opts.enable_rir
+                    && let Some(left) = self.repeats.get_mut(idx.as_usize())
+                {
                     *left = REPEAT_COUNT;
                     self.repeat_due_ms[idx.as_usize()] = due;
-                }
-            }
-            send_mask.clear();
-        } else if !plan.moves.as_slice().is_empty() {
-            let due = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
-            for idx in plan.diff_mask.iter_dirty() {
-                if !plan.older_pending.is_set(idx) && self.strip_rows(&plan, idx).is_some() {
-                    strip_mask.set(idx);
-                    send_mask.clear_bit(idx);
-                    self.pending.clear_bit(idx);
-                    if opts.enable_rir
-                        && let Some(left) = self.repeats.get_mut(idx.as_usize())
-                    {
-                        *left = (*left).max(REPEAT_COUNT);
-                        self.repeat_due_ms[idx.as_usize()] = due;
-                    }
                 }
             }
         }
@@ -344,24 +373,24 @@ impl TileEncoderSession {
         let tiles_start = out.len();
 
         // 8. Собираем порядок обхода: сначала обязательные тайлы, затем повторы (RIR / доводка).
-        //    При скролле вверх идём снизу вверх и вращаем список от `repeat_cursor`, чтобы экран
-        //    уточнялся равномерно и без мыльного шва.
+        //    Уже точные тайлы не повторяем. Сначала текст, затем картинки; от курсора наружу.
         let scroll_up = plan.moves.as_slice().iter().any(|m| m.dy < 0);
         let mut repeat_order = std::mem::take(&mut self.repeat_order);
         repeat_order.clear();
         for idx in plan.repeat_mask.iter_dirty() {
-            repeat_order.push(idx);
+            if self.inexact.is_set(idx) {
+                repeat_order.push(idx);
+            } else if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
+                *left = 0;
+            }
         }
-        if scroll_up {
-            repeat_order.reverse();
-        }
-        let cursor = self.repeat_cursor;
-        let pos = if scroll_up {
-            repeat_order.partition_point(|i| i.0 > cursor)
-        } else {
-            repeat_order.partition_point(|i| i.0 < cursor)
-        };
-        repeat_order.rotate_left(pos);
+        let tiles_x = self.grid.tiles_x.as_usize();
+        let total = self.grid.total_tiles.as_usize();
+        // unstable-сортировка работает на месте, без аллокаций.
+        repeat_order.sort_unstable_by_key(|&idx| {
+            let distance = self.focus.distance(idx, tiles_x, total, scroll_up);
+            (self.tier_of(idx), distance, idx.0)
+        });
 
         let idle = send_mask.is_empty() && strip_mask.is_empty();
         let repeat_quota = opts.max_frame_wire_bytes.map(|limit| {
@@ -394,6 +423,11 @@ impl TileEncoderSession {
             enc_time += t_enc.elapsed();
 
             stats.record_tile(enc.subheader.mode);
+            if enc.subheader.mode == TileMode::Sub444 {
+                self.inexact.clear_bit(idx);
+            } else {
+                self.inexact.set(idx);
+            }
             if plan.diff_mask.is_set(idx) {
                 diff_stats.record_tile(enc.subheader.mode);
             }
@@ -441,7 +475,7 @@ impl TileEncoderSession {
                 payload_bytes += self.write_strips(&plan, &strip_mask, scale, out);
             }
             payload_bytes +=
-                self.write_exact_repeats(&repeat_order, repeat_quota, scroll_up, &mut stats, out);
+                self.write_tiered_repeats(&repeat_order, repeat_quota, &mut stats, out);
             enc_time += t_enc.elapsed();
             self.repeat_order = repeat_order;
         }
@@ -532,19 +566,65 @@ impl TileEncoderSession {
 
     /// Повторы идут полосами в полном разрешении без потерь: тайловый кодек для "шумных"
     /// тайлов выбирает 4:2:0, и точной картинки после остановки не было бы.
-    fn write_exact_repeats(
+    fn tier_of(&self, idx: TileIndex) -> u8 {
+        let tiles_x = self.grid.tiles_x.as_usize();
+        let hot = self.focus.is_hot(idx, tiles_x, self.hot_radius);
+        priority::tier(hot, self.heavy.is_set(idx))
+    }
+
+    /// `order` отсортирован по очерёдности. Горячие картинки не ждут весь дальний текст:
+    /// он идёт параллельно, но только на свою долю квоты.
+    fn write_tiered_repeats(
         &mut self,
         order: &[TileIndex],
         quota: Option<usize>,
-        scroll_up: bool,
         stats: &mut FrameEncodeStats,
         out: &mut BytesMut,
     ) -> usize {
+        let pictures_at = order.partition_point(|&i| self.tier_of(i) < priority::HOT_PICTURE);
+        let cold_at = order.partition_point(|&i| self.tier_of(i) < priority::COLD_TEXT);
+        let far_at = order.partition_point(|&i| self.tier_of(i) < priority::COLD_PICTURE);
+        let hot_text = &order[..pictures_at];
+        let hot_pictures = &order[pictures_at..cold_at];
+        let cold_text = &order[cold_at..far_at];
+        let far_pictures = &order[far_at..];
+
+        let limit = quota.unwrap_or(usize::MAX);
+        let mut spent = self.write_exact_repeats(hot_text, limit, stats, out).0;
+
+        // Доля дальнего текста резервируется до горячих картинок, чтобы он не голодал.
+        let mut background = 0;
+        if !hot_pictures.is_empty() && spent < limit {
+            let share = (limit / priority::BACKGROUND_TEXT_DIVISOR).min(limit - spent);
+            let (bytes, sent) = self.write_exact_repeats(cold_text, share, stats, out);
+            spent += bytes;
+            background = sent;
+        }
+        for group in [hot_pictures, &cold_text[background..], far_pictures] {
+            if spent >= limit {
+                break;
+            }
+            spent += self.write_exact_repeats(group, limit - spent, stats, out).0;
+        }
+        spent
+    }
+
+    /// Пишет тайлы по порядку, пока не израсходован `limit`. Возвращает (байты, число тайлов).
+    fn write_exact_repeats(
+        &mut self,
+        order: &[TileIndex],
+        limit: usize,
+        stats: &mut FrameEncodeStats,
+        out: &mut BytesMut,
+    ) -> (usize, usize) {
         let tiles_x = self.grid.tiles_x.as_usize();
         let stride = self.dst_stride.as_usize();
         let mut header = [0u8; STRIP_HEADER_BYTES];
-        let (mut payload_total, mut spent) = (0, 0);
+        let (mut spent, mut sent) = (0, 0);
         for &idx in order {
+            if spent >= limit {
+                break;
+            }
             let i = idx.as_usize();
             // Тайл целиком вместе с выравниванием: приёмник считает его заполненным.
             let rect = StripRect {
@@ -563,31 +643,50 @@ impl TileEncoderSession {
                 StripScale::Full,
                 TILE_W,
             ) else {
+                sent += 1;
                 continue;
             };
             chunk.write_header(data.len(), &mut header);
             out.extend_from_slice(&header);
             out.extend_from_slice(data);
-            payload_total += data.len();
             spent += data.len() + STRIP_HEADER_BYTES;
 
             stats.record_tile(TileMode::Sub444);
             self.tile_modes[i] = TileMode::Sub444;
             self.pending.clear_bit(idx);
+            self.inexact.clear_bit(idx);
             self.repeats[i] = self.repeats[i].saturating_sub(1);
             self.repeat_due_ms[i] = self.clock_ms.saturating_add(REPEAT_DELAY_MS);
 
-            if quota.is_some_and(|quota| spent >= quota) {
-                let total = self.grid.total_tiles.as_u16();
-                self.repeat_cursor = if scroll_up {
-                    idx.0.checked_sub(1).unwrap_or(total.saturating_sub(1))
-                } else {
-                    idx.0.saturating_add(1)
-                };
-                break;
+            sent += 1;
+        }
+        (spent, sent)
+    }
+
+    /// Обновляет класс изменившихся тайлов и переносит неточность вместе со сдвигами.
+    fn classify_and_carry(&mut self, plan: &SendPlan) {
+        let tiles_x = self.grid.tiles_x.as_usize();
+        let moves = plan.moves.as_slice();
+        self.inexact.mutate_bits(|bits| {
+            for &m in moves {
+                crate::scroll::propagate_pending(m, tiles_x, bits);
+            }
+        });
+        let mut changed = plan.diff_mask.clone();
+        changed.mutate_bits(|bits| {
+            for &m in moves {
+                crate::scroll::mark_tiles(m, tiles_x, bits);
+            }
+        });
+        let stride = self.dst_stride.as_usize();
+        for idx in changed.iter_dirty() {
+            let i = idx.as_usize();
+            if priority::is_heavy(&self.curr_padded, stride, i % tiles_x, i / tiles_x) {
+                self.heavy.set(idx);
+            } else {
+                self.heavy.clear_bit(idx);
             }
         }
-        payload_total
     }
 
     fn skipped_report(&self) -> FrameReport {

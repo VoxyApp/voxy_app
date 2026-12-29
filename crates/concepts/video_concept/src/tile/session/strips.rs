@@ -53,6 +53,7 @@ pub(super) struct StripCtx<'a> {
     pub plan: &'a SendPlan,
     pub strip_mask: &'a TileDirtyMask,
     pub scale: StripScale,
+    pub heavy: &'a TileDirtyMask,
 }
 
 impl StripCtx<'_> {
@@ -71,9 +72,6 @@ impl StripCtx<'_> {
     fn rows_for(&self, idx: TileIndex) -> Option<(usize, usize)> {
         if !self.strip_mask.is_set(idx) {
             return None;
-        }
-        if self.scale == StripScale::Full {
-            return self.strip_rows(idx);
         }
         let rows = (!self.plan.moves.as_slice().is_empty()
             && !self.plan.older_pending.is_set(idx)
@@ -102,8 +100,18 @@ impl StripCtx<'_> {
                 tx += 1;
                 continue;
             };
+            let heavy = self.heavy.is_set(idx(tx));
+            // Текст в полном качестве, пока кадр не перегружен целиком.
+            let (bits, scale) = if heavy || self.scale == StripScale::Half {
+                (self.motion_y_bits, self.scale)
+            } else {
+                (8, StripScale::Full)
+            };
             let mut end = tx + 1;
-            while end < tiles_x && self.rows_for(idx(end)) == Some((r0, r1)) {
+            while end < tiles_x
+                && self.heavy.is_set(idx(end)) == heavy
+                && self.rows_for(idx(end)) == Some((r0, r1))
+            {
                 end += 1;
             }
             let mut x = tx * TILE_W;
@@ -125,8 +133,8 @@ impl StripCtx<'_> {
                     self.stride,
                     rect,
                     max_len,
-                    self.motion_y_bits,
-                    self.scale,
+                    bits,
+                    scale,
                     *hint_w,
                 ) else {
                     break;
@@ -163,6 +171,7 @@ impl TileEncoderSession {
             plan,
             strip_mask,
             scale,
+            heavy: &self.heavy,
         };
         let tiles_y = self.grid.tiles_y.as_usize();
 

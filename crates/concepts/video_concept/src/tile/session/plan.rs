@@ -158,6 +158,12 @@ impl TileEncoderSession {
 
         let send_mask = self.pending.clone();
         let mut repeat_mask = TileDirtyMask::new();
+        // Полный проход после потерь у приёмника: считаем неточным всё.
+        if !self.rir.is_idle() {
+            for i in 0..self.grid.total_tiles.as_u16() {
+                self.inexact.set(TileIndex(i));
+            }
+        }
         if opts.enable_rir {
             let static_stop = diff_mask.is_empty() && moves.as_slice().is_empty();
             for (i, (&left, &due)) in self.repeats.iter().zip(&self.repeat_due_ms).enumerate() {
