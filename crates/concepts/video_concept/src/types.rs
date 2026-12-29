@@ -262,3 +262,56 @@ pub struct MaxDatagramSize(pub u16);
 #[repr(transparent)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FramesPerSec(pub u8);
+
+/// Доля от 0 до 1. Внутри хранится в тысячных (0..=1000), чтобы не было
+/// NaN/отрицательных/выхода за диапазон. 1000 = 1.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ratio(u16);
+
+impl Ratio {
+    pub const ZERO: Self = Self(0);
+    pub const FULL: Self = Self(1000);
+
+    /// Из долей 0.0..=1.0. NaN → 0, выход за диапазон → кламп.
+    pub const fn from_f32(v: f32) -> Self {
+        if v.is_nan() || v <= 0.0 {
+            Self::ZERO
+        } else if v >= 1.0 {
+            Self::FULL
+        } else {
+            // (v * 1000.0) as u16 — усечение, не округление
+            let p = (v * 1000.0) as u16;
+            if p > 1000 { Self::FULL } else { Self(p) }
+        }
+    }
+
+    /// Из процентов 0..=100.
+    pub const fn from_percent(p: u8) -> Self {
+        Self::from_permille(p as u16 * 10)
+    }
+
+    /// Из тысячных 0..=1000; выход за диапазон насыщается.
+    pub const fn from_permille(v: u16) -> Self {
+        if v > 1000 { Self::FULL } else { Self(v) }
+    }
+
+    pub const fn permille(self) -> u16 {
+        self.0
+    }
+
+    pub const fn as_f32(self) -> f32 {
+        self.0 as f32 / 1000.0
+    }
+
+    /// Доля от `total`, округлённая вниз, но не больше `total`.
+    pub const fn of(self, total: usize) -> usize {
+        let share = self.0 as usize;
+        total / 1000 * share + total % 1000 * share / 1000
+    }
+
+    /// Доля от бюджета с учётом `quota: Option<usize>` и уже потраченного.
+    pub fn budget(self, quota: Option<usize>, remaining: usize) -> usize {
+        let Some(q) = quota else { return remaining };
+        self.of(q).min(remaining)
+    }
+}

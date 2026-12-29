@@ -9,7 +9,9 @@ use crate::tile::batch::TileBatchWriter;
 use crate::tile::codec::VoxyTileEncoder;
 use crate::tile::diff::{copy_bgra_padded, diff_bgra_frames};
 use crate::tile::{RirCursor, TileDirtyMask, TileEncodeError, TileGrid, TileScratch};
-use crate::types::{FrameId, FrameRef, MediaEpoch, Millis, Pixels, Stride, TileCount, TileIndex};
+use crate::types::{
+    FrameId, FrameRef, MediaEpoch, Millis, Pixels, Ratio, Stride, TileCount, TileIndex,
+};
 use lib_protocol::bytes::BytesMut;
 use lib_utils::time::{Duration, Instant};
 
@@ -60,6 +62,8 @@ pub struct TileEncoderSession {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) strip_pool: Option<pool::StripPool>,
+
+    pub(super) background_text_share: Ratio,
 }
 
 impl TileEncoderSession {
@@ -112,6 +116,8 @@ impl TileEncoderSession {
 
             #[cfg(not(target_arch = "wasm32"))]
             strip_pool: pool::StripPool::new(),
+
+            background_text_share: priority::DEFAULT_BACKGROUND_TEXT_SHARE,
         })
     }
 
@@ -163,9 +169,14 @@ impl TileEncoderSession {
         self.skipped_since_send = false;
     }
 
+    /// Доля квоты на дальний текст, пока горячие картинки ждут. 0..=1.
+    pub const fn set_background_text_share(&mut self, share: Ratio) {
+        self.background_text_share = share;
+    }
+
     /// Качество фото-полос во время скролла: 8 = без потерь, 4..7 = грубее и дешевле.
     /// Точная картинка досылается повторами после остановки (нужен `enable_rir`).
-    pub fn set_motion_quality(&mut self, y_bits: u8) {
+    pub const fn set_motion_quality(&mut self, y_bits: u8) {
         self.motion_y_bits = y_bits;
     }
 
@@ -572,6 +583,13 @@ impl TileEncoderSession {
         priority::tier(hot, self.heavy.is_set(idx))
     }
 
+    /// Сколько байт квоты зарезервировать под дальний текст, пока горячие картинки ждут.
+    /// `quota = None` означает "без лимита" — резерв не нужен, отдаём всё.
+    #[inline]
+    fn background_text_budget(quota: Option<usize>, share: Ratio, remaining: usize) -> usize {
+        share.budget(quota, remaining)
+    }
+
     /// `order` отсортирован по очерёдности. Горячие картинки не ждут весь дальний текст:
     /// он идёт параллельно, но только на свою долю квоты.
     fn write_tiered_repeats(
@@ -595,7 +613,8 @@ impl TileEncoderSession {
         // Доля дальнего текста резервируется до горячих картинок, чтобы он не голодал.
         let mut background = 0;
         if !hot_pictures.is_empty() && spent < limit {
-            let share = (limit / priority::BACKGROUND_TEXT_DIVISOR).min(limit - spent);
+            let share =
+                Self::background_text_budget(quota, self.background_text_share, limit - spent);
             let (bytes, sent) = self.write_exact_repeats(cold_text, share, stats, out);
             spent += bytes;
             background = sent;
@@ -789,5 +808,34 @@ impl TileEncoderSession {
             pending_remaining: 0,
             skipped: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{tile::session::TileEncoderSession, types::Ratio};
+
+    #[test]
+    fn background_text_budget_respects_share_and_remaining() {
+        assert_eq!(
+            TileEncoderSession::background_text_budget(None, Ratio::from_f32(0.33), 1000),
+            1000
+        );
+        assert_eq!(
+            TileEncoderSession::background_text_budget(Some(12_000), Ratio::from_f32(0.33), 12_000),
+            3_960
+        );
+        assert_eq!(
+            TileEncoderSession::background_text_budget(Some(12_000), Ratio::from_f32(0.33), 1_000),
+            1_000
+        );
+        assert_eq!(
+            TileEncoderSession::background_text_budget(Some(12_000), Ratio::from_f32(0.0), 12_000),
+            0
+        );
+        assert_eq!(
+            TileEncoderSession::background_text_budget(Some(12_000), Ratio::from_f32(1.0), 12_000),
+            12_000
+        );
     }
 }

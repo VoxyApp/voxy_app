@@ -17,7 +17,7 @@ use video_concept::tile::rects::DirtyRect;
 use video_concept::tile::session::{
     EncodeOptions, TileDecoderSession, TileEncoderSession, wire_budget_for_dt,
 };
-use video_concept::types::{FrameRef, MediaEpoch, Millis, TileIndex};
+use video_concept::types::{FrameRef, MediaEpoch, Millis, Ratio, TileIndex};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // OpenGL (glow) рендерер: 3 x R8 (Y, Co, Cg) + частичный tex_sub_image_2d + YCoCg->RGB
@@ -570,6 +570,7 @@ struct ViewerApp {
     diff_tex: Option<egui::TextureHandle>,
     compare_dirty: bool,
     scroll_speed: u16,
+    background_text_pct: u8,
 }
 
 impl ViewerApp {
@@ -586,6 +587,7 @@ impl ViewerApp {
         let epoch = MediaEpoch::new_masked(1);
         let pipeline = PipelineState::new(first.width, first.height, epoch, &cfg);
         let shadow = TileShadowBuffer::new(pipeline.enc.grid(), epoch).expect("shadow buffer");
+        let linear_filter = false;
 
         let shared_gpu = Arc::new(Mutex::new(SharedGpuFrame {
             renderer: Some(renderer),
@@ -594,7 +596,7 @@ impl ViewerApp {
             src_height: first.height,
             pending_rects: Vec::new(),
             needs_full_upload: true,
-            linear_filter: false,
+            linear_filter,
             last_upload: GpuUploadStats::default(),
         }));
 
@@ -606,8 +608,8 @@ impl ViewerApp {
             force_420: false,
             enable_rir: true,
             enable_copy_rect: true,
-            limit_bitrate: false,
-            bitrate_kbps: 20_000,
+            limit_bitrate: true,
+            bitrate_kbps: 12_000,
             motion_y_bits: 5,
             hot_radius: 384,
             sim_mode: SimMode::Paused,
@@ -621,7 +623,7 @@ impl ViewerApp {
             show_diff_x8: false,
             show_dirty_rects: true,
             show_mode_heatmap: false,
-            linear_filter: false,
+            linear_filter,
             last_sim_step: Instant::now(),
             pipeline,
             shared_gpu,
@@ -629,6 +631,7 @@ impl ViewerApp {
             diff_tex: None,
             compare_dirty: true,
             scroll_speed: 8,
+            background_text_pct: 70,
         };
         app.encode_and_decode_frame(true);
         app
@@ -776,6 +779,10 @@ impl ViewerApp {
         let mut dec_time = Duration::ZERO;
         self.pipeline.enc.set_motion_quality(self.motion_y_bits);
         self.pipeline.enc.set_hot_radius(self.hot_radius);
+        self.pipeline
+            .enc
+            .set_background_text_share(Ratio::from_percent(self.background_text_pct));
+
         let rep = self
             .pipeline
             .enc
@@ -1330,6 +1337,11 @@ impl ViewerApp {
                     );
                     ui.add(
                         egui::Slider::new(&mut self.hot_radius, 0..=1200).text("hot radius, px"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.background_text_pct, 0..=100)
+                            .text("background text share, %")
+                            .suffix("%"),
                     );
                     ui.add(
                         egui::Slider::new(&mut self.bitrate_kbps, 1000..=50_000)

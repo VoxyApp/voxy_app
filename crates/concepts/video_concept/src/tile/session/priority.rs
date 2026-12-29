@@ -1,7 +1,7 @@
 //! Порядок уточнения: сначала текст и UI, затем картинки; внутри класса от курсора наружу.
 
 use crate::consts::{TILE_H, TILE_W};
-use crate::types::TileIndex;
+use crate::types::{Ratio, TileIndex};
 
 /// Доля пикселей, равных соседу слева, ниже которой тайл считаем картинкой.
 const FLAT_PERCENT_MIN: usize = 40;
@@ -9,8 +9,8 @@ const FLAT_PERCENT_MIN: usize = 40;
 const FOCUS_EASE_MS: f32 = 150.0;
 /// Радиус горячей зоны вокруг курсора по умолчанию, в пикселях кадра.
 pub(super) const DEFAULT_HOT_RADIUS: u16 = 384;
-/// Пока в горячей зоне грузятся картинки, дальний текст получает 1/N квоты повторов.
-pub(super) const BACKGROUND_TEXT_DIVISOR: usize = 4;
+/// Доля квоты, зарезервированная под дальний текст, пока горячие картинки в очереди.
+pub(super) const DEFAULT_BACKGROUND_TEXT_SHARE: Ratio = Ratio::from_percent(75);
 
 /// Очерёдность уточнения, меньше значит раньше.
 pub(super) const HOT_TEXT: u8 = 0;
@@ -51,7 +51,7 @@ pub(super) struct Focus {
 }
 
 impl Focus {
-    pub fn set_target(&mut self, target: Option<(u16, u16)>) {
+    pub const fn set_target(&mut self, target: Option<(u16, u16)>) {
         self.target = target;
     }
 
