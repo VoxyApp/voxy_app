@@ -1,18 +1,15 @@
-use super::plan::SendPlan;
-use super::priority::{self, Focus};
-use super::stream::StreamDetector;
+use super::priority;
+use super::screen::ScreenState;
 use crate::consts::{TILE_H, TILE_W};
 use crate::control::{AdaptiveController, EarlyAbortReason, FrameEncodeStats, VideoEncoderConfig};
 use crate::format::{TileMode, VideoCodecId};
-use crate::scroll::{MOVES_MAX_BYTES, ScrollDetector, encode_moves};
+use crate::scroll::{MOVES_MAX_BYTES, encode_moves};
 use crate::strip::{STRIP_HEADER_BYTES, StripEncoder, StripRect, StripScale};
 use crate::tile::batch::TileBatchWriter;
 use crate::tile::codec::VoxyTileEncoder;
-use crate::tile::diff::{copy_bgra_padded, diff_bgra_frames};
+use crate::tile::diff::diff_bgra_frames;
 use crate::tile::{RirCursor, TileDirtyMask, TileEncodeError, TileGrid, TileScratch};
-use crate::types::{
-    FrameId, FrameRef, MediaEpoch, Millis, Pixels, Ratio, Stride, TileCount, TileIndex,
-};
+use crate::types::{FrameId, FrameRef, MediaEpoch, Millis, Ratio, Stride, TileCount, TileIndex};
 use lib_protocol::bytes::BytesMut;
 use lib_utils::time::{Duration, Instant};
 
@@ -24,22 +21,14 @@ use super::{
 };
 
 pub struct TileEncoderSession {
-    pub(super) width: u16,
-    pub(super) height: u16,
-    pub(super) grid: TileGrid,
-    pub(super) dst_stride: Stride,
-    pub(super) prev_padded: Vec<u8>,
-    pub(super) curr_padded: Vec<u8>,
-    pub(super) mask: TileDirtyMask,
+    pub(super) screen: ScreenState,
     pub(super) rir: RirCursor,
-    pub(super) scroll: ScrollDetector,
     pub(super) copy_seq: u16,
     pub(super) adaptive: AdaptiveController,
     pub(super) enc_scratch: Box<TileScratch>,
     pub(super) tile_buf: Vec<u8>,
     pub(super) tile_modes: Vec<TileMode>,
     pub(super) frame_id: FrameId,
-    pub(super) has_prev: bool,
     pub(super) need_full_frame: bool,
     pub(super) hw_probe_accum_ms: u32,
     pub(super) pending: TileDirtyMask,
@@ -51,11 +40,7 @@ pub struct TileEncoderSession {
     /// Был пропуск: последнее изменение ещё не отправлено.
     pub(super) skipped_since_send: bool,
     pub(super) strip_enc: StripEncoder,
-    pub(super) focus: Focus,
     pub(super) hot_radius: u16,
-    /// Тайлы-картинки (по последнему содержимому): уточняются после текста.
-    pub(super) heavy: TileDirtyMask,
-    pub(super) stream: StreamDetector,
     /// Что у приёмника пока не точно: грубое, половинное или 4:2:0.
     pub(super) inexact: TileDirtyMask,
     /// Бит яркости для "картинок" в движении; 8 = без потерь.
@@ -75,31 +60,18 @@ impl TileEncoderSession {
         epoch: MediaEpoch,
         cfg: &VideoEncoderConfig,
     ) -> Option<Self> {
-        let grid = TileGrid::from_dimensions(Pixels(width), Pixels(height))?;
-        let dst_stride = Stride(grid.padded_width.as_u16().checked_mul(4)?);
-        let padded_len = grid
-            .padded_height
-            .as_usize()
-            .checked_mul(dst_stride.as_usize())?;
-        let total = grid.total_tiles.as_usize();
+        let screen = ScreenState::new(width, height)?;
+        let total = screen.grid.total_tiles.as_usize();
 
         Some(Self {
-            width,
-            height,
-            grid,
-            dst_stride,
-            prev_padded: vec![0u8; padded_len],
-            curr_padded: vec![0u8; padded_len],
-            mask: TileDirtyMask::new(),
+            screen,
             rir: RirCursor::new(),
-            scroll: ScrollDetector::default(),
             copy_seq: 0,
             adaptive: AdaptiveController::new(VideoCodecId::VoxyTile, epoch),
             enc_scratch: TileScratch::new_boxed(),
             tile_buf: vec![0u8; cfg.max_tile_payload() + 6],
             tile_modes: vec![TileMode::Sub444; total],
             frame_id: FrameId::new_masked(0),
-            has_prev: false,
             need_full_frame: true,
             hw_probe_accum_ms: 0,
             pending: TileDirtyMask::new(),
@@ -109,10 +81,7 @@ impl TileEncoderSession {
             credit: 0,
             skipped_since_send: false,
             strip_enc: StripEncoder::default(),
-            focus: Focus::default(),
             hot_radius: priority::DEFAULT_HOT_RADIUS,
-            heavy: TileDirtyMask::new(),
-            stream: StreamDetector::new(total),
             inexact: TileDirtyMask::new(),
             motion_y_bits: 8,
             repeat_order: Vec::with_capacity(total),
@@ -125,19 +94,19 @@ impl TileEncoderSession {
     }
 
     pub const fn width(&self) -> u16 {
-        self.width
+        self.screen.width
     }
 
     pub const fn height(&self) -> u16 {
-        self.height
+        self.screen.height
     }
 
     pub const fn grid(&self) -> TileGrid {
-        self.grid
+        self.screen.grid
     }
 
     pub const fn dst_stride(&self) -> Stride {
-        self.dst_stride
+        self.screen.dst_stride
     }
 
     pub const fn epoch(&self) -> MediaEpoch {
@@ -153,23 +122,34 @@ impl TileEncoderSession {
     }
 
     pub fn matches_resolution(&self, width: u16, height: u16) -> bool {
-        self.width == width && self.height == height
+        self.screen.width == width && self.screen.height == height
     }
 
     pub fn reset_stream(&mut self, epoch: MediaEpoch) {
         self.adaptive = AdaptiveController::new(VideoCodecId::VoxyTile, epoch);
-        self.has_prev = false;
+        self.screen.reset();
         self.need_full_frame = true;
         self.hw_probe_accum_ms = 0;
         self.copy_seq = 0;
         self.rir = RirCursor::new();
         self.pending.clear();
-        self.scroll.clear_hints();
         self.repeats.fill(0);
         self.repeat_due_ms.fill(0);
         self.inexact.clear();
         self.credit = 0;
         self.skipped_since_send = false;
+    }
+
+    /// Задаёт маску скрытых тайлов: немедленно затирает их в `prev_padded` и снимает с очередей.
+    pub fn set_hidden_mask(&mut self, mask: &TileDirtyMask) {
+        self.screen.set_hidden_mask(mask);
+        for idx in mask.iter_dirty() {
+            self.pending.clear_bit(idx);
+            self.inexact.clear_bit(idx);
+            if let Some(left) = self.repeats.get_mut(idx.as_usize()) {
+                *left = 0;
+            }
+        }
     }
 
     /// Доля квоты на дальний текст, пока горячие картинки ждут. 0..=1.
@@ -185,7 +165,7 @@ impl TileEncoderSession {
 
     /// Курсор в пикселях кадра: точная картинка дорисовывается от него наружу.
     pub fn set_cursor(&mut self, cursor: Option<(u16, u16)>) {
-        self.focus.set_target(cursor);
+        self.screen.focus.set_target(cursor);
     }
 
     /// Радиус вокруг курсора, где и текст, и картинки уточняются раньше остального. 0 выключает.
@@ -195,12 +175,12 @@ impl TileEncoderSession {
 
     /// Детектор динамических областей. Пока только наблюдает; по умолчанию выключен.
     pub fn set_stream_detection(&mut self, enabled: bool) {
-        self.stream.set_enabled(enabled);
+        self.screen.stream.set_enabled(enabled);
     }
 
     /// Тайлы, которые детектор считает динамическими.
     pub fn stream_tiles(&self) -> &TileDirtyMask {
-        self.stream.tiles()
+        self.screen.stream.tiles()
     }
 
     /// Тайлы из `TileDecoderSession::take_refresh`.
@@ -210,7 +190,7 @@ impl TileEncoderSession {
 
     /// Полный RIR-обход экрана: только при потерях у приёмника.
     pub fn request_full_refresh(&mut self) {
-        self.rir.on_activity(self.grid);
+        self.rir.on_activity(self.screen.grid);
     }
 
     /// Есть ли что отправлять, даже если кадр не меняется.
@@ -223,9 +203,9 @@ impl TileEncoderSession {
 
     /// Помещает запрошенные приёмником тайлы в очередь отправки (`pending`).
     pub fn request_retransmit(&mut self, tiles: &[TileIndex]) {
-        let total = self.grid.total_tiles.as_u16();
+        let total = self.screen.grid.total_tiles.as_u16();
         for &idx in tiles {
-            if idx.0 < total {
+            if idx.0 < total && !self.screen.hidden_mask.is_set(idx) {
                 self.pending.set(idx);
             }
         }
@@ -257,7 +237,8 @@ impl TileEncoderSession {
         if let Some(limit) = opts.max_frame_wire_bytes {
             let limit = i64::from(limit);
             self.credit = self.credit.saturating_add(limit).min(limit);
-            let keyframe_due = opts.force_keyframe || !self.has_prev || self.need_full_frame;
+            let keyframe_due =
+                opts.force_keyframe || !self.screen.has_prev || self.need_full_frame;
             if self.credit <= 0 && !keyframe_due {
                 self.skipped_since_send = true;
                 return Ok(self.skipped_report());
@@ -265,21 +246,13 @@ impl TileEncoderSession {
         }
         self.skipped_since_send = false;
 
-        // 2. Копируем входной кадр с учётом произвольного stride и добиваем padding до сетки тайлов.
-        copy_bgra_padded(
-            frame.data,
-            Pixels(self.width),
-            Pixels(self.height),
-            frame.stride,
-            &mut self.curr_padded,
-            self.dst_stride,
-            self.grid,
-        );
+        // 2. Копируем входной кадр с учётом stride, добиваем padding и применяем `hidden_mask`.
+        self.screen.ingest_frame(frame);
 
         // 3. Если активен аппаратный H264Hw — не кодируем тайлы, а только проверяем diff/энтропию
         //    для возможного возврата в VoxyTile.
         if !opts.force_keyframe
-            && self.has_prev
+            && self.screen.has_prev
             && opts.hw_available
             && self.adaptive.active_codec == VideoCodecId::H264Hw
         {
@@ -287,7 +260,7 @@ impl TileEncoderSession {
         }
 
         // 4. Определяем тип кадра (keyframe/delta) и строим план отправки (diff, scroll, RIR).
-        let is_keyframe = opts.force_keyframe || !self.has_prev || self.need_full_frame;
+        let is_keyframe = opts.force_keyframe || !self.screen.has_prev || self.need_full_frame;
         if opts.force_keyframe {
             self.adaptive.active_codec = VideoCodecId::VoxyTile;
             self.adaptive.epoch = self.adaptive.epoch.next();
@@ -298,20 +271,19 @@ impl TileEncoderSession {
         }
 
         let plan = self.prepare_send_plan(cfg, opts, is_keyframe);
-        self.focus.advance(opts.dt.0);
-        self.classify_and_carry(&plan);
-        if is_keyframe {
-            // Ключевой кадр это не движение содержимого.
-            self.stream.reset();
-        } else {
-            self.stream.observe(
-                self.clock_ms,
-                &plan.diff_mask,
-                &self.heavy,
-                plan.moves.as_slice(),
-                self.grid.tiles_x.as_usize(),
-            );
-        }
+        self.screen.focus.advance(opts.dt.0);
+        let tiles_x = self.screen.grid.tiles_x.as_usize();
+        self.inexact.mutate_bits(|bits| {
+            for &m in plan.moves.as_slice() {
+                crate::scroll::propagate_pending(m, tiles_x, bits);
+            }
+        });
+        self.screen.update_classifiers(
+            self.clock_ms,
+            is_keyframe,
+            &plan.diff_mask,
+            plan.moves.as_slice(),
+        );
         self.frame_id = self.frame_id.next();
         let frame_id = self.frame_id;
         let epoch = self.adaptive.epoch;
@@ -358,7 +330,7 @@ impl TileEncoderSession {
         for idx in plan.send_mask.iter_dirty() {
             // Очень большое изменение: сначала быстро показать всё грубо, а текст
             // уточнить первым. Иначе первый кадр втрое тяжелее и экран дольше пуст.
-            let light = !self.heavy.is_set(idx) && scale != StripScale::Half;
+            let light = !self.screen.heavy.is_set(idx) && scale != StripScale::Half;
             let partial = !plan.moves.as_slice().is_empty()
                 && plan.diff_mask.is_set(idx)
                 && !plan.older_pending.is_set(idx)
@@ -395,8 +367,8 @@ impl TileEncoderSession {
             is_keyframe,
             frame_id,
             epoch,
-            self.width,
-            self.height,
+            self.screen.width,
+            self.screen.height,
             moves_len as u8,
         );
         out.extend_from_slice(&header.to_bytes());
@@ -420,11 +392,10 @@ impl TileEncoderSession {
                 *left = 0;
             }
         }
-        let tiles_x = self.grid.tiles_x.as_usize();
-        let total = self.grid.total_tiles.as_usize();
+        let total = self.screen.grid.total_tiles.as_usize();
         // unstable-сортировка работает на месте, без аллокаций.
         repeat_order.sort_unstable_by_key(|&idx| {
-            let distance = self.focus.distance(idx, tiles_x, total, scroll_up);
+            let distance = self.screen.focus.distance(idx, tiles_x, total, scroll_up);
             (self.tier_of(idx), distance, idx.0)
         });
 
@@ -440,14 +411,14 @@ impl TileEncoderSession {
 
         // 9. Кодируем тайлы напрямую в `out`, следя за ранним уходом в H264Hw.
         for idx in send_mask.iter_dirty() {
-            let Some(coord) = self.grid.index_to_coord(idx) else {
+            let Some(coord) = self.screen.grid.index_to_coord(idx) else {
                 continue;
             };
             let t_enc = Instant::now();
             let enc = VoxyTileEncoder::encode_tile(
-                &self.curr_padded,
-                self.dst_stride,
-                self.grid,
+                &self.screen.curr_padded,
+                self.screen.dst_stride,
+                self.screen.grid,
                 coord,
                 frame_id,
                 epoch,
@@ -523,8 +494,7 @@ impl TileEncoderSession {
             self.need_full_frame = true;
             self.pending.clear();
             self.repeats.fill(0);
-            std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
-            self.has_prev = true;
+            self.screen.commit_frame();
             return Ok(FrameReport {
                 is_keyframe,
                 frame_id,
@@ -564,7 +534,7 @@ impl TileEncoderSession {
 
         let eval_dt = if is_keyframe { Millis(0) } else { opts.dt };
         let switched_to = self.adaptive.evaluate(
-            self.grid.total_tiles,
+            self.screen.grid.total_tiles,
             diff_stats,
             eval_dt,
             cfg.power_profile,
@@ -576,8 +546,7 @@ impl TileEncoderSession {
             self.repeats.fill(0);
         }
 
-        std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
-        self.has_prev = true;
+        self.screen.commit_frame();
 
         Ok(FrameReport {
             is_keyframe,
@@ -603,9 +572,9 @@ impl TileEncoderSession {
     /// Повторы идут полосами в полном разрешении без потерь: тайловый кодек для "шумных"
     /// тайлов выбирает 4:2:0, и точной картинки после остановки не было бы.
     fn tier_of(&self, idx: TileIndex) -> u8 {
-        let tiles_x = self.grid.tiles_x.as_usize();
-        let hot = self.focus.is_hot(idx, tiles_x, self.hot_radius);
-        priority::tier(hot, self.heavy.is_set(idx))
+        let tiles_x = self.screen.grid.tiles_x.as_usize();
+        let hot = self.screen.focus.is_hot(idx, tiles_x, self.hot_radius);
+        priority::tier(hot, self.screen.heavy.is_set(idx))
     }
 
     /// Сколько байт квоты зарезервировать под дальний текст, пока горячие картинки ждут.
@@ -661,8 +630,8 @@ impl TileEncoderSession {
         stats: &mut FrameEncodeStats,
         out: &mut BytesMut,
     ) -> (usize, usize) {
-        let tiles_x = self.grid.tiles_x.as_usize();
-        let stride = self.dst_stride.as_usize();
+        let tiles_x = self.screen.grid.tiles_x.as_usize();
+        let stride = self.screen.dst_stride.as_usize();
         let mut header = [0u8; STRIP_HEADER_BYTES];
         let (mut spent, mut sent) = (0, 0);
         for &idx in order {
@@ -679,7 +648,7 @@ impl TileEncoderSession {
                 half: false,
             };
             let Some((chunk, data)) = self.strip_enc.encode_chunk(
-                &self.curr_padded,
+                &self.screen.curr_padded,
                 stride,
                 rect,
                 usize::from(u16::MAX),
@@ -707,32 +676,6 @@ impl TileEncoderSession {
         (spent, sent)
     }
 
-    /// Обновляет класс изменившихся тайлов и переносит неточность вместе со сдвигами.
-    fn classify_and_carry(&mut self, plan: &SendPlan) {
-        let tiles_x = self.grid.tiles_x.as_usize();
-        let moves = plan.moves.as_slice();
-        self.inexact.mutate_bits(|bits| {
-            for &m in moves {
-                crate::scroll::propagate_pending(m, tiles_x, bits);
-            }
-        });
-        let mut changed = plan.diff_mask.clone();
-        changed.mutate_bits(|bits| {
-            for &m in moves {
-                crate::scroll::mark_tiles(m, tiles_x, bits);
-            }
-        });
-        let stride = self.dst_stride.as_usize();
-        for idx in changed.iter_dirty() {
-            let i = idx.as_usize();
-            if priority::is_heavy(&self.curr_padded, stride, i % tiles_x, i / tiles_x) {
-                self.heavy.set(idx);
-            } else {
-                self.heavy.clear_bit(idx);
-            }
-        }
-    }
-
     fn skipped_report(&self) -> FrameReport {
         FrameReport {
             is_keyframe: false,
@@ -758,14 +701,14 @@ impl TileEncoderSession {
     fn encode_hw_bypass(&mut self, cfg: &VideoEncoderConfig, opts: EncodeOptions) -> FrameReport {
         let t_diff = Instant::now();
         diff_bgra_frames(
-            &self.prev_padded,
-            &self.curr_padded,
-            self.dst_stride,
-            self.grid,
-            &mut self.mask,
+            &self.screen.prev_padded,
+            &self.screen.curr_padded,
+            self.screen.dst_stride,
+            self.screen.grid,
+            &mut self.screen.mask,
         );
         let diff_time = t_diff.elapsed();
-        let diff_dirty = self.mask.dirty_count();
+        let diff_dirty = self.screen.mask.dirty_count();
 
         let mut stats = FrameEncodeStats::new();
         stats.dirty_tiles = diff_dirty;
@@ -776,14 +719,14 @@ impl TileEncoderSession {
             let max_tile_payload = cfg.max_tile_payload();
             let prefer_packed = cfg.power_profile.prefer_packed_over_raw();
             let mut probe_stats = FrameEncodeStats::new();
-            for idx in self.mask.iter_dirty().take(HW_PROBE_MAX_TILES) {
-                let Some(coord) = self.grid.index_to_coord(idx) else {
+            for idx in self.screen.mask.iter_dirty().take(HW_PROBE_MAX_TILES) {
+                let Some(coord) = self.screen.grid.index_to_coord(idx) else {
                     continue;
                 };
                 if let Ok(enc) = VoxyTileEncoder::encode_tile(
-                    &self.curr_padded,
-                    self.dst_stride,
-                    self.grid,
+                    &self.screen.curr_padded,
+                    self.screen.dst_stride,
+                    self.screen.grid,
                     coord,
                     self.frame_id,
                     self.adaptive.epoch,
@@ -803,7 +746,7 @@ impl TileEncoderSession {
         }
 
         let switched_to = self.adaptive.evaluate(
-            self.grid.total_tiles,
+            self.screen.grid.total_tiles,
             stats,
             opts.dt,
             cfg.power_profile,
@@ -813,7 +756,7 @@ impl TileEncoderSession {
             self.need_full_frame = true;
         }
 
-        std::mem::swap(&mut self.prev_padded, &mut self.curr_padded);
+        self.screen.commit_frame();
         FrameReport {
             is_keyframe: false,
             frame_id: self.frame_id,

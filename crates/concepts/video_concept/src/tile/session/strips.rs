@@ -161,23 +161,23 @@ impl TileEncoderSession {
         out: &mut BytesMut,
     ) -> usize {
         let ctx = StripCtx {
-            grid: self.grid,
-            width: usize::from(self.width),
-            height: usize::from(self.height),
-            stride: self.dst_stride.as_usize(),
-            prev_padded: &self.prev_padded,
-            curr_padded: &self.curr_padded,
+            grid: self.screen.grid,
+            width: usize::from(self.screen.width),
+            height: usize::from(self.screen.height),
+            stride: self.screen.dst_stride.as_usize(),
+            prev_padded: &self.screen.prev_padded,
+            curr_padded: &self.screen.curr_padded,
             motion_y_bits: self.motion_y_bits,
             plan,
             strip_mask,
             scale,
-            heavy: &self.heavy,
+            heavy: &self.screen.heavy,
         };
-        let tiles_y = self.grid.tiles_y.as_usize();
+        let tiles_y = self.screen.grid.tiles_y.as_usize();
 
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(pool) = self.strip_pool.as_mut() {
-            let tiles_x = self.grid.tiles_x.as_usize();
+            let tiles_x = self.screen.grid.tiles_x.as_usize();
             let mut dirty_rows = [0usize; 256];
             let mut n_dirty = 0usize;
             for ty in 0..tiles_y.min(dirty_rows.len()) {

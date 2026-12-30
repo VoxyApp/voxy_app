@@ -2,10 +2,9 @@ use crate::consts::{TILE_H, TILE_W};
 use crate::control::VideoEncoderConfig;
 use crate::scroll::MoveList;
 use crate::strip::StripScale;
-use crate::tile::diff::{diff_bgra_frames, diff_bgra_moved};
 use crate::tile::{RirCursor, TileDirtyMask};
 use crate::types::{TileCount, TileIndex};
-use lib_utils::time::{Duration, Instant};
+use lib_utils::time::Duration;
 
 use super::encoder::TileEncoderSession;
 use super::strips::tile_strip_rows;
@@ -27,11 +26,11 @@ pub(super) struct SendPlan {
 impl TileEncoderSession {
     pub(super) fn strip_rows(&self, plan: &SendPlan, idx: TileIndex) -> Option<(usize, usize)> {
         tile_strip_rows(
-            self.grid,
-            usize::from(self.height),
-            self.dst_stride.as_usize(),
-            &self.prev_padded,
-            &self.curr_padded,
+            self.screen.grid,
+            usize::from(self.screen.height),
+            self.screen.dst_stride.as_usize(),
+            &self.screen.prev_padded,
+            &self.screen.curr_padded,
             plan.moves.as_slice(),
             idx,
         )
@@ -64,62 +63,35 @@ impl TileEncoderSession {
         is_keyframe: bool,
     ) -> SendPlan {
         if is_keyframe {
-            self.pending.clear();
-            for i in 0..self.grid.total_tiles.as_u16() {
-                self.pending.set(TileIndex(i));
-            }
+            let analysis = self.screen.analyze_motion(true, false);
+            self.pending = analysis.diff_mask.clone();
             self.rir = RirCursor::new();
             self.repeats.fill(1);
             self.repeat_due_ms.fill(0);
 
-            let diff_mask = self.pending.clone();
-            let send_mask = self.pending.clone();
             return SendPlan {
-                diff_mask,
-                send_mask,
+                diff_mask: analysis.diff_mask.clone(),
+                send_mask: analysis.diff_mask,
                 repeat_mask: TileDirtyMask::new(),
                 older_pending: TileDirtyMask::new(),
                 moves: MoveList::default(),
-                diff_dirty: self.grid.total_tiles.as_u16(),
+                diff_dirty: analysis.diff_dirty,
                 rir_step: 0,
                 diff_time: Duration::ZERO,
             };
         }
 
-        let t_diff = Instant::now();
-        let stride = self.dst_stride.as_usize();
-        let (width, height) = (usize::from(self.width), usize::from(self.height));
-        let total = usize::from(self.grid.total_tiles.as_u16());
-        let mut moves = MoveList::default();
-
-        // Во время скролла первый diff не нужен: сразу проверяем прошлый dy.
-        let hinted = opts.enable_copy_rect && self.scroll.has_hint();
-        if hinted {
-            moves = self
-                .scroll
-                .detect(&self.prev_padded, &self.curr_padded, stride, width, height);
-        }
-        if moves.as_slice().is_empty() {
-            diff_bgra_frames(
-                &self.prev_padded,
-                &self.curr_padded,
-                self.dst_stride,
-                self.grid,
-                &mut self.mask,
-            );
-            let dirty = usize::from(self.mask.dirty_count().as_u16());
-            if opts.enable_copy_rect && !hinted && dirty * 5 > total {
-                moves =
-                    self.scroll
-                        .detect(&self.prev_padded, &self.curr_padded, stride, width, height);
-            }
-        }
+        let analysis = self.screen.analyze_motion(false, opts.enable_copy_rect);
+        let moves = analysis.moves;
         if !moves.as_slice().is_empty() {
             // Неотправленные тайлы и таймеры повторов переезжают вместе со скроллом.
-            let tiles_x = self.grid.tiles_x.as_usize();
+            let tiles_x = self.screen.grid.tiles_x.as_usize();
             self.pending.mutate_bits(|bits| {
                 for &m in moves.as_slice() {
                     crate::scroll::propagate_pending(m, tiles_x, bits);
+                }
+                for (w, &h) in bits.iter_mut().zip(&self.screen.hidden_mask.bits) {
+                    *w &= !h;
                 }
             });
             for &m in moves.as_slice() {
@@ -130,20 +102,9 @@ impl TileEncoderSession {
                     &mut self.repeat_due_ms,
                 );
             }
-            // prev не сдвигаем: проверенные детектором строки просто пропускаются.
-            diff_bgra_moved(
-                &self.prev_padded,
-                &self.curr_padded,
-                self.dst_stride,
-                self.grid,
-                moves.as_slice(),
-                &mut self.mask,
-            );
         }
-        let diff_dirty = self.mask.dirty_count().as_u16();
-        let diff_time = t_diff.elapsed();
 
-        let diff_mask = self.mask.clone();
+        let diff_mask = analysis.diff_mask;
         let older_pending = self.pending.clone();
         self.pending.union_with(&diff_mask);
 
@@ -158,10 +119,13 @@ impl TileEncoderSession {
 
         let send_mask = self.pending.clone();
         let mut repeat_mask = TileDirtyMask::new();
-        // Полный проход после потерь у приёмника: считаем неточным всё.
+        // Полный проход после потерь у приёмника: считаем неточным всё (кроме Hidden).
         if !self.rir.is_idle() {
-            for i in 0..self.grid.total_tiles.as_u16() {
-                self.inexact.set(TileIndex(i));
+            for i in 0..self.screen.grid.total_tiles.as_u16() {
+                let idx = TileIndex(i);
+                if !self.screen.hidden_mask.is_set(idx) {
+                    self.inexact.set(idx);
+                }
             }
         }
         if opts.enable_rir {
@@ -169,14 +133,31 @@ impl TileEncoderSession {
             for (i, (&left, &due)) in self.repeats.iter().zip(&self.repeat_due_ms).enumerate() {
                 let idx = TileIndex(i as u16);
                 let ready = self.clock_ms >= due || (static_stop && self.motion_y_bits < 8);
-                if left > 0 && ready && !send_mask.is_set(idx) {
+                if left > 0
+                    && ready
+                    && !send_mask.is_set(idx)
+                    && !self.screen.hidden_mask.is_set(idx)
+                {
                     repeat_mask.set(idx);
                 }
             }
             if !self.rir.is_idle() {
-                let budget = TileCount(self.grid.total_tiles.as_u16().div_ceil(cfg.rir_divisor));
+                let budget = TileCount(
+                    self.screen
+                        .grid
+                        .total_tiles
+                        .as_u16()
+                        .div_ceil(cfg.rir_divisor),
+                );
                 self.rir
-                    .mark_batch(self.grid, budget, true, &mut repeat_mask);
+                    .mark_batch(self.screen.grid, budget, true, &mut repeat_mask);
+                if !self.screen.hidden_mask.is_empty() {
+                    repeat_mask.mutate_bits(|bits| {
+                        for (w, &h) in bits.iter_mut().zip(&self.screen.hidden_mask.bits) {
+                            *w &= !h;
+                        }
+                    });
+                }
             }
         }
         let rir_step = repeat_mask.dirty_count().as_u16();
@@ -187,9 +168,9 @@ impl TileEncoderSession {
             repeat_mask,
             older_pending,
             moves,
-            diff_dirty,
+            diff_dirty: analysis.diff_dirty,
             rir_step,
-            diff_time,
+            diff_time: analysis.diff_time,
         }
     }
 }

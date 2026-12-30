@@ -5,6 +5,8 @@ mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 mod pool;
 mod priority;
+mod region;
+mod screen;
 mod stream;
 #[cfg(test)]
 mod stream_tests;
@@ -15,6 +17,10 @@ mod tests;
 pub use decoder::TileDecoderSession;
 pub use encoder::TileEncoderSession;
 pub use header::FrameHeader;
+pub use region::{
+    OwnerMap, RegionAgent, RegionConfig, RegionGen, RegionId, RegionLayout, RegionMode,
+    RegionPacketRef, RegionReport, RegionTick, TileRect,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use strips::StripCtx;
