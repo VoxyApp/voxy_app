@@ -5,6 +5,9 @@ mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 mod pool;
 mod priority;
+mod stream;
+#[cfg(test)]
+mod stream_tests;
 mod strips;
 #[cfg(test)]
 mod tests;

@@ -1,5 +1,6 @@
 use super::plan::SendPlan;
 use super::priority::{self, Focus};
+use super::stream::StreamDetector;
 use crate::consts::{TILE_H, TILE_W};
 use crate::control::{AdaptiveController, EarlyAbortReason, FrameEncodeStats, VideoEncoderConfig};
 use crate::format::{TileMode, VideoCodecId};
@@ -54,6 +55,7 @@ pub struct TileEncoderSession {
     pub(super) hot_radius: u16,
     /// Тайлы-картинки (по последнему содержимому): уточняются после текста.
     pub(super) heavy: TileDirtyMask,
+    pub(super) stream: StreamDetector,
     /// Что у приёмника пока не точно: грубое, половинное или 4:2:0.
     pub(super) inexact: TileDirtyMask,
     /// Бит яркости для "картинок" в движении; 8 = без потерь.
@@ -110,6 +112,7 @@ impl TileEncoderSession {
             focus: Focus::default(),
             hot_radius: priority::DEFAULT_HOT_RADIUS,
             heavy: TileDirtyMask::new(),
+            stream: StreamDetector::new(total),
             inexact: TileDirtyMask::new(),
             motion_y_bits: 8,
             repeat_order: Vec::with_capacity(total),
@@ -188,6 +191,16 @@ impl TileEncoderSession {
     /// Радиус вокруг курсора, где и текст, и картинки уточняются раньше остального. 0 выключает.
     pub fn set_hot_radius(&mut self, radius_px: u16) {
         self.hot_radius = radius_px;
+    }
+
+    /// Детектор динамических областей. Пока только наблюдает; по умолчанию выключен.
+    pub fn set_stream_detection(&mut self, enabled: bool) {
+        self.stream.set_enabled(enabled);
+    }
+
+    /// Тайлы, которые детектор считает динамическими.
+    pub fn stream_tiles(&self) -> &TileDirtyMask {
+        self.stream.tiles()
     }
 
     /// Тайлы из `TileDecoderSession::take_refresh`.
@@ -287,6 +300,18 @@ impl TileEncoderSession {
         let plan = self.prepare_send_plan(cfg, opts, is_keyframe);
         self.focus.advance(opts.dt.0);
         self.classify_and_carry(&plan);
+        if is_keyframe {
+            // Ключевой кадр это не движение содержимого.
+            self.stream.reset();
+        } else {
+            self.stream.observe(
+                self.clock_ms,
+                &plan.diff_mask,
+                &self.heavy,
+                plan.moves.as_slice(),
+                self.grid.tiles_x.as_usize(),
+            );
+        }
         self.frame_id = self.frame_id.next();
         let frame_id = self.frame_id;
         let epoch = self.adaptive.epoch;

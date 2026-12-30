@@ -466,6 +466,7 @@ enum SimMode {
     MovingBox,
     StaticRir,
     Scroll,
+    Video,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -551,6 +552,7 @@ struct ViewerApp {
     bitrate_kbps: u32,
     motion_y_bits: u8,
     hot_radius: u16,
+    detect_stream: bool,
     sim_mode: SimMode,
     sim_fps: u32,
     compare_mode: CompareMode,
@@ -612,6 +614,7 @@ impl ViewerApp {
             bitrate_kbps: 12_000,
             motion_y_bits: 5,
             hot_radius: 384,
+            detect_stream: false,
             sim_mode: SimMode::Paused,
             sim_fps: 60,
             compare_mode: CompareMode::Single,
@@ -779,6 +782,7 @@ impl ViewerApp {
         let mut dec_time = Duration::ZERO;
         self.pipeline.enc.set_motion_quality(self.motion_y_bits);
         self.pipeline.enc.set_hot_radius(self.hot_radius);
+        self.pipeline.enc.set_stream_detection(self.detect_stream);
         self.pipeline
             .enc
             .set_background_text_share(Ratio::from_percent(self.background_text_pct));
@@ -1235,6 +1239,21 @@ impl ViewerApp {
             }
         }
 
+        if self.detect_stream {
+            let grid = self.pipeline.enc.grid();
+            let color = egui::Color32::from_rgba_unmultiplied(230, 60, 200, 90);
+            for idx in self.pipeline.enc.stream_tiles().iter_dirty() {
+                let Some(coord) = grid.index_to_coord(idx) else {
+                    continue;
+                };
+                let x0 = coord.x.as_u8() as f32 * TILE_W as f32;
+                let y0 = coord.y.as_u8() as f32 * TILE_H as f32;
+                if let Some(r) = map_rect(x0, y0, x0 + TILE_W as f32, y0 + TILE_H as f32) {
+                    painter.rect_filled(r, 0.0, color);
+                }
+            }
+        }
+
         if show_rects {
             let stroke = egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 70, 70));
             for r in &self.pipeline.metrics.dirty_rects {
@@ -1376,6 +1395,10 @@ impl ViewerApp {
                         ui.selectable_value(&mut self.sim_mode, SimMode::MovingBox, "Moving Box");
                         ui.selectable_value(&mut self.sim_mode, SimMode::StaticRir, "Static RIR");
                         ui.selectable_value(&mut self.sim_mode, SimMode::Scroll, "Scroll");
+                        ui.selectable_value(&mut self.sim_mode, SimMode::Video, "Video");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.detect_stream, "Stream detector (highlight)");
                     });
                     ui.add(egui::Slider::new(&mut self.sim_fps, 5..=60).text("Sim FPS"));
                     ui.add_enabled(
@@ -1651,6 +1674,25 @@ fn apply_sim_overlay(
 ) {
     match mode {
         SimMode::Paused | SimMode::StaticRir => {}
+        SimMode::Video => {
+            // "Видео" в окне: шумная движущаяся картинка, 30 кадров из 60 тиков.
+            let (vw, vh) = (640usize.min(w / 2), 360usize.min(h / 2));
+            let (left, top) = (w.saturating_sub(vw + 64), 64usize.min(h - vh));
+            let frame = (tick / 2) as usize;
+            for y in 0..vh {
+                for x in 0..vw {
+                    let n = (x + frame * 7).wrapping_mul(2_654_435_761)
+                        ^ (y + frame * 3).wrapping_mul(40_503);
+                    let at = ((top + y) * w + left + x) * 4;
+                    bgra[at..at + 4].copy_from_slice(&[
+                        (n >> 8) as u8,
+                        (x + frame * 5) as u8,
+                        (y + frame * 2) as u8,
+                        255,
+                    ]);
+                }
+            }
+        }
         SimMode::Scroll => {
             // Контент уезжает вверх на `scroll_speed` px за тик и появляется снизу.
             let step = u64::from(scroll_speed.max(1));
